@@ -164,6 +164,7 @@ const CASES = [
   { name: 'a later passed review replaces a failed one', statuses: [releaseReview({ state: 'failure' }), ...ALL()], runs: [run()], expect: SUCCESS },
   { name: "the newest record decides in GitHub's list order too (newest first)", statuses: [releaseReview({ state: 'failure' }), ...ALL()].reverse(), runs: [run()], expect: SUCCESS },
   { name: 'of two records of the same second the one with the higher id decides', statuses: [releaseReview({ created: '2026-12-12T12:00:00Z' }), releaseReview({ state: 'failure', created: '2026-12-12T12:00:00Z' }), securityReview()].reverse(), runs: [run()], expect: FAILURE, summary: RELEASE_FAIL },
+  { name: 'a newer failed record with a lower id than an older pass decides', statuses: [releaseReview({ state: 'failure', created: '2026-12-12T12:00:00Z' }), releaseReview({ created: '2026-12-12T11:00:00Z' }), securityReview()], runs: [run()], expect: FAILURE, summary: [RELEASE_FAIL, SECURITY_OK] },
   // the runner sees one page per status: every page is read
   { name: 'a record on a later page counts', statuses: [...Array.from({ length: 3 }, (_, i) => status('x', { context: `other ${i}` })), ...ALL()], runs: [run()], expect: SUCCESS },
   // only the platform's App counts: a status of anyone else neither passes nor blocks
@@ -574,6 +575,7 @@ const MUTATIONS = [
   { id: 'record-first-decides', from: '| last | .state', to: '| first | .state' },
   { id: 'record-list-order', from: '| sort_by(.created_at, .id) | last', to: '| last' },
   { id: 'record-id-ignored', from: 'sort_by(.created_at, .id) | last', to: 'sort_by(.created_at) | last' },
+  { id: 'record-id-decides', from: 'sort_by(.created_at, .id) | last', to: 'sort_by(.id) | last' },
   { id: 'record-first-page-only', from: "jq -s 'add // []' >\"$workdir/statuses.json\"", to: "jq -s '.[0] // []' >\"$workdir/statuses.json\"" },
   { id: 'record-read-failure-ignored', from: '>"$workdir/statuses.json"', to: '>"$workdir/statuses.json" || true' },
   { id: 'e2e-none-success', from: 'item "$E2E_ITEM" pending "$e2e_start_hint"', to: 'item "$E2E_ITEM" success "$e2e_start_hint"' },
@@ -685,6 +687,7 @@ const CATCH = {
   'record-first-decides': 'a later failed review withdraws a pass',
   'record-list-order': "the newest record decides in GitHub's list order too (newest first)",
   'record-id-ignored': 'of two records of the same second the one with the higher id decides',
+  'record-id-decides': 'a newer failed record with a lower id than an older pass decides',
   'record-first-page-only': 'all three items on the head pass',
   'record-read-failure-ignored': 'a failed read of the statuses fails closed',
   'e2e-none-success': 'a pending verdict run without E2E cancels itself',
