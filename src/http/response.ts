@@ -29,14 +29,20 @@ export function onUpstreamBreak(up: IncomingMessage, res: ServerResponse, answer
   });
 }
 
+// An answer given before the request arrived completely closes its connection:
+// the rest of the body is not read, so no further request could follow on it.
+export function closeIfUnread(req: IncomingMessage): OutgoingHttpHeaders {
+  return req.complete ? {} : { connection: 'close' };
+}
+
 // The headers of an upstream answer for the client. Node frames the answer to
 // the client itself, and the client's own request decides whether its
 // connection stays open.
-export function answerHeaders(up: IncomingMessage): OutgoingHttpHeaders {
+export function answerHeaders(req: IncomingMessage, up: IncomingMessage): OutgoingHttpHeaders {
   const headers: OutgoingHttpHeaders = { ...up.headers };
   delete headers['transfer-encoding'];
   dropConnectionHeaders(headers, up.headers.connection);
-  return headers;
+  return { ...headers, ...closeIfUnread(req) };
 }
 
 // A Buffer body is JSON this process serialized already and is sent byte for

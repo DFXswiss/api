@@ -78,7 +78,8 @@ function sendRaw(port, method, lines, body = '', version = '1.1') {
     const done = () => {
       clearTimeout(timer);
       socket.destroy();
-      resolve({ status: Number(text.split(' ')[1]), text });
+      const got = { status: Number(text.split(' ')[1]), text };
+      rawClosed.then(() => resolve(got));
     };
     socket.setEncoding('latin1');
     socket.on('error', reject);
@@ -94,13 +95,26 @@ function sendRaw(port, method, lines, body = '', version = '1.1') {
 // `answer` (raw bytes, connection closed) or 200.
 const seen = [];
 let answer = null;
+// Answers with raw bytes as soon as the head of the request arrived.
+let answerEarly = null;
+// The end of the connection that got the last raw answer. Every check waits for
+// it, so that no later request is sent on that connection.
+let rawClosed = Promise.resolve();
+function answerRaw(socket, write) {
+  rawClosed = new Promise((resolve) => socket.once('close', resolve));
+  write(socket);
+}
 const upstream = http.createServer((req, res) => {
+  if (answerEarly !== null) {
+    answerRaw(res.socket, answerEarly);
+    return;
+  }
   const chunks = [];
   req.on('data', (chunk) => chunks.push(chunk));
   req.on('end', () => {
     seen.push({ method: req.method, headers: req.headers, body: Buffer.concat(chunks).toString('utf8') });
     if (answer !== null) {
-      res.socket.end(answer);
+      answerRaw(res.socket, (socket) => socket.end(answer));
       return;
     }
     const body = Buffer.from('{"ok":true}');
@@ -174,6 +188,29 @@ async function answerHeaderChecks(port, target) {
       }
       if (method === 'GET' && status === 200 && !got.text.includes('ok')) fail(`${label}: body ${got.text}`);
     }
+  }
+}
+
+// An answer given before the request body arrived completely closes the client's
+// connection, whether or not the upstream closes its own.
+async function unreadBodyChecks(port, target) {
+  const refusal = 'HTTP/1.1 413 Payload Too Large\r\nContent-Length: 2\r\n\r\nno';
+  const cases = [
+    ['closing upstream', (socket) => socket.end(refusal), 413],
+    ['open upstream', (socket) => socket.write(refusal), 413],
+    ['broken answer', (socket) => socket.end('HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nno'), 503],
+  ];
+  if (target === 'wallet') {
+    const stream = 'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n';
+    cases.push(['event stream', (socket) => socket.write(stream), 200]);
+  }
+  for (const [name, early, status] of cases) {
+    const label = `forward_headers: ${target} ${name} before the end of the request`;
+    answerEarly = early;
+    const got = await sendRaw(port, 'POST', [PATHS[target], 'Content-Length: 300000'], 'part of the body');
+    answerEarly = null;
+    if (got.status !== status) fail(`${label}: status ${got.status}`);
+    if (!/\r\nconnection: close\r\n/i.test(got.text)) fail(`${label}: the connection must close: ${got.text}`);
   }
 }
 
@@ -300,6 +337,7 @@ async function main() {
   for (const target of Object.keys(PATHS)) {
     await requestHeaderChecks(port, target);
     await answerHeaderChecks(port, target);
+    await unreadBodyChecks(port, target);
     await containedChecks(port, upstreamPort, target);
   }
   await retryContainedCheck(port, upstreamPort);

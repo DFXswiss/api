@@ -204,7 +204,7 @@ if grep -rFq '...up.headers' "$src" --include='*.service.ts'; then
 fi
 for forward_file in "$forward_ts" "$wallet_ts"; do
   grep -Fq 'containSend(p);' "$forward_file" || fail "forward_contained: $forward_file must contain exceptions while sending"
-  grep -Fq 'answerHeaders(up)' "$forward_file" || fail "forward_headers: $forward_file must use answerHeaders"
+  grep -Fq 'answerHeaders(req, up)' "$forward_file" || fail "forward_headers: $forward_file must use answerHeaders"
 done
 [ "$(grep -Ec 'forward\([A-Za-z]*\)\.end\(\)' "$forward_ts")" -eq 1 ] || fail "forward_contained: a request is sent again only through sendAgain"
 response_ts="$src/http/response.ts"

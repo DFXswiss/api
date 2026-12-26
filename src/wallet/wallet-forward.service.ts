@@ -26,7 +26,7 @@ export function isEventStream(headers: http.IncomingHttpHeaders): boolean {
 // logged with its duration when it closes.
 export function streamWallet(req: http.IncomingMessage, res: http.ServerResponse, up: http.IncomingMessage): void {
   const started = Date.now();
-  const headers = answerHeaders(up);
+  const headers = answerHeaders(req, up);
   delete headers['content-length'];
   res.writeHead(up.statusCode as number, headers);
   markEventStream(res);
@@ -110,7 +110,7 @@ export class WalletForwardService {
         if (!canWrite(res)) return;
         const body = Buffer.concat(chunks);
         try {
-          res.writeHead(up.statusCode as number, answerHeaders(up));
+          res.writeHead(up.statusCode as number, answerHeaders(req, up));
           res.end(body);
         } catch (err) {
           failed(err);
