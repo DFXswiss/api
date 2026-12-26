@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import * as http from 'http';
 import { URL } from 'url';
 import { backendPortFor } from '../config/config';
-import { containSend } from '../http/forward-send';
+import { containSend, discardRestAfterAnswer } from '../http/forward-send';
 import { forwardHeaders } from '../http/request-target';
 import { answerHeaders, canWrite, endFailedForward, onUpstreamBreak, sendJson } from '../http/response';
 import { requestPath } from '../listed-route/allowlist';
@@ -26,7 +26,7 @@ export function isEventStream(headers: http.IncomingHttpHeaders): boolean {
 // logged with its duration when it closes.
 export function streamWallet(req: http.IncomingMessage, res: http.ServerResponse, up: http.IncomingMessage): void {
   const started = Date.now();
-  const headers = answerHeaders(req, up);
+  const headers = answerHeaders(up);
   delete headers['content-length'];
   res.writeHead(up.statusCode as number, headers);
   markEventStream(res);
@@ -110,7 +110,7 @@ export class WalletForwardService {
         if (!canWrite(res)) return;
         const body = Buffer.concat(chunks);
         try {
-          res.writeHead(up.statusCode as number, answerHeaders(req, up));
+          res.writeHead(up.statusCode as number, answerHeaders(up));
           res.end(body);
         } catch (err) {
           failed(err);
@@ -132,6 +132,7 @@ export class WalletForwardService {
     p.on('error', () => {
       answerWalletUnavailable(res);
     });
+    discardRestAfterAnswer(req, res);
     res.on('finish', () => p.destroy());
     res.on('close', () => p.destroy());
     req.on('aborted', () => p.destroy());

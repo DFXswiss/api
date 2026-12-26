@@ -5,9 +5,9 @@ import { Duplex } from 'stream';
 import { URL } from 'url';
 import { FRONT_API_CONFIG } from '../config/boot.module';
 import { backendPortFor, FrontApiConfig } from '../config/config';
-import { containSend } from '../http/forward-send';
+import { containSend, discardRestAfterAnswer } from '../http/forward-send';
 import { forwardHeaders } from '../http/request-target';
-import { answerHeaders, canWrite, closeIfUnread, endFailedForward, onUpstreamBreak } from '../http/response';
+import { answerHeaders, canWrite, endFailedForward, onUpstreamBreak } from '../http/response';
 
 const BACKEND_RETRY_FIRST_DELAY_MS = 100;
 const BACKEND_RETRY_MAX_DELAY_MS = 1000;
@@ -34,13 +34,11 @@ export function retryDelayMs(attempt: number): number {
   return Math.min(BACKEND_RETRY_MAX_DELAY_MS, BACKEND_RETRY_FIRST_DELAY_MS * 2 ** attempt);
 }
 
-export function answerBackendUnavailable(req: http.IncomingMessage, res: http.ServerResponse): void {
+export function answerBackendUnavailable(res: http.ServerResponse): void {
   res.writeHead(503, {
     'content-type': 'application/json',
     'retry-after': '30',
-    'access-control-allow-origin': '*',
-    ...closeIfUnread(req),
-  });
+    'access-control-allow-origin': '*',  });
   res.end(JSON.stringify({ statusCode: 503, message: 'backend-api unavailable', retryAfter: 30 }));
 }
 
@@ -77,7 +75,7 @@ export class BackendForwardService {
     let p: http.ClientRequest;
     const failed = (err: unknown): void => {
       console.error('proxy error', req.method, route, (err as Error).message);
-      endFailedForward(res, () => answerBackendUnavailable(req, res));
+      endFailedForward(res, () => answerBackendUnavailable(res));
     };
     // isNewSocket: the stale-socket retry takes a new connection (agent: false),
     // never another idle one of the pool.
@@ -89,7 +87,7 @@ export class BackendForwardService {
           if (!canWrite(res)) return;
           const body = Buffer.concat(chunks);
           try {
-            res.writeHead(up.statusCode as number, answerHeaders(req, up));
+            res.writeHead(up.statusCode as number, answerHeaders(up));
             res.end(body);
           } catch (err) {
             failed(err);
@@ -97,7 +95,7 @@ export class BackendForwardService {
         });
         onUpstreamBreak(up, res, () => {
           console.error('proxy error', req.method, route, 'upstream closed before the end of its answer');
-          answerBackendUnavailable(req, res);
+          answerBackendUnavailable(res);
         });
       });
       containSend(p);
@@ -126,7 +124,7 @@ export class BackendForwardService {
         const detail = `reused=${sent.reusedSocket} retry=${isRetry} after=${Date.now() - startedAt}ms`;
         if (!isClientGone) console.error('proxy error', req.method, route, detail, err.message);
         if (!canWrite(res)) return;
-        answerBackendUnavailable(req, res);
+        answerBackendUnavailable(res);
       });
       return p;
     };
@@ -144,6 +142,7 @@ export class BackendForwardService {
       failed(err);
       return;
     }
+    discardRestAfterAnswer(req, res);
     res.on('finish', () => p.destroy());
     res.on('close', () => {
       // A response closed before it ended: the client went away.

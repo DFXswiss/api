@@ -107,6 +107,8 @@ function answerRaw(socket, write) {
 const upstream = http.createServer((req, res) => {
   if (answerEarly !== null) {
     answerRaw(res.socket, answerEarly);
+    // A connection whose data nobody reads does not notice its end.
+    req.resume();
     return;
   }
   const chunks = [];
@@ -191,26 +193,72 @@ async function answerHeaderChecks(port, target) {
   }
 }
 
-// An answer given before the request body arrived completely closes the client's
-// connection, whether or not the upstream closes its own.
+// Sends the parts one after the other on one connection, each after the complete
+// answer to the part before it, and resolves with the raw answers.
+function sendParts(port, parts) {
+  return new Promise((resolve, reject) => {
+    const answers = [];
+    let text = '';
+    const socket = net.connect(port, '127.0.0.1', () => socket.write(parts[0]));
+    const end = (settle) => {
+      clearTimeout(timer);
+      socket.destroy();
+      settle();
+    };
+    const lost = (why) => end(() => reject(new Error(`${why} after ${JSON.stringify(answers)} ${JSON.stringify(text)}`)));
+    const timer = setTimeout(() => lost('no complete answer'), 5000);
+    socket.setEncoding('latin1');
+    socket.on('error', (err) => lost(err.message));
+    socket.on('end', () => lost('the connection ended'));
+    socket.on('data', (chunk) => {
+      text += chunk;
+      if (!isComplete(text, 'POST')) return;
+      answers.push(text);
+      text = '';
+      if (answers.length === parts.length) {
+        end(() => resolve(answers));
+        return;
+      }
+      rawClosed.then(() => {
+        answerEarly = null;
+        socket.write(parts[answers.length]);
+      });
+    });
+  });
+}
+
+// An upstream may answer before the request body arrived completely. The client
+// gets that answer, can send the rest of its body and gets the answer to its
+// next request on the same connection, whether or not the upstream closes its own.
 async function unreadBodyChecks(port, target) {
   const refusal = 'HTTP/1.1 413 Payload Too Large\r\nContent-Length: 2\r\n\r\nno';
   const cases = [
     ['closing upstream', (socket) => socket.end(refusal), 413],
     ['open upstream', (socket) => socket.write(refusal), 413],
-    ['broken answer', (socket) => socket.end('HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nno'), 503],
   ];
-  if (target === 'wallet') {
+  if (target === 'backend') {
+    // The 503 of the wallet path always closes its connection.
+    cases.push(['broken answer', (socket) => socket.end('HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nno'), 503]);
+  } else {
     const stream = 'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n';
     cases.push(['event stream', (socket) => socket.write(stream), 200]);
   }
+  const body = Buffer.alloc(300000, 'x').toString('latin1');
+  const next = `GET ${PATHS[target]} HTTP/1.1\r\nHost: front\r\n\r\n`;
   for (const [name, early, status] of cases) {
-    const label = `forward_headers: ${target} ${name} before the end of the request`;
-    answerEarly = early;
-    const got = await sendRaw(port, 'POST', [PATHS[target], 'Content-Length: 300000'], 'part of the body');
-    answerEarly = null;
-    if (got.status !== status) fail(`${label}: status ${got.status}`);
-    if (!/\r\nconnection: close\r\n/i.test(got.text)) fail(`${label}: the connection must close: ${got.text}`);
+    // The rest is larger than the buffers of a request once and small once.
+    for (const sent of [150000, 299000]) {
+      const label = `forward_headers: ${target} ${name} after ${sent} bytes of the request body`;
+      const head = `POST ${PATHS[target]} HTTP/1.1\r\nHost: front\r\nContent-Length: ${body.length}\r\n\r\n`;
+      const before = seen.length;
+      answerEarly = early;
+      const [first, second] = await sendParts(port, [head + body.slice(0, sent), body.slice(sent) + next]).catch((err) =>
+        fail(`${label}: ${err.message}`),
+      );
+      if (!first.startsWith(`HTTP/1.1 ${status} `)) fail(`${label}: ${first}`);
+      if (!second.startsWith('HTTP/1.1 200 ')) fail(`${label}: the next request got ${second}`);
+      if (seen.length !== before + 1) fail(`${label}: the upstream must get the next request once`);
+    }
   }
 }
 
