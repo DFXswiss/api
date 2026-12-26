@@ -16,7 +16,7 @@ import { UpstreamStatusService } from '../version/upstream-status.service';
 import { isWalletPath, WalletForwardService } from '../wallet/wallet-forward.service';
 
 // Makes the response close its connection: `Connection: close` wins over a
-// connection header of the answer (a forwarded answer carries the upstream's).
+// connection header of the answer.
 export function closeConnectionAfter(res: http.ServerResponse): void {
   const writeHead = res.writeHead.bind(res);
   res.writeHead = ((status: number, headers?: http.OutgoingHttpHeaders) =>

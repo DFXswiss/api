@@ -1,4 +1,5 @@
 import { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from 'http';
+import { dropConnectionHeaders } from './connection-headers';
 
 // Writers of the answers this process gives itself. Every writer refuses once
 // the response has started, ended or been destroyed (for example after the
@@ -29,11 +30,12 @@ export function onUpstreamBreak(up: IncomingMessage, res: ServerResponse, answer
 }
 
 // The headers of an upstream answer for the client. Node frames the answer to
-// the client itself, and the trailer fields `Trailer` announces are not passed on.
+// the client itself, and the client's own request decides whether its
+// connection stays open.
 export function answerHeaders(up: IncomingMessage): OutgoingHttpHeaders {
   const headers: OutgoingHttpHeaders = { ...up.headers };
   delete headers['transfer-encoding'];
-  delete headers.trailer;
+  dropConnectionHeaders(headers, up.headers.connection);
   return headers;
 }
 

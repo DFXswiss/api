@@ -194,8 +194,11 @@ fi
 grep -q 'forwarded_for' "$test_js" || fail "forwarded_for: pin missing"
 forward_test_js="$repo_root/test/forward-headers.test.js"
 [ -f "$forward_test_js" ] || fail "forward_headers: missing $forward_test_js"
-grep -Fq "const HOP_BY_HOP_HEADERS = ['connection', 'proxy-connection', 'keep-alive', 'te', 'trailer', 'upgrade'];" "$rt" || fail "forward_headers: headers of one connection and Trailer must be dropped"
-grep -Fq "const KEPT_CONNECTION_OPTIONS = ['content-length', 'transfer-encoding', 'cf-connecting-ip'];" "$rt" || fail "forward_headers: Connection must not drop the framing of the body or CF-Connecting-IP"
+connection_headers_ts="$src/http/connection-headers.ts"
+grep -Fq "const HOP_BY_HOP_HEADERS = ['connection', 'proxy-connection', 'keep-alive', 'te', 'trailer', 'upgrade'];" "$connection_headers_ts" || fail "forward_headers: headers of one connection and Trailer must be dropped"
+grep -Fq "const KEPT_CONNECTION_OPTIONS = ['content-length', 'transfer-encoding', 'cf-connecting-ip'];" "$connection_headers_ts" || fail "forward_headers: Connection must not drop the framing of the body or CF-Connecting-IP"
+grep -Fq 'dropConnectionHeaders(headers, req.headers.connection);' "$rt" || fail "forward_headers: forwardHeaders must drop the headers of the client's connection"
+grep -Fq 'dropConnectionHeaders(headers, up.headers.connection);' "$src/http/response.ts" || fail "forward_headers: answerHeaders must drop the headers of the upstream's connection"
 if grep -rFq '...up.headers' "$src" --include='*.service.ts'; then
   fail "forward_headers: an answer must get its headers from answerHeaders"
 fi

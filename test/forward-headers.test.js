@@ -60,8 +60,12 @@ function isComplete(text, method) {
 }
 
 // Sends raw bytes, because an HTTP client refuses some of these headers itself,
-// and resolves with the raw answer, also when it ends with its connection.
+// and resolves with the raw answer, also when it ends with its connection. A
+// request with `Connection: close` waits for that end, well below the time after
+// which the server closes an idle connection.
 function sendRaw(port, method, lines, body = '', version = '1.1') {
+  const isClosing = lines.includes('Connection: close');
+  const limitMs = isClosing ? 2000 : 5000;
   return new Promise((resolve, reject) => {
     let text = '';
     const socket = net.connect(port, '127.0.0.1', () => {
@@ -70,7 +74,7 @@ function sendRaw(port, method, lines, body = '', version = '1.1') {
     const timer = setTimeout(() => {
       socket.destroy();
       reject(new Error(`no complete answer to ${method} ${lines[0]}: ${JSON.stringify(text)}`));
-    }, 5000);
+    }, limitMs);
     const done = () => {
       clearTimeout(timer);
       socket.destroy();
@@ -81,7 +85,7 @@ function sendRaw(port, method, lines, body = '', version = '1.1') {
     socket.on('end', done);
     socket.on('data', (chunk) => {
       text += chunk;
-      if (isComplete(text, method)) done();
+      if (!isClosing && isComplete(text, method)) done();
     });
   });
 }
@@ -135,32 +139,41 @@ async function requestHeaderChecks(port, target) {
   }
 }
 
-// An answer that names trailer fields reaches the client without `Trailer`.
+// An answer reaches the client without the headers of the upstream's connection;
+// the client's own request decides whether its connection stays open.
 async function answerHeaderChecks(port, target) {
-  const trailer = 'Trailer: X-Checksum\r\n';
+  const others = 'X-Named: 1\r\nProxy-Connection: keep-alive\r\nTrailer: X-Checksum\r\nUpgrade: example/1\r\nX-Kept: 1\r\n';
+  const open = `Connection: keep-alive, X-Named, Content-Length\r\nKeep-Alive: timeout=77\r\n${others}`;
+  const closing = `Connection: close, X-Named\r\n${others}`;
   const cases = [
-    ['GET', '1.1', `HTTP/1.1 200 OK\r\n${trailer}Content-Length: 2\r\n\r\nok`, 200],
-    ['HEAD', '1.1', `HTTP/1.1 200 OK\r\n${trailer}Content-Length: 2\r\n\r\n`, 200],
-    ['GET', '1.1', `HTTP/1.1 304 Not Modified\r\n${trailer}\r\n`, 304],
-    ['GET', '1.1', `HTTP/1.1 200 OK\r\n${trailer}Transfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\nX-Checksum: 1\r\n\r\n`, 200],
-    ['GET', '1.0', `HTTP/1.1 200 OK\r\n${trailer}Transfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n`, 200],
+    ['GET', '1.1', `HTTP/1.1 200 OK\r\n${open}Content-Length: 2\r\n\r\nok`, 200],
+    ['GET', '1.1', `HTTP/1.1 200 OK\r\n${closing}Content-Length: 2\r\n\r\nok`, 200],
+    ['HEAD', '1.1', `HTTP/1.1 200 OK\r\n${open}Content-Length: 2\r\n\r\n`, 200],
+    ['GET', '1.1', `HTTP/1.1 304 Not Modified\r\n${open}\r\n`, 304],
+    ['GET', '1.1', `HTTP/1.1 200 OK\r\n${open}Transfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\nX-Checksum: 1\r\n\r\n`, 200],
+    ['GET', '1.0', `HTTP/1.1 200 OK\r\n${open}Transfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n`, 200],
   ];
   if (target === 'wallet') {
-    cases.push([
-      'GET',
-      '1.0',
-      `HTTP/1.1 200 OK\r\n${trailer}Content-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n`,
-      200,
-    ]);
+    const stream = `HTTP/1.1 200 OK\r\n${open}Content-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n`;
+    cases.push(['GET', '1.1', stream, 200], ['GET', '1.0', stream, 200]);
   }
   for (const [method, version, raw, status] of cases) {
-    const label = `forward_headers: ${target} answer to ${method} HTTP/${version} ${JSON.stringify(raw)}`;
-    answer = raw;
-    const got = await sendRaw(port, method, [PATHS[target]], '', version);
-    answer = null;
-    if (got.status !== status) fail(`${label}: status ${got.status}`);
-    if (/\r\ntrailer:/i.test(got.text)) fail(`${label}: Trailer must not reach the client`);
-    if (method === 'GET' && status === 200 && !got.text.includes('ok')) fail(`${label}: body ${got.text}`);
+    for (const own of [[], ['Connection: close']]) {
+      const label = `forward_headers: ${target} answer to ${method} HTTP/${version} ${own.join()} ${JSON.stringify(raw)}`;
+      answer = raw;
+      const got = await sendRaw(port, method, [PATHS[target], ...own], '', version);
+      answer = null;
+      if (got.status !== status) fail(`${label}: status ${got.status}`);
+      if (/\r\n(x-named|proxy-connection|trailer|upgrade):|timeout=77/i.test(got.text)) {
+        fail(`${label}: headers of the upstream's connection must not reach the client: ${got.text}`);
+      }
+      if (!/\r\nx-kept: 1\r\n/i.test(got.text)) fail(`${label}: end-to-end headers must pass`);
+      const connection = own.length > 0 || version === '1.0' ? 'close' : 'keep-alive';
+      if (!got.text.toLowerCase().includes(`\r\nconnection: ${connection}\r\n`)) {
+        fail(`${label}: Connection must be ${connection}: ${got.text}`);
+      }
+      if (method === 'GET' && status === 200 && !got.text.includes('ok')) fail(`${label}: body ${got.text}`);
+    }
   }
 }
 
