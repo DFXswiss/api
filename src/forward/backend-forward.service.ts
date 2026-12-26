@@ -55,6 +55,7 @@ export class BackendForwardService {
 
   proxy(req: http.IncomingMessage, res: http.ServerResponse): void {
     if (!canWrite(res)) return;
+    discardRestAfterAnswer(req, res);
     let target: URL;
     try {
       target = new URL(this.config.backendUrl);
@@ -150,7 +151,6 @@ export class BackendForwardService {
       failed(err);
       return;
     }
-    discardRestAfterAnswer(req, res);
     res.on('finish', () => p.destroy());
     res.on('close', () => {
       // A response closed before it ended: the client went away.

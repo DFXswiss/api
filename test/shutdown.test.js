@@ -334,6 +334,40 @@ async function inProcess() {
   uploader.destroy();
   await s.app.close();
 
+  // 6. An early answer during the shutdown closes its connection: the client
+  //    gets it completely and can still send the rest of its body, also after a
+  //    pause of several ticks, and the exit follows.
+  s = await loadFrontApi();
+  shutdown = s.app.get(ShutdownService);
+  exits.length = 0;
+  shutdown.exit = (code) => exits.push({ code, at: Date.now() });
+  const port6 = await listen(s.server);
+  const sender = net.connect({ port: port6, host: '127.0.0.1', allowHalfOpen: true });
+  await new Promise((resolve) => sender.once('connect', resolve));
+  await sleep(20);
+  let answered = '';
+  let senderError = null;
+  sender.on('data', (c) => (answered += c));
+  sender.on('error', (err) => (senderError = err));
+  const senderEnded = new Promise((resolve) => sender.on('end', resolve));
+  const senderClosed = new Promise((resolve) => sender.on('close', resolve));
+  shutdown.onSignal('SIGTERM');
+  sender.write('POST /v1/early HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 300000\r\n\r\n' + 'x'.repeat(1000));
+  await Promise.race([senderEnded, senderClosed]);
+  await sleep(100);
+  sender.write('x'.repeat(1000));
+  await sleep(50);
+  sender.end('x'.repeat(298000));
+  await senderClosed;
+  if (senderError !== null) fail('the rest of the body must be read during the shutdown: ' + senderError.message);
+  if (!answered.startsWith('HTTP/1.1 200') || !/\r\nconnection: close\r\n/i.test(answered) || !answered.includes('{"slow":true}')) {
+    fail('an early answer during the shutdown must arrive: ' + JSON.stringify(answered));
+  }
+  const closed6 = Date.now();
+  while (exits.length === 0 && Date.now() - closed6 < 1000) await sleep(5);
+  if (exits.length !== 1 || exits[0].code !== 0) fail('the exit must follow the last connection: ' + JSON.stringify(exits));
+  await s.app.close();
+
   await new Promise((resolve) => slow.close(resolve));
   slow.closeAllConnections();
   await new Promise((resolve) => wallet.close(resolve));

@@ -22,15 +22,16 @@ export function containSend(p: ClientRequest): void {
 // An answer may end before the request body arrived completely, for example when
 // an upstream refuses an upload. The rest is read and discarded: a client that
 // sends its whole body first still gets the answer, and its connection can serve
-// the next request. A client whose own request asks to close the connection gets
-// the end of the answer at once; the connection closes when the rest arrived, or
-// after REST_LIMIT_MS, because closing it earlier can lose the answer.
+// the next request. When the answer closes the connection, the client gets its
+// end at once; the connection closes when the rest arrived, or after
+// REST_LIMIT_MS, because closing it earlier can lose the answer.
 const REST_LIMIT_MS = 2000;
 
 export function discardRestAfterAnswer(req: IncomingMessage, res: ServerResponse): void {
-  // Before the listener of Node's server, which closes the connection.
+  // Before the listener of Node's server, which calls destroySoon() when the
+  // answer closes the connection.
   res.prependListener('finish', () => {
-    if (req.complete || res.shouldKeepAlive) return;
+    if (req.complete) return;
     const { socket } = req;
     const close = socket.destroySoon.bind(socket);
     socket.destroySoon = () => {
@@ -42,6 +43,8 @@ export function discardRestAfterAnswer(req: IncomingMessage, res: ServerResponse
     };
   });
   res.on('finish', () => {
+    // A connection that stays open gets Node's own method back.
+    if (!req.complete) Reflect.deleteProperty(req.socket, 'destroySoon');
     req.unpipe();
     req.resume();
   });

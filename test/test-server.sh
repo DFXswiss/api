@@ -518,7 +518,7 @@ if grep -Eq 'server\.close\(|server\.closeIdleConnections\(' "$shutdown_ts"; the
   fail "graceful_shutdown: http.Server.close()/closeIdleConnections() destroy just-accepted connections; use FrontServerService.stopListening()/closeIdleConnections()"
 fi
 grep -Fq 'setImmediate(() => NetServer.prototype.close.call(this.server));' "$front_server" || fail "graceful_shutdown: the listener must close without destroying connections"
-grep -Fq 'if (state.active === 0 && state.bytesAtIdle === socket.bytesRead) socket.destroy();' "$front_server" || fail "graceful_shutdown: only a connection that served a request and received nothing since is idle"
+grep -Fq 'if (state.active === 0 && state.bytesAtIdle === socket.bytesRead && !socket.writableEnded) socket.destroy();' "$front_server" || fail "graceful_shutdown: only a connection that served a request, received nothing since and is not ended is idle"
 grep -Fq "fail('a wallet login ' + method + ' during the drain must be answered locally with Connection: close: '" "$shutdown_test" || fail "graceful_shutdown: local answers of the wallet login records must carry Connection: close during the drain"
 grep -Fq 'export const SHUTDOWN_QUIET_MS = 100;' "$shutdown_ts" || fail "graceful_shutdown: quiet window of 100 ms missing"
 grep -Fq 'if (!closing && front.inFlight === 0 && Date.now() - front.lastActivityAt >= SHUTDOWN_QUIET_MS) {' "$shutdown_ts" || fail "graceful_shutdown: a single instance keeps listening until the quiet window"
