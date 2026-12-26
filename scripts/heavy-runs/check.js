@@ -111,7 +111,7 @@ function judgeTouched(definition, text, base, root, now) {
   const ofBase = git('log', '--full-history', '--format=%H', `${from}..${base}`, '--', FILE)
     .split('\n')
     .filter(Boolean);
-  const own = ownRows(git, { base: from, file: FILE, timeAt: 1 });
+  const own = ownRows(git, { base: from, file: FILE, timeAt: 1, columns: 5 });
   const isOf = (name) => (file) => runsOf(definition, file).includes(name);
   const open = [...list(git('diff', ...names, 'HEAD')), ...added];
 
@@ -145,7 +145,7 @@ function judgeTouched(definition, text, base, root, now) {
   // all the same: with its own newest result, which is green and no newer and holds every own change.
   const isKept = (name, row) => {
     if (row !== rowAt(from, name) || row !== rowAt('HEAD', name) || open.some(isOf(name))) return false;
-    const mine = own.get(name) && partsOf(own.get(name)).row;
+    const mine = own.has(name) && partsOf(own.get(name).row).row;
     return Boolean(mine) && !redOf(mine) && timeOf(mine) <= timeOf(row) && isHeld(name, mine);
   };
 

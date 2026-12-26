@@ -269,17 +269,20 @@ async function main(args, options = {}) {
   return code;
 }
 
-// The newest row of each name the branch itself entered into the list `file` since it left `base`: a row newer than the
-// one of every parent of its commit, and none the base ever had. A merge of the base keeps the newer row of the two, so
-// a branch that renewed a row before it took a newer one in has renewed it all the same. `timeAt` is the column of the
-// time and `git` runs a command of git in the repository.
-function ownRows(git, { base, head = 'HEAD', file, timeAt }) {
+// The newest row of each name the branch itself entered into the list `file` since it left `base`, with the commit that
+// entered it first: a row that is not older than the one of any parent of its commit, and none the base ever had. A
+// merge of the base keeps the newer row of the two, so a branch that renewed a row before it took a newer one in has
+// renewed it all the same. Rows are compared without `ignored_until`: two results of the same second are two, and of
+// those a red one counts. `timeAt` is the column of the time, `columns` the number of columns before `ignored_until`, and
+// `git` runs a command of git in the repository.
+function ownRows(git, { base, head = 'HEAD', file, timeAt, columns }) {
   const commits = (...args) =>
     git('log', '--full-history', '--format=%H %P', ...args, '--', file)
       .split('\n')
       .filter(Boolean)
       .map((line) => line.trim().split(' '));
   const timeOf = (row = '') => row.split(',')[timeAt] ?? '0';
+  const resultOf = (row = '') => row.split(',').slice(0, columns).join(',');
   const tables = new Map();
   const rowsAt = (commit) => {
     if (!tables.has(commit)) {
@@ -295,16 +298,21 @@ function ownRows(git, { base, head = 'HEAD', file, timeAt }) {
   const entered = [];
   for (const [commit, ...parents] of commits(`${base}..${head}`).filter((line) => !isCut(line))) {
     for (const [name, row] of rowsAt(commit)) {
-      if (parents.every((parent) => timeOf(row) > timeOf(rowsAt(parent).get(name)))) entered.push({ name, row });
+      const olds = parents.map((parent) => rowsAt(parent).get(name));
+      if (olds.every((old) => timeOf(row) >= timeOf(old) && resultOf(row) !== resultOf(old))) {
+        entered.push({ name, row, commit });
+      }
     }
   }
   if (!entered.length) return new Map();
-  entered.sort((a, b) => (timeOf(a.row) < timeOf(b.row) ? -1 : 1));
+  // The last one stands. The log names the newest commit first, so of equal rows that is the oldest commit.
+  const isRed = (row) => Number(resultOf(row).split(',')[4] === 'fail');
+  entered.sort((a, b) => timeOf(a.row).localeCompare(timeOf(b.row)) || isRed(a.row) - isRed(b.row));
   // No commit from before the oldest of these times can hold one of them.
   const since = `--since=${timeOf(entered[0].row).slice(0, 19)}Z`;
   const ofBase = commits(since, base).map(([commit]) => rowsAt(commit));
-  const isOfBase = ({ name, row }) => ofBase.some((rows) => timeOf(rows.get(name)) === timeOf(row));
-  return new Map(entered.filter((entry) => !isOfBase(entry)).map(({ name, row }) => [name, row]));
+  const isOfBase = ({ name, row }) => ofBase.some((rows) => resultOf(rows.get(name)) === resultOf(row));
+  return new Map(entered.filter((entry) => !isOfBase(entry)).map(({ name, row, commit }) => [name, { row, commit }]));
 }
 
 module.exports = {

@@ -142,14 +142,21 @@ function readCsv(root) {
 function judgeChange(root, base, now = Date.now()) {
   // Loaded only here: it needs the TypeScript package, and the release check runs without an install.
   const { changeSince } = require('./touched');
-  const { touched, central, before, own } = changeSince(root, base);
-  const times = new Map(before.split('\n').map((line) => [line.split(',')[0], timeOf(line.split(',')[2])]));
-  // A row the branch measured itself stays renewed when it took a newer one of the base in. NaN: the base has no time.
-  const timeBefore = (endpoint) => {
-    const since = own.has(endpoint) ? timeOf(own.get(endpoint).split(',')[2]) - 1 : Infinity;
-    return Math.min(times.get(endpoint) || 0, since);
+  const { touched, central, before, own, held } = changeSince(root, base);
+  const text = readCsv(root);
+  const rowsOf = (list) => new Map(list.split('\n').map((line) => [line.split(',')[0], line]));
+  const [rows, rowsBefore] = [rowsOf(text), rowsOf(before)];
+  const measured = (row = '') => row.split(',').slice(0, 3).join(',');
+  const timeIn = (row = '') => timeOf(row.split(',')[2]);
+  // A merge of the base keeps the newer row of the two. When that is the one of the base, the branch has renewed its row
+  // all the same: with its own measurement, which is no newer and after which it changed the endpoint no more.
+  const isKept = (endpoint) => {
+    const [row, old] = [rows.get(endpoint), rowsBefore.get(endpoint)];
+    return held.has(endpoint) && measured(row) === measured(old) && timeIn(own.get(endpoint)) <= timeIn(old);
   };
-  const result = judge(readCsv(root), touched, now, timeBefore);
+  // NaN: the base has no time.
+  const timeBefore = (endpoint) => (timeIn(rowsBefore.get(endpoint)) || 0) - Number(isKept(endpoint));
+  const result = judge(text, touched, now, timeBefore);
   // A slow measurement of the branch is named also when a faster row of the base replaced it.
   for (const endpoint of touched.filter((name) => own.has(name) && !result.over.some((it) => it.endpoint === name))) {
     const [, duration, measuredAt] = own.get(endpoint).split(',');

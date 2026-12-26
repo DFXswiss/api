@@ -160,6 +160,24 @@ test('a result of the pull request counts after it took a newer one of the base 
   }
 });
 
+test('a red result of the branch counts also when the base has a green one of the same second', (t) => {
+  const row = (ms, result = 'pass') => ({ 'docs/test-results.csv': csv(`a,${ago(ms)},9.0,1,${result}`, 'b,0,0,0,') });
+  for (const [mine, code] of [
+    [{}, 0],
+    [row(2000, 'fail'), 1],
+  ]) {
+    const { check, commit, git } = repository(t);
+    commit({ 'src/a/x.ts': '2', ...row(3000) });
+    commit({ 'README.md': '1', ...mine });
+    git('checkout', '-q', 'develop');
+    commit(row(2000));
+    git('checkout', '-q', 'feature');
+    git('merge', '-q', '--no-commit', '-s', 'ours', 'develop');
+    commit(row(2000));
+    assert.equal(check('--base', 'develop').code, code);
+  }
+});
+
 test('an older green result does not replace a newer red one', (t) => {
   const { check, commit, git } = repository(t);
   const row = (ms, result) => ({ 'docs/test-results.csv': csv(`a,${ago(ms)},9.0,1,${result}`, 'b,0,0,0,') });
