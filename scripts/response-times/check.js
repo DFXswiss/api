@@ -149,7 +149,13 @@ function judgeChange(root, base, now = Date.now()) {
     const since = own.has(endpoint) ? timeOf(own.get(endpoint).split(',')[2]) - 1 : Infinity;
     return Math.min(times.get(endpoint) || 0, since);
   };
-  return { ...judge(readCsv(root), touched, now, timeBefore), central };
+  const result = judge(readCsv(root), touched, now, timeBefore);
+  // A slow measurement of the branch is named also when a faster row of the base replaced it.
+  for (const endpoint of touched.filter((name) => own.has(name) && !result.over.some((it) => it.endpoint === name))) {
+    const [, duration, measuredAt] = own.get(endpoint).split(',');
+    if (Number(duration) > BOUND_MS) result.over.push({ endpoint, duration, measuredAt });
+  }
+  return { ...result, central };
 }
 
 function main(args, { log = console.log, now } = {}) {

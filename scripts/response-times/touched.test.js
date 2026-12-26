@@ -93,7 +93,8 @@ test('a change of a handler, or of what it calls itself, touches its endpoint on
 });
 
 test('a measurement of the branch counts after it took a newer one of the base in', () => {
-  const row = (day) => `endpoint,duration_ms,measured_at\nGET /version,5.0,2026-01-${day}T00:00:00.000Z\n`;
+  const row = (day, duration = '5.0') =>
+    `endpoint,duration_ms,measured_at\nGET /version,${duration},2026-01-${day}T00:00:00.000Z\n`;
   for (const [mine, kept, code] of [
     ['10', '20', 0],
     ['10', '05', 1],
@@ -115,7 +116,7 @@ test('a measurement of the branch counts after it took a newer one of the base i
       commit();
       git('checkout', '-q', '-b', 'change');
       write('src/version/version.controller.ts', 'export class Version { answerVersion() { return 2; } }');
-      if (mine) write(CSV, row(mine));
+      if (mine) write(CSV, row(mine, '150.0'));
       commit();
       git('checkout', '-q', 'base');
       write(CSV, row('20'));
@@ -124,7 +125,11 @@ test('a measurement of the branch counts after it took a newer one of the base i
       git('merge', '-q', '--no-commit', '-s', 'ours', 'base');
       write(CSV, row(kept));
       commit();
-      assert.equal(main(['--root', root, '--base', 'base'], { log: () => {} }), code, `${mine} ${kept}`);
+      const lines = [];
+      const log = (line) => lines.push(line);
+      assert.equal(main(['--root', root, '--base', 'base'], { log }), code, `${mine} ${kept}`);
+      // The slow measurement of the branch is named, whatever row stands.
+      assert.equal(lines.join('\n').includes('- GET /version: 150.0 ms'), Boolean(mine));
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
