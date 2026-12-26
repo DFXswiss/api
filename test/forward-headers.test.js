@@ -262,6 +262,72 @@ async function unreadBodyChecks(port, target) {
   }
 }
 
+// Sends a part of a request body, waits for the end of the answer, sends the
+// rest and resolves with the answer once the connection closed.
+function sendAfterEnd(port, head, part, rest) {
+  return new Promise((resolve, reject) => {
+    let text = '';
+    let endedAt = 0;
+    const socket = net.connect({ port, host: '127.0.0.1', allowHalfOpen: true }, () => socket.write(head + part));
+    const timer = setTimeout(() => socket.destroy(new Error('the connection stays open')), 5000);
+    socket.setEncoding('latin1');
+    socket.on('data', (chunk) => (text += chunk));
+    socket.on('error', (err) => {
+      clearTimeout(timer);
+      reject(new Error(`${err.message} after ${JSON.stringify(text)}`));
+    });
+    socket.on('end', () => {
+      endedAt = Date.now();
+      // A connection closed with the answer refuses the first write, and the
+      // second one then fails.
+      setTimeout(() => socket.write(rest.slice(0, 1000)), 50);
+      setTimeout(() => socket.end(rest.slice(1000)), 100);
+    });
+    socket.on('close', () => {
+      clearTimeout(timer);
+      resolve({ text, openMs: Date.now() - endedAt });
+    });
+  });
+}
+
+// A client whose request closes the connection gets an early answer and its end
+// at once, and can still send the rest of its body.
+async function unreadClosingChecks(port, target) {
+  const refusal = 'HTTP/1.1 413 Payload Too Large\r\nContent-Length: 2\r\n\r\nno';
+  for (const [version, own] of [
+    ['1.0', ''],
+    ['1.1', 'Connection: close\r\n'],
+  ]) {
+    const label = `forward_headers: ${target} HTTP/${version} ${own.trim()} closing client`;
+    const head = `POST ${PATHS[target]} HTTP/${version}\r\nHost: front\r\n${own}Content-Length: 300000\r\n\r\n`;
+    answerEarly = (socket) => socket.write(refusal);
+    const got = await sendAfterEnd(port, head, 'x'.repeat(1000), 'x'.repeat(299000)).catch((err) => fail(`${label}: ${err.message}`));
+    answerEarly = null;
+    if (!got.text.startsWith('HTTP/1.1 413 ') || !got.text.endsWith('no')) fail(`${label}: ${got.text}`);
+    if (got.openMs > 1000) fail(`${label}: closed only after ${got.openMs}ms`);
+    await rawClosed;
+  }
+}
+
+// A closing client that never sends the rest holds its connection for a limited
+// time only.
+async function restLimitCheck(server, port) {
+  const accepted = new Promise((resolve) => server.once('connection', resolve));
+  const client = net.connect({ port, host: '127.0.0.1', allowHalfOpen: true });
+  client.on('error', () => {});
+  client.resume();
+  client.write(`POST ${PATHS.backend} HTTP/1.0\r\nHost: front\r\nContent-Length: 300000\r\n\r\nx`);
+  const ended = new Promise((resolve) => client.once('end', () => resolve(Date.now())));
+  answerEarly = (socket) => socket.write('HTTP/1.1 413 Payload Too Large\r\nContent-Length: 2\r\n\r\nno');
+  const socket = await accepted;
+  const closed = new Promise((resolve) => socket.once('close', () => resolve(Date.now())));
+  const endedAt = await ended;
+  answerEarly = null;
+  const openMs = (await closed) - endedAt;
+  client.destroy();
+  if (openMs < 1500 || openMs > 4000) fail(`forward_headers: a closing client without the rest was held for ${openMs}ms`);
+}
+
 // Runs `run` while http.request is replaced for requests to the upstream.
 async function withRequest(upstreamPort, replacement, run) {
   const original = http.request;
@@ -412,9 +478,11 @@ async function main() {
     await requestHeaderChecks(port, target);
     await answerHeaderChecks(port, target);
     await unreadBodyChecks(port, target);
+    await unreadClosingChecks(port, target);
     await containedChecks(port, upstreamPort, target);
   }
   await retryContainedCheck(port, upstreamPort);
+  await restLimitCheck(server, port);
   await tunnelCheck(port);
   await invalidUrlCheck();
 

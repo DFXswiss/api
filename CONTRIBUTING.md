@@ -1190,7 +1190,8 @@ Missing any applicable item = changes requested.
   dropped and `X-Forwarded-For` is the socket address. `CF-Connecting-IP` is
   passed unchanged. Headers of one connection only and `Trailer` are dropped in
   both directions (`dropConnectionHeaders`; README.md, Forwarding headers); an
-  answer gets its headers from `answerHeaders`.
+  answer gets its headers from `answerHeaders`. The tunnel passes the bytes of
+  its upstream unchanged.
 - An exception while a forwarded request is built, sent or answered ends that
   request only (`containSend`, `endFailedForward`), never the process. Code
   that builds, sends or answers a forwarded request inside an event handler or
