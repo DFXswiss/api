@@ -5,6 +5,7 @@ import { Duplex } from 'stream';
 import { URL } from 'url';
 import { FRONT_API_CONFIG } from '../config/boot.module';
 import { backendPortFor, FrontApiConfig } from '../config/config';
+import { connectionOptions } from '../http/connection-headers';
 import { containSend, discardRestAfterAnswer } from '../http/forward-send';
 import { forwardHeaders } from '../http/request-target';
 import { answerHeaders, canWrite, endFailedForward, onUpstreamBreak } from '../http/response';
@@ -38,7 +39,8 @@ export function answerBackendUnavailable(res: http.ServerResponse): void {
   res.writeHead(503, {
     'content-type': 'application/json',
     'retry-after': '30',
-    'access-control-allow-origin': '*',  });
+    'access-control-allow-origin': '*',
+  });
   res.end(JSON.stringify({ statusCode: 503, message: 'backend-api unavailable', retryAfter: 30 }));
 }
 
@@ -53,7 +55,13 @@ export class BackendForwardService {
 
   proxy(req: http.IncomingMessage, res: http.ServerResponse): void {
     if (!canWrite(res)) return;
-    const target = new URL(this.config.backendUrl);
+    let target: URL;
+    try {
+      target = new URL(this.config.backendUrl);
+    } catch {
+      answerBackendUnavailable(res);
+      return;
+    }
     const opts = {
       hostname: target.hostname,
       port: backendPortFor(target),
@@ -163,7 +171,13 @@ export class BackendForwardService {
   // WebSocket and other upgrades of unlisted paths are tunnelled to
   // BACKEND_URL as raw TCP.
   tunnel(req: http.IncomingMessage, socket: Duplex, head: Buffer): void {
-    const target = new URL(this.config.backendUrl);
+    let target: URL;
+    try {
+      target = new URL(this.config.backendUrl);
+    } catch {
+      socket.destroy();
+      return;
+    }
     const port = backendPortFor(target);
     const up = net.connect(port, target.hostname, () => {
       if (socket.destroyed) {
@@ -172,8 +186,10 @@ export class BackendForwardService {
       }
       const lines = [`${req.method} ${req.url} HTTP/${req.httpVersion}`];
       const headers = forwardHeaders(req, target.host);
-      // The tunnel is one connection end to end, so the upgrade itself passes.
-      headers.connection = 'Upgrade';
+      // The tunnel is one connection end to end, so the upgrade itself passes,
+      // and so does the client's wish to close it after an answer.
+      const isClosing = connectionOptions(req.headers.connection).includes('close');
+      headers.connection = isClosing ? 'close, Upgrade' : 'Upgrade';
       headers.upgrade = req.headers.upgrade;
       for (const [k, v] of Object.entries(headers)) {
         if (v === undefined) continue;

@@ -64,7 +64,7 @@ function isComplete(text, method) {
 // request with `Connection: close` waits for that end, well below the time after
 // which the server closes an idle connection.
 function sendRaw(port, method, lines, body = '', version = '1.1') {
-  const isClosing = lines.includes('Connection: close');
+  const isClosing = lines.some((line) => line.startsWith('Connection: close'));
   const limitMs = isClosing ? 2000 : 5000;
   return new Promise((resolve, reject) => {
     let text = '';
@@ -372,6 +372,32 @@ async function tunnelCheck(port) {
   for (const name of DROPPED.filter((dropped) => dropped !== 'upgrade')) {
     if (head[name] !== undefined) fail(`forward_headers: the tunnel must not pass ${name}`);
   }
+
+  // Without an upgrade listener the upstream answers like any other request; the
+  // connection of a client that asked for it closes right after that answer.
+  const before = seen.length;
+  const declined = await sendRaw(port, 'GET', ['/socket', 'Connection: close, Upgrade', 'Upgrade: websocket']);
+  if (declined.status !== 200 || !declined.text.includes('{"ok":true}')) fail('forward_headers: declined upgrade ' + declined.text);
+  if (seen[before].headers.connection !== 'close, Upgrade') {
+    fail('forward_headers: the tunnel must pass close: ' + JSON.stringify(seen[before].headers));
+  }
+}
+
+// A BACKEND_URL that is no URL: each request gets the 503, an upgrade is closed.
+async function invalidUrlCheck() {
+  process.env.BACKEND_URL = ':::';
+  const { server } = await loadFrontApi();
+  const port = await listen(server);
+  for (const [method, framing, body] of [
+    ['GET', [], ''],
+    ['POST', ['Content-Length: 7'], '{"n":1}'],
+  ]) {
+    const got = await sendRaw(port, method, [PATHS.backend, ...framing], body);
+    assertUnavailable(got, 'backend', `${method} without a valid BACKEND_URL`);
+  }
+  const upgrade = await sendRaw(port, 'GET', ['/socket', 'Connection: Upgrade', 'Upgrade: websocket']);
+  if (upgrade.text !== '') fail('forward_contained: an upgrade without a valid BACKEND_URL must be closed: ' + upgrade.text);
+  await assertServing(port, 'wallet', 'without a valid BACKEND_URL');
 }
 
 async function main() {
@@ -390,6 +416,7 @@ async function main() {
   }
   await retryContainedCheck(port, upstreamPort);
   await tunnelCheck(port);
+  await invalidUrlCheck();
 
   process.stdout.write('ok forward_headers forward_contained\n');
   process.exit(0);

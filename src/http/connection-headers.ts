@@ -10,7 +10,7 @@ const HOP_BY_HOP_HEADERS = ['connection', 'proxy-connection', 'keep-alive', 'te'
 // documented to pass unchanged.
 const KEPT_CONNECTION_OPTIONS = ['content-length', 'transfer-encoding', 'cf-connecting-ip'];
 
-function connectionOptions(connection = ''): string[] {
+export function connectionOptions(connection = ''): string[] {
   const names = connection.split(',').map((name) => name.trim().toLowerCase());
   return names.filter((name) => !KEPT_CONNECTION_OPTIONS.includes(name));
 }

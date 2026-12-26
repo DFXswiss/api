@@ -56,7 +56,8 @@ export class FrontServerService {
   draining = false;
 
   // Every open connection with its requests in flight and the bytes it had
-  // read when its last response closed (-1: no request yet). Only a connection
+  // read when its last response closed or, if later, its last request body
+  // ended (-1: no request yet). Only a connection
   // that served a request and has not received a byte since is idle; a
   // connection accepted a moment ago, whose request is not parsed yet, is not.
   readonly connections = new Map<Socket, { active: number; bytesAtIdle: number }>();
@@ -94,6 +95,11 @@ export class FrontServerService {
       connection.bytesAtIdle = req.socket.bytesRead;
       this.inFlight -= 1;
       this.lastActivityAt = Date.now();
+    });
+    // The rest of a request body may arrive after its answer; it is no new
+    // request, so the connection is idle once the body ended.
+    req.on('end', () => {
+      connection.bytesAtIdle = req.socket.bytesRead;
     });
     if (this.draining) closeConnectionAfter(res);
     // The path check comes before any routing decision: an unsafe target is a
