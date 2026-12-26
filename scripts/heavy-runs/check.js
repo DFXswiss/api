@@ -22,6 +22,7 @@ const {
   heavyFiles,
   ignoreText,
   ignoresOf,
+  isResult,
   ownRows,
   partsOf,
   readDefinition,
@@ -49,6 +50,12 @@ function redOf(row) {
   if (!row || lastRun === '0') return 'never run';
   return result === 'pass' ? undefined : 'red';
 }
+
+// Whether the line is a row with a result, green or red.
+const isReadable = (line) => {
+  const { name, row } = partsOf(line);
+  return isResult(row.slice(name.length + 1));
+};
 
 // The runs a release finds red, with the reason. `text` has passed rowProblems.
 function judgeAge(text, names, now) {
@@ -111,7 +118,7 @@ function judgeTouched(definition, text, base, root, now) {
   const ofBase = git('log', '--full-history', '--format=%H', `${from}..${base}`, '--', FILE)
     .split('\n')
     .filter(Boolean);
-  const own = ownRows(git, { base: from, file: FILE, timeAt: 1, columns: 5 });
+  const own = ownRows(git, { base: from, file: FILE, timeAt: 1, columns: 5, isRow: isReadable });
   const isOf = (name) => (file) => runsOf(definition, file).includes(name);
   const open = [...list(git('diff', ...names, 'HEAD')), ...added];
 

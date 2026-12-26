@@ -178,6 +178,75 @@ test('a red result of the branch counts also when the base has a green one of th
   }
 });
 
+test('a row nobody ran or nobody can read is no own result', (t) => {
+  const row = (values) => ({ 'docs/test-results.csv': csv(`a,${values}`, 'b,0,0,0,') });
+  const newer = row(`${ago(2000)},9.0,1,pass`);
+
+  // A list that was gone and came back without results, and then with the one of the base.
+  const gone = repository(t);
+  gone.git('rm', '-q', 'docs/test-results.csv');
+  gone.commit({ 'src/a/x.ts': '2' });
+  gone.commit(row('0,0,0,'));
+  gone.commit(row(`${ago(LIMIT * 2)},9.0,1,pass`));
+  assert.equal(gone.check('--base', 'develop').code, 1);
+
+  // Such a row beside a copied one of the base.
+  const copied = repository(t);
+  copied.git('checkout', '-q', 'develop');
+  copied.commit(row(`${ago(3000)},9.0,1,pass`));
+  copied.git('checkout', '-q', 'feature');
+  copied.git('rm', '-q', 'docs/test-results.csv');
+  copied.commit({ 'src/a/x.ts': '2' });
+  copied.commit(row(`${ago(3000)},9.0,1,pass`));
+  copied.git('checkout', '-q', 'develop');
+  copied.commit(newer);
+  copied.git('checkout', '-q', 'feature');
+  copied.git('merge', '-q', '--no-commit', '-s', 'ours', 'develop');
+  copied.commit(newer);
+  assert.equal(copied.check('--base', 'develop').code, 1);
+
+  for (const values of [`${ago(3000)},,,pass`, `${ago(3000)},x,0,pass`]) {
+    const { check, commit, git } = repository(t);
+    commit({ 'src/a/x.ts': '2', ...row(values) });
+    git('checkout', '-q', 'develop');
+    commit(newer);
+    git('checkout', '-q', 'feature');
+    git('merge', '-q', '--no-commit', '-s', 'ours', 'develop');
+    commit(newer);
+    assert.equal(check('--base', 'develop').code, 1, values);
+  }
+});
+
+test('without a take-in the row of the base renews nothing, also after another one of the same time', (t) => {
+  const { check, commit } = repository(t);
+  const row = (seconds) => ({ 'docs/test-results.csv': csv(`a,${ago(LIMIT * 2)},${seconds},1,pass`, 'b,0,0,0,') });
+  commit({ 'src/a/x.ts': '2', ...row('8.0') });
+  commit(row('7.0'));
+  commit(row('9.0'));
+  assert.equal(check('--base', 'develop').code, 1);
+});
+
+test('a copied result of the base is none of the branch, whatever the dates of the commits say', (t) => {
+  const before = process.env.GIT_COMMITTER_DATE;
+  process.env.GIT_COMMITTER_DATE = '2020-01-01T00:00:00Z';
+  t.after(() => {
+    if (before === undefined) delete process.env.GIT_COMMITTER_DATE;
+    else process.env.GIT_COMMITTER_DATE = before;
+  });
+  const { check, commit, git } = repository(t);
+  const row = (ms) => ({ 'docs/test-results.csv': csv(`a,${ago(ms)},9.0,1,pass`, 'b,0,0,0,') });
+  git('checkout', '-q', 'develop');
+  commit(row(3000));
+  git('checkout', '-q', 'feature');
+  commit({ 'src/a/x.ts': '2', ...row(3000) });
+  git('checkout', '-q', 'develop');
+  commit(row(2000));
+  git('checkout', '-q', 'feature');
+  git('merge', '-q', '--no-commit', '-s', 'ours', 'develop');
+  commit(row(2000));
+  assert.equal(check('--base', 'develop').code, 1);
+});
+
 test('an older green result does not replace a newer red one', (t) => {
   const { check, commit, git } = repository(t);
   const row = (ms, result) => ({ 'docs/test-results.csv': csv(`a,${ago(ms)},9.0,1,${result}`, 'b,0,0,0,') });

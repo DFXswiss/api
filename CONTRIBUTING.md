@@ -189,7 +189,8 @@ Hub proves that and carries the records over to it ([the rule](https://github.co
 No new review is needed there; the light checks must run and be green, and what this file asks for beside the reviews
 stays. A conflict resolved in a code file needs new reviews.
 A row of `docs/test-results.csv` or `docs/response-times.csv` the branch renewed before it took `develop` in stays
-renewed when the newer row of `develop` replaced it.
+renewed when the newer row of `develop` replaced it, until the branch touches the run or the endpoint again; its own red
+test result stays red.
 
 **The Hub** of agent.dfx.swiss starts the light checks after Review 1; no
 workflow of this repository does (ADR-871 of DFXswiss/agent, phase 3). After
