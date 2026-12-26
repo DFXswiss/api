@@ -178,6 +178,32 @@ test('a red result of the branch counts also when the base has a green one of th
   }
 });
 
+test('a red result of the branch counts in a list that holds its run twice, and in the second of a green one it took in', (t) => {
+  const list = (...rows) => ({ 'docs/test-results.csv': csv(...rows, 'b,0,0,0,') });
+  const row = (ms, result = 'pass') => `a,${ago(ms)},9.0,1,${result}`;
+  const [green, red, equal, newer] = [row(4000), row(3000, 'fail'), row(3000), row(2000)];
+  const takeIn = ({ commit, git }, theirs) => {
+    git('checkout', '-q', 'develop');
+    commit(list(theirs));
+    git('checkout', '-q', 'feature');
+    git('merge', '-q', '--no-commit', '-s', 'ours', 'develop');
+    commit(list(theirs));
+  };
+  for (const mine of [[green, red], [red, green]]) {
+    const repo = repository(t);
+    repo.commit({ 'src/a/x.ts': '2', ...list(...mine) });
+    takeIn(repo, newer);
+    assert.equal(repo.check('--base', 'develop').code, 1);
+  }
+  const repo = repository(t);
+  repo.commit({ 'src/a/x.ts': '2', ...list(green) });
+  takeIn(repo, equal);
+  assert.equal(repo.check('--base', 'develop').code, 0);
+  repo.commit(list(red));
+  takeIn(repo, newer);
+  assert.equal(repo.check('--base', 'develop').code, 1);
+});
+
 test('a row nobody ran or nobody can read is no own result', (t) => {
   const row = (values) => ({ 'docs/test-results.csv': csv(`a,${values}`, 'b,0,0,0,') });
   const newer = row(`${ago(2000)},9.0,1,pass`);

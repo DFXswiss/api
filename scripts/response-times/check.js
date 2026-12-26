@@ -156,10 +156,11 @@ function judgeChange(root, base, now = Date.now()) {
   // NaN: the base has no time.
   const timeBefore = (endpoint) => (timeIn(rowsBefore.get(endpoint)) || 0) - Number(isKept(endpoint));
   const result = judge(text, touched, now, timeBefore);
-  // A slow measurement of the branch is named also when a faster row of the base replaced it.
-  for (const endpoint of touched.filter((name) => own.has(name) && !result.over.some((it) => it.endpoint === name))) {
+  // A slow measurement of the branch is named also when a row of the base replaced it.
+  for (const endpoint of touched.filter((name) => own.has(name))) {
     const [, duration, measuredAt] = own.get(endpoint).split(',');
-    if (Number(duration) > BOUND_MS) result.over.push({ endpoint, duration, measuredAt });
+    const isNamed = result.over.some((it) => it.endpoint === endpoint && it.measuredAt === measuredAt && it.duration === duration);
+    if (Number(duration) > BOUND_MS && !isNamed) result.over.push({ endpoint, duration, measuredAt });
   }
   return { ...result, central };
 }

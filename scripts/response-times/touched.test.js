@@ -99,7 +99,8 @@ const CALLED = 'src/listed-route/cache.ts';
 // has the endpoint measured on day 20. The merge keeps the row of the day `kept`. `theirs` is a change of the base,
 // `ours` a further one of the branch, `resolved` what the merge makes of them by hand, and `after` a change of the branch
 // behind it (file -> [from, to]).
-function takeIn({ mine, duration = '150.0', kept, ours = {}, theirs = {}, resolved = {}, after = {}, isCommitted = true }) {
+// With `isLinear` the branch takes nothing in and only enters that row.
+function takeIn({ mine, duration = '150.0', kept, ours = {}, theirs = {}, resolved = {}, after = {}, isCommitted = true, isLinear = false }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'response-times-'));
   const git = (...args) =>
     execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args], { cwd: root, stdio: 'pipe' });
@@ -134,8 +135,8 @@ function takeIn({ mine, duration = '150.0', kept, ours = {}, theirs = {}, resolv
     git('checkout', '-q', 'change');
     const merge = () => git('merge', '-q', '--no-commit', 'base');
     // Exit code 1: both have another row, and both may have changed the same line.
-    if (mine) assert.throws(merge, { status: 1 });
-    else merge();
+    if (mine && !isLinear) assert.throws(merge, { status: 1 });
+    else if (!isLinear) merge();
     for (const [file, text] of Object.entries(resolved)) write(file, text);
     measure(kept);
     commit();
@@ -161,6 +162,8 @@ test('a measurement of the branch counts after it took a newer one of the base i
 test('it counts only when the merge kept the row of the base', () => {
   // The own older row, one between the two and one older than both.
   for (const kept of ['10', '15', '05']) assert.equal(takeIn({ mine: '10', kept }), 1, kept);
+  // The row of the base put back in the place of the own newer one.
+  assert.equal(takeIn({ mine: '10', kept: '01', isLinear: true }), 1);
 });
 
 test('a measurement nobody can read does not count', () => {

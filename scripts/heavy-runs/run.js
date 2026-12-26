@@ -273,7 +273,8 @@ async function main(args, options = {}) {
 // entered it first: a row that is not older than the one of any parent of its commit, and none the base ever had. A
 // merge of the base keeps the newer row of the two, so a branch that renewed a row before it took a newer one in has
 // renewed it all the same. Rows are compared without `ignored_until`: two results of the same second are two, and of
-// those a red one counts. Only a result counts that is newer than the one the base had when the branch left it last.
+// those a red one counts. Only a result counts that is newer than the one the base had when the branch left it last, or
+// a red one of the same second.
 // `isRow` tells a readable result, `timeAt` is the column of the time, `columns` the number of columns before
 // `ignored_until`, and `git` runs a command of git in the repository.
 function ownRows(git, { base, head = 'HEAD', file, timeAt, columns, isRow }) {
@@ -284,11 +285,14 @@ function ownRows(git, { base, head = 'HEAD', file, timeAt, columns, isRow }) {
       .map((line) => line.trim().split(' '));
   const timeOf = (row = '') => row.split(',')[timeAt] ?? '0';
   const resultOf = (row = '') => row.split(',').slice(0, columns).join(',');
+  const isRed = (row) => Number(resultOf(row).split(',')[4] === 'fail');
+  const byAge = (a, b) => timeOf(a).localeCompare(timeOf(b)) || isRed(a) - isRed(b);
   const tables = new Map();
   const rowsAt = (commit) => {
     if (!tables.has(commit)) {
       const text = git('ls-tree', commit, '--', file) ? git('show', `${commit}:${file}`) : '';
-      const rows = text.split('\n').filter(isRow);
+      // Of two rows with one name the last of this order stands: the newer one, and a red one of the same second.
+      const rows = text.split('\n').filter(isRow).sort(byAge);
       tables.set(commit, new Map(rows.map((row) => [row.split(',')[0], row])));
     }
     return tables.get(commit);
@@ -309,7 +313,7 @@ function ownRows(git, { base, head = 'HEAD', file, timeAt, columns, isRow }) {
   for (const [commit, ...parents] of commits(`${base}..${head}`).filter((line) => !isCut(line))) {
     const left = leftWith(commit);
     for (const [name, row] of left ? rowsAt(commit) : []) {
-      if (timeOf(row) <= timeOf(left.get(name))) continue;
+      if (byAge(row, left.get(name)) <= 0) continue;
       const olds = parents.map((parent) => rowsAt(parent).get(name));
       if (olds.every((old) => timeOf(row) >= timeOf(old) && resultOf(row) !== resultOf(old))) {
         entered.push({ name, row, commit });
@@ -318,10 +322,9 @@ function ownRows(git, { base, head = 'HEAD', file, timeAt, columns, isRow }) {
   }
   if (!entered.length) return new Map();
   // The last one stands. The log names the newest commit first, so of equal rows that is the oldest commit.
-  const isRed = (row) => Number(resultOf(row).split(',')[4] === 'fail');
-  entered.sort((a, b) => timeOf(a.row).localeCompare(timeOf(b.row)) || isRed(a.row) - isRed(b.row));
+  entered.sort((a, b) => byAge(a.row, b.row));
   // Every line a commit of the base ever added to the list, whatever the dates of the commits say.
-  const diff = ['-m', '-p', '--unified=0', '--no-color', '--no-ext-diff', '--no-textconv', '--format='];
+  const diff = ['-m', '-p', '--unified=0', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '--format='];
   const patches = git('log', '--full-history', ...diff, base, '--', file);
   const lines = patches.split('\n').filter((line) => line.startsWith('+'));
   const ofBase = new Set(lines.map((line) => resultOf(line.slice(1))));
