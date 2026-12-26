@@ -57,7 +57,7 @@
     {
       "workflow": ".github/workflows/release-gate-main.yml",
       "job": "release-gate",
-      "reason": "The release gate of main (stage 3 of the A38 test and review protocol): by hand from the default branch for one pull request it reads the pull request, its records and the runs of the heavy suite with the API, takes the recorders from the admin-only Actions variable A38_RELEASE_RECORDERS and writes the check runs release gate / <item> and release gate on the head. It checks out and tests nothing and starts no run; it is not an author test."
+      "reason": "The release gate of main (stage 3 of the A38 test and review protocol): by hand from the default branch for one pull request it reads the pull request, the release records that agent.dfx.swiss wrote as commit statuses on its head and the runs of the heavy suite with the API and writes the check runs release gate / <item> and release gate on the head. It checks out and tests nothing and starts no run; it is not an author test."
     },
     {
       "workflow": ".github/workflows/release-gate-main.yml",

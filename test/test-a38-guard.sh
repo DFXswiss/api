@@ -254,17 +254,23 @@ if grep -Eq '^ *name: .*A38|^ *(GATE|E2E_ITEM|RELEASE_ITEM|SECURITY_ITEM)=.*A38'
   fail "release_gate_main: no name of the release gate may carry A38"
 fi
 grep -Fq '## Test and review protocol (A38)' "$contrib" || fail "release_gate_main: CONTRIBUTING must have the section Test and review protocol (A38)"
-# The recorders come only from the admin-only Actions variable
-# A38_RELEASE_RECORDERS: no recorder file in the repository (develop can be
-# changed by pull requests of agents), and the gate reads no file for them.
+# The two reviews of a release count only as the commit statuses that the App
+# of agent.dfx.swiss wrote on the head, and who may have one recorded is kept
+# there: no list of persons in this repository, in no file and in no Actions
+# variable, and the gate reads no comment and no file.
 if [ -e "$repo_root/.github/release-recorders.json" ]; then
-  fail "release_gate_main: .github/release-recorders.json must not exist; the recorders are the Actions variable A38_RELEASE_RECORDERS"
+  fail "release_gate_main: .github/release-recorders.json must not exist; who may have a review recorded is kept on agent.dfx.swiss"
 fi
-if grep -Eq 'release-recorders|contents/' "$gate_wf"; then
-  fail "release_gate_main: the release gate must read no repository file for its recorders"
+if grep -Eq 'release-recorders|contents/|/comments|vars\.' "$gate_wf"; then
+  fail "release_gate_main: the release gate must read no repository file, no comment and no Actions variable"
 fi
-grep -Fxq '          RECORDERS: ${{ vars.A38_RELEASE_RECORDERS }}' "$gate_wf" || fail "release_gate_main: the recorders must come from vars.A38_RELEASE_RECORDERS"
-grep -Fq 'records count only from logins in the Actions repository variable `A38_RELEASE_RECORDERS`' "$contrib" || fail "release_gate_main: CONTRIBUTING must state the recorder variable"
+for named in "$gate_wf" "$contrib" "$repo_root/README.md" "$manifest"; do
+  if grep -Fq 'A38_RELEASE_RECORDERS' "$named"; then
+    fail "release_gate_main: ${named#"$repo_root"/} must not name the retired Actions variable A38_RELEASE_RECORDERS"
+  fi
+done
+[ "$(grep -Fxc -- "          RECORDER='dfx-agent[bot]'" "$gate_wf")" = "2" ] || fail "release_gate_main: the records must be those of dfx-agent[bot], in the script of each of the two jobs"
+grep -Fq 'Without a passed record of both reviews on the head the check run `release gate` is red.' "$contrib" || fail "release_gate_main: CONTRIBUTING must say the gate is red without the records"
 grep -Fq 'Admin settings, all required:' "$contrib" || fail "release_gate_main: CONTRIBUTING must name the required admin settings"
 # A pull request into main from another head skips the gate job, and a
 # skipped required workflow counts as passed: Release source branch, a job
@@ -291,8 +297,8 @@ rs_check=$(cd "$repo_root" && node -e '
 ')
 [ "$rs_check" = "true true true true true" ] || fail "release_gate_main: Release source branch must start on opened, synchronize and reopened into main and fail every head but staging in its first step (got ${rs_check})"
 grep -Fq 'the gate does not hold against' "$contrib" || fail "release_gate_main: CONTRIBUTING must state where the gate does not hold"
-grep -Fq '<!-- A38-RELEASE-RECORD:v1 {"kind":"release-review","head":"<40-hex head SHA>","result":"pass"} -->' "$contrib" || fail "release_gate_main: CONTRIBUTING must give the release review record"
-grep -Fq '<!-- A38-RELEASE-RECORD:v1 {"kind":"cloudflare-security-review","head":"<40-hex head SHA>","result":"pass"} -->' "$contrib" || fail "release_gate_main: CONTRIBUTING must give the Cloudflare security review record"
+grep -Fq '`release record / release review`' "$contrib" || fail "release_gate_main: CONTRIBUTING must name the status of the release review"
+grep -Fq '`release record / Cloudflare security review`' "$contrib" || fail "release_gate_main: CONTRIBUTING must name the status of the Cloudflare security review"
 grep -Fq 'gh workflow run release-gate-main.yml -f pr=<number>' "$contrib" || fail "release_gate_main: CONTRIBUTING must name the manual run of the release gate"
 grep -Fq '| `DFXswiss/front-api` | develop, staging, main |' "$contrib" || fail "release_gate_main: CONTRIBUTING must state this repository's row of the protocol"
 # manifest: every job of every workflow (the canceller and the release gate included)

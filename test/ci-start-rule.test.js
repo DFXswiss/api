@@ -487,9 +487,9 @@ const RELEASE_VERDICT_IF = "github.event_name == 'pull_request' && github.event.
 // the same queue.
 const RELEASE_GATE_GROUP = 'release-gate-main-pr-${{ inputs.pr }}';
 const RELEASE_VERDICT_GROUP = 'release-gate-main-pr-${{ github.event.pull_request.number }}';
-const RELEASE_GATE_PERMISSIONS = { checks: 'write', contents: 'read', issues: 'read', 'pull-requests': 'read' };
+const RELEASE_GATE_PERMISSIONS = { checks: 'write', contents: 'read', 'pull-requests': 'read', statuses: 'read' };
 // actions: write only to cancel its own run while the gate is pending
-const RELEASE_VERDICT_PERMISSIONS = { actions: 'write', checks: 'write', contents: 'read', issues: 'read', 'pull-requests': 'read' };
+const RELEASE_VERDICT_PERMISSIONS = { actions: 'write', checks: 'write', contents: 'read', 'pull-requests': 'read', statuses: 'read' };
 const RELEASE_GATE_STEP_ENV = {
   GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}',
   REPO: '${{ github.repository }}',
@@ -499,8 +499,6 @@ const RELEASE_GATE_STEP_ENV = {
   PR_HEAD: '${{ github.event.pull_request.head.sha }}',
   RUN_ID: '${{ github.run_id }}',
   RUN_URL: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}',
-  // the recorders: only the admin-only Actions repository variable, no file
-  RECORDERS: '${{ vars.A38_RELEASE_RECORDERS }}',
   E2E_REPO: 'DFXswiss/app',
   E2E_WORKFLOW: 'full-stack-e2e.yml',
 };
@@ -563,7 +561,7 @@ const normalise = (text) => String(text).replace(/\s+/g, ' ').trim();
 //    needs a visible update of this table in the same pull request. test.yml
 //    keeps its structural checks instead.
 const FILE_PINS = {
-  'release-gate-main.yml': '7aa47309bf6e278db198bbdb4ad3b822b2f087556bc2851a4632b8670c54d4c3',
+  'release-gate-main.yml': '3f92bc587f655fea63d6b01d92cca5b4e628766713c16dd30b82036d1d2a3cca',
   'cancel-light-test.yml': '76a267e55f8d764bfe918f542c7143f0b6d413030a43dc03845fc373610dcedf',
   'release-source-branch.yml': '694cf875f363b5c7f8c42b2ae51c3f4d82dfec335f1797394669f40ec283eb6b',
 };
@@ -1349,14 +1347,16 @@ const MUTATIONS = [
   { id: 'rg-dispatch-any-ref', file: RELEASE_GATE_FILE, from: " && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)\n", to: '\n', rule: 'c' },
   { id: 'cond-rg-dispatch-any-ref', file: RELEASE_GATE_FILE, from: " && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)\n", to: '\n', cond: true },
   { id: 'cond-rg-dispatch-any-branch', file: RELEASE_GATE_FILE, from: "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)", to: "contains(github.ref, github.event.repository.default_branch)", cond: true },
-  { id: 'rg-recorders-from-file', file: RELEASE_GATE_FILE, from: '          RECORDERS: ${{ vars.A38_RELEASE_RECORDERS }}\n', to: '          RECORDERS: ${{ github.event.repository.default_branch }}\n', rule: 'b' },
+  // who may have a review recorded is kept on agent.dfx.swiss, never in a variable of this repository
+  { id: 'rg-recorders-variable', file: RELEASE_GATE_FILE, from: '          E2E_REPO: DFXswiss/app\n', to: '          RECORDERS: ${{ vars.A38_RELEASE_RECORDERS }}\n          E2E_REPO: DFXswiss/app\n', rule: 'b' },
+  { id: 'rg-statuses-write', file: RELEASE_GATE_FILE, from: '      statuses: read\n', to: '      statuses: write\n', rule: 'b' },
   { id: 'rg-no-queue', file: RELEASE_GATE_FILE, from: '    concurrency:\n      group:', to: '    xconcurrency:\n      group:', rule: 'd' },
   { id: 'rg-workflow-permissions', file: RELEASE_GATE_FILE, from: '\npermissions: {}\n', to: '\npermissions:\n  checks: write\n', rule: 'l' },
   { id: 'rg-job-write-all', file: RELEASE_GATE_FILE, from: '    permissions:\n      checks: write\n', to: '    permissions:\n      actions: write\n      checks: write\n', rule: 'b' },
   { id: 'rg-starts-workflow', file: RELEASE_GATE_FILE, script: true, from: '          case "$PR" in', to: '          gh workflow run full-stack-e2e.yml --repo DFXswiss/app\n          case "$PR" in', rule: 'b' },
   { id: 'rg-checkout', file: RELEASE_GATE_FILE, from: '    steps:\n', to: '    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n', rule: 'b' },
   { id: 'rg-env-repo', file: RELEASE_GATE_FILE, from: '          E2E_REPO: DFXswiss/app\n', to: '          E2E_REPO: someone/app\n', rule: 'b' },
-  { id: 'rg-text-changed', file: RELEASE_GATE_FILE, script: true, from: '[ "$head" = "$head_sha" ] || continue', to: 'true', rule: 'i' },
+  { id: 'rg-text-changed', file: RELEASE_GATE_FILE, script: true, from: ' and .creator.type == "Bot"', to: '', rule: 'i' },
   { id: 'checks-write-elsewhere', file: 'auto-release-pr.yaml', from: 'permissions:\n', to: 'permissions:\n  checks: write\n', rule: 'l' },
   { id: 'checks-write-all-elsewhere', file: 'front-api-dev.yaml', from: 'jobs:\n  build-and-push:\n', to: 'jobs:\n  build-and-push:\n    permissions: write-all\n', rule: 'l' },
   { id: 'no-workflow-permissions', file: 'auto-release-pr.yaml', from: 'permissions:\n', to: 'xpermissions:\n', rule: 'l' },

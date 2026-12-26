@@ -154,7 +154,7 @@ workflow of this repository:
    A new commit voids it until a Review 1 record names the new head.
    The two exceptions are in item 5.
    The review process itself takes no runner of this repository: the Hub of agent.dfx.swiss reads the review records and the `local_ci` record of the head from the Agent database and reports its decision as the check run `agent/approval` (see "What still runs before Review 1").
-   No comment starts a run, also not a release record comment of stage 3 of the release (Test and review protocol, below): `release gate` reads the records when it runs, on the release pull request's own events or by hand.
+   No comment starts a run, and no commit status either, also not a release record of stage 3 of the release (Test and review protocol, below): `release gate` reads the records when it runs, on the release pull request's own events or by hand.
 2. After that record only the light checks start by themselves, draft or
    not; the label `ci` is no condition.
 3. A heavy suite starts only by hand (`workflow_dispatch` by a person or on a
@@ -250,7 +250,7 @@ request between them, and nothing returns a pull request to draft by itself;
 a Review 2 record with a merge blocker blocks the merge instead.
 
 This rule holds for `release gate` (stage 3 of the release, below) as well; it is no exception.
-A release record comment and a finished run of the heavy suite in DFXswiss/app therefore start nothing here: after the records are posted or the E2E run finished, a person runs the release gate again by hand (`gh workflow run release-gate-main.yml -f pr=<number>` from the default branch) or closes and reopens the release pull request.
+A release record and a finished run of the heavy suite in DFXswiss/app therefore start nothing here: after both reviews are recorded or the E2E run finished, a person runs the release gate again by hand (`gh workflow run release-gate-main.yml -f pr=<number>` from the default branch) or closes and reopens the release pull request.
 
 Held runs: GitHub holds the `pull_request` runs of a pull request from a fork
 for approval (the release pull requests, opened with `GITHUB_TOKEN`, start no
@@ -687,86 +687,48 @@ exactly its head:
    `result` of `full-stack-e2e.yml`), and failure ("failed: <conclusion>;
    start a new run by hand", or "failed: no summary job of the release
    stack") otherwise, until a newer run decides;
-3. the release review: one review run of the diff between `main` and the
-   head, posted on the release pull request without the A38 review marker
-   (so it is no review record, and item 5 of the CI start rule holds), naming the head and reporting no defect, with the release review
-   record below;
+3. the release review: one review of the diff between `main` and the head,
+   started on the page of the release pull request on agent.dfx.swiss and
+   recorded there without a defect, with the release record below;
 4. the Cloudflare security review of the range from the tip of `main` to the
-   head, after the organization's internal security-audit procedure, posted
-   on the release pull request with the head, the range and the result, and
-   with the Cloudflare security review record below. Proposed pass criterion
+   head, after the organization's internal security-audit procedure, started
+   and recorded in the same place. Proposed pass criterion
    (waiting for the owner's confirmation): the run is complete, both
    validators passed, and no confirmed finding of severity critical, high or
    medium whose root cause the range introduced or changed is open on the
    head.
 
 A new head needs 2, 3 and 4 again (the security review over the added commits
-only), with records that name the new head.
+only), with records on the new head.
 
-**Release records.** A record is one machine-readable marker in a comment on
-the release pull request, exactly in this form (one marker per comment,
-exactly the keys `kind`, `head` and `result`; `kind` exactly
-`release-review` or `cloudflare-security-review`, `head` a 40-hex SHA,
-`result` exactly `pass` or `fail`; any other value makes the comment
-malformed). The gate validates these values before anything else reads
-them, and it never prints comment text into its log or a check run: only
-the validated values, the GitHub login and fixed texts.
+**Release records.** The results of the two reviews are kept on
+agent.dfx.swiss, not in this repository. Who may have a review recorded is
+decided there alone: a person with a live grant to merge this repository into
+`main`, which a merge manager gives and takes back
+([how a release is recorded](https://github.com/DFXswiss/agent/blob/develop/docs/platform/pull-request-records.md)).
+This repository holds no list of these persons, in no file and in no Actions
+variable.
 
-```text
-<!-- A38-RELEASE-RECORD:v1 {"kind":"release-review","head":"<40-hex head SHA>","result":"pass"} -->
-<!-- A38-RELEASE-RECORD:v1 {"kind":"cloudflare-security-review","head":"<40-hex head SHA>","result":"pass"} -->
-```
+agent.dfx.swiss writes each result as one commit status on exactly the head it
+is of, with its GitHub App `dfx-agent[bot]`:
 
-A record counts only when all of these hold:
+- `release record / release review` (item 3);
+- `release record / Cloudflare security review` (item 4).
 
-- its poster is a human GitHub user (account type `User`); no bot or App
-  counts, also not the platform App `dfx-agent[bot]`;
-- records count only from logins in the Actions repository variable `A38_RELEASE_RECORDERS`,
-  which only an admin can change (Settings → Secrets and variables →
-  Actions → Variables): a JSON array of logins (`["alice","bob"]`) or logins
-  separated by commas (`alice, bob`), compared without case. Unset, empty or
-  malformed (any entry that is no login) lets no record count. No file of any
-  branch counts: `develop` can be changed by pull requests of agents, so a
-  list in the repository would not hold. The list exists because the
-  platform's agent accounts are users of type `User` with write access;
-- the poster has `write`, `maintain` or `admin` permission (the gate reads
-  it with the API). Only an answer whose status is
-  exactly HTTP 404 means "no collaborator" (the record does not count); any
-  other failure of that read decides nothing: both record items fail, and no
-  older record counts in its place.
+The state is `success` for a passed review and `failure` for a failed one. A
+status counts only when it has exactly one of these names, is on the head the
+gate judges, and was created by the account `dfx-agent[bot]` of type `Bot`, as
+GitHub names its creator. No other account, no other App and no workflow of
+this repository can write a status with that creator; a status of anyone else
+neither passes nor blocks. Per name the newest such status decides (time, then
+id), so a new result replaces an older one: `success` passes; `failure`, any
+other state and no status at all are a failure of the item (`release gate /
+release review`, `release gate / Cloudflare security review`). A failed read of
+the statuses stops the evaluation, which fails the gate. The gate never prints
+the text of a status. No comment on the pull request is a record.
 
-The gate reads the comments in their order (time, then id). A clean record
-is an unedited comment, not posted through an App, that counts as above and
-names this head. Per kind, each listed recorder's newest entry counts. An
-entry is either a clean record (`pass` or `fail`) or a taint of that
-recorder (below), which counts as "blocked" for both kinds at its place. A
-kind passes only when no recorder's newest entry is a `fail` or "blocked",
-and at least one recorder's newest entry is `pass`. Its item (`release gate
-/ release review`, `release gate / Cloudflare security review`) is success
-then, failure with the fixed reason when a newest entry is a `fail` or
-"blocked" (or the recorder variable lists no valid recorder), and pending
-("not recorded yet") while no counted record exists. Another
-recorder's `pass` never overrides a `fail` or a block; a recorder corrects
-their own record, and lifts their own block, with a newer clean record of
-each kind.
-
-A taint is any comment of a listed recorder (`A38_RELEASE_RECORDERS`) on the
-release pull request that was edited (`updated_at` differs from
-`created_at`) or posted through an App (`performed_via_github_app` is set),
-whatever it shows now: the API cannot show the old body, so an edit may have
-removed or broken a newer `fail` record, and an older `pass` must not count
-again ("edited record - post a new record comment"). An unedited comment of
-a listed recorder that names the marker `A38-RELEASE-RECORD:v1` but holds no
-record that parses (no or several markers, broken JSON, other keys, or any
-occurrence of the marker name that is not part of the one exact record, such
-as `<!-- A38-RELEASE-RECORD:v1 { -->` next to a valid record) is a taint as
-well ("malformed record - post a new record comment"). A taint is that
-recorder's "blocked" entry for both kinds; the same recorder lifts it with a
-newer clean record of each kind. Comments of anyone else
-neither count nor block: the repository is public, and a stranger must not
-be able to block a release by posting and editing a comment. The record
-states the poster's result of that review; the gate does not judge the
-review's content.
+Without a passed record of both reviews on the head the check run `release gate` is red.
+The gate does not judge the content of the reviews.
 
 **The release gate.** The workflow `release gate` (`release-gate-main.yml`)
 judges stage 3 on the head and writes one check run per item on that
@@ -776,7 +738,7 @@ each `success`, `failure` or pending (a check run in progress), and the
 overall check run `release gate`, the required check: `success` only when
 every item is `success` and the head is this repository's `staging`,
 `failure` when any item fails (or the head is another one), pending
-otherwise. Each check run links the run that decides it (else the gate's
+otherwise; only item 2 can be pending. Each check run links the run that decides it (else the gate's
 run); its text is fixed, printable ASCII and at most 140 characters. The
 items are posted first and the overall check run last. An evaluation that
 stops before it judged posts the overall check run as `failure`. Its gate
@@ -787,8 +749,8 @@ since it would run that branch's copy of the file). Its verdict job
 (`release gate verdict`) runs on the release pull request into `main`
 (opened, synchronize, reopened). Nothing else starts the gate: no comment,
 no schedule and no finished run (develop's trigger rule, "CI start rule"
-above). A record comment and a run in the app repository therefore start
-nothing here: after the records are posted or the E2E run finished, a person
+above). A release record and a run in the app repository therefore start
+nothing here: after the reviews are recorded or the E2E run finished, a person
 runs the gate again by hand or closes and reopens the release pull request,
 and only that new judgement picks up the records or the new run of the heavy
 suite (a later failed or running run withdraws a success only then).
@@ -848,11 +810,12 @@ the release pull request into `main` is therefore:
    this gate starts on `pull_request` only for `opened`, `synchronize` and
    `reopened` (`test/ci-start-rule.test.js` pins that set), and a workflow
    that a ruleset requires runs only on those three types as well. The run
-   of that event judges the head; it is cancelled while stage 3 is pending
-   and fails when an item failed.
+   of that event judges the head; it fails while a review has no passed
+   record or another item failed, and is cancelled while only the heavy
+   suite is pending.
 2. The evidence and the records come in: the heavy suite runs, the release
-   review and the Cloudflare security review are posted with their records.
-   Nothing starts the gate on them: after the records are posted or the E2E
+   review and the Cloudflare security review are recorded on agent.dfx.swiss.
+   Nothing starts the gate on them: after the reviews are recorded or the E2E
    run finished, a person runs the gate by hand (`gh workflow run
    release-gate-main.yml -f pr=<number>`) to update the check runs.
 3. A person re-runs that `pull_request` run (Actions → the run → Re-run
@@ -931,8 +894,9 @@ organization ruleset, and not every GitHub plan offers it), the gate does not ho
 a writer who forges the check run: the person who merges then checks stage 3
 on the head themselves, and the check run is only an aid.
 
-The variable `A38_RELEASE_RECORDERS` is the third admin setting: until an
-admin sets it, no record counts and the gate stays red.
+The records need no setting in this repository: the installation of the App
+DFX Agent covers it with the permission to write commit statuses, and who may
+have a review recorded is changed on agent.dfx.swiss.
 
 Limits of the gate:
 
@@ -951,25 +915,16 @@ Limits of the gate:
   workflow shows "cancelled" and blocks the merge; a person re-runs it once
   the gate holds. If GitHub does not cancel the run within 300 seconds, the
   run fails instead, which blocks the merge as well.
-- Records: the same write access that can forge a check run can post a
-  record; the recorder variable limits counted records to named persons.
-- Edited comments: any edited, App-posted or malformed comment of a listed
-  recorder blocks both kinds for that recorder until the same recorder posts
-  a newer clean record of each kind; a stranger's comments never block.
-- Edits within the same second, a residual gap: an edit made within the same
-  second as the comment's creation leaves `updated_at` equal to `created_at`
-  and is invisible to the gate.
-- Deleted records, a residual gap: a deleted comment leaves no trace in the
-  API. Whoever holds a token that may delete issue comments of this
-  repository (`issues: write`, also a workflow on a pushed branch) can delete
-  a `fail` record (or a tainted comment), and then any `pass` of that kind
-  can count: an older `pass` of the same recorder, or the `pass` of another
-  recorder that the deleted entry held back.
-  The gate cannot detect that; only the restriction of write access and of
-  workflow changes (CI start rule) limits it.
+- Records: write access to this repository forges no record, since GitHub names
+  the creator of a status and only the platform's App carries the name
+  `dfx-agent[bot]`. It can still forge the check run `release gate` itself
+  (above). Whoever can act as that App can write a record; the gate trusts it.
+- A record that comes late: the platform writes a result to GitHub shortly
+  after the review finished and tries again when GitHub does not take it.
+  Until the status is there, the item fails.
 - Staleness: a `success` stays on its head until the gate runs again: a
   manual run, or a `pull_request` run after a person closes and reopens the
-  release pull request. No comment, schedule or finished run of the heavy
+  release pull request. No status, comment, schedule or finished run of the heavy
   suite starts it, so a later failed run of the heavy suite withdraws nothing
   until a person runs the gate again; the person who merges runs it right
   before the merge.
@@ -993,7 +948,7 @@ Limits of the gate:
 Where two rules meet (each kept):
 
 - Item 5 of the CI start rule (release pull requests get no review records)
-  and the release review: the release review is a comment, not a review
+  and the release review: the release review is a release record, not a review
   record given with `review.verdict`, so item 5 holds.
 
 ## PR description form
