@@ -146,7 +146,7 @@ function judgeChange(root, base, now = Date.now()) {
   // Loaded only here: it needs the TypeScript package, and the release check runs without an install.
   const { changeSince } = require('./touched');
   const text = readCsv(root);
-  const { touched, central, before, own, held } = changeSince(root, base, { text, isRow: isMeasured });
+  const { touched, central, before, own, held } = changeSince(root, base, { text, isRow: isMeasured, now });
   const rowsOf = (list) => new Map(list.split('\n').map((line) => [line.split(',')[0], line]));
   const rowsBefore = rowsOf(before);
   const timeIn = (row = '') => timeOf(row.split(',')[2]);

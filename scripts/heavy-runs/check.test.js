@@ -340,6 +340,26 @@ test('an own result older than the row taken in renews nothing, but a red one st
   }
 });
 
+test('a result of the future is none of the branch: it does not replace the one that renewed the row', (t) => {
+  for (const [result, code] of [
+    ['pass', 0],
+    ['fail', 1],
+  ]) {
+    const { check, commit, git } = repository(t);
+    const row = (ms, of = 'pass') => ({ 'docs/test-results.csv': csv(`a,${ago(ms)},9.0,1,${of}`, 'b,0,0,0,') });
+    commit({ 'src/a/x.ts': '2', ...row(4000) });
+    commit(row(3000, result));
+    commit(row(-3_600_000));
+    assert.match(check('--base', 'develop').text, /- a: in the future/);
+    git('checkout', '-q', 'develop');
+    commit(row(2000));
+    git('checkout', '-q', 'feature');
+    git('merge', '-q', '--no-commit', '-s', 'ours', 'develop');
+    commit(row(2000));
+    assert.equal(check('--base', 'develop').code, code, result);
+  }
+});
+
 test('a measurement that is no newer than the one of the base renews nothing, but a slow one is found', (t) => {
   const { commit, git } = repository(t);
   const [old, slower, mine, slow, newer] = ['5.0,01', '150.0,01', '6.0,10', '160.0,15', '7.0,20'].map((it) => {
@@ -372,10 +392,10 @@ test('a measurement that is no newer than the one of the base renews nothing, bu
   assert.deepEqual([row, renewal.row], [slow, mine]);
 });
 
-test('in a shallow clone an own result counts only when the branch is younger than the cut', (t) => {
+test('in a shallow clone a branch is judged only when it is younger than the cut, also by a row it renewed last', (t) => {
   for (const [cutAt, code] of [
     ['2026-01-05T00:00:00Z', 0],
-    ['2026-01-10T00:00:00Z', 1],
+    ['2026-01-10T00:00:00Z', 2],
   ]) {
     const { check, commit, env, git } = repository(t);
     const row = (ms) => ({ 'docs/test-results.csv': csv(`a,${ago(ms)},9.0,1,pass`, 'b,0,0,0,') });
@@ -395,9 +415,19 @@ test('in a shallow clone an own result counts only when the branch is younger th
 
     // It holds three commits of develop, and the first of them hides its parent.
     const root = String(git('rev-parse', '--show-toplevel')).trim();
-    git('clone', '-q', '--depth=3', '--no-single-branch', `file://${root}`, 'shallow');
-    const args = ['--root', path.join(root, 'shallow'), '--base', 'origin/develop'];
-    assert.equal(main(args, { log: () => undefined, now: NOW }), code, cutAt);
+    for (const name of ['taken-in', 'renewed']) {
+      if (name === 'renewed') {
+        commit(row(1000), { isOpen: true });
+        git('commit', '-q', '-a', '--amend', '-m', 'x');
+      }
+      // Where the next commit does not see it.
+      const clone = path.join(root, '.git', name);
+      git('clone', '-q', '--depth=3', '--no-single-branch', `file://${root}`, clone);
+      const lines = [];
+      const args = ['--root', clone, '--base', 'origin/develop'];
+      assert.equal(main(args, { log: (line) => lines.push(line), now: NOW }), code, `${cutAt} ${name}`);
+      if (code) assert.match(lines.join('\n'), /git fetch --unshallow/);
+    }
   }
 });
 
