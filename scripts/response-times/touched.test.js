@@ -207,6 +207,14 @@ test('a measurement in an entry counts like one in the list, also after a newer 
   assert.equal(check().code, 0);
   assert.match(check().text, /- GET \/v1\/status: 150\.0 ms/);
 
+  // One nobody can read stops the check only while it is there.
+  const broken = 'docs/response-times/20260111T000000Z-00000011.csv';
+  commit({ [broken]: 'x\n' });
+  assert.match(check().text, /^not judged: [^]*20260111T000000Z-00000011\.csv is no entry/);
+  git('rm', '-q', broken);
+  git('commit', '-q', '-m', 'state');
+  assert.equal(check().code, 0);
+
   git('checkout', '-q', 'base');
   commit(entry('20'));
   git('checkout', '-q', 'change');

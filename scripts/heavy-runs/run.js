@@ -309,7 +309,7 @@ function ownRows(git, { form, base, head = 'HEAD', file, timeAt, columns, isRow,
   const tables = new Map();
   const rowsAt = (commit) => {
     if (!tables.has(commit)) {
-      tables.set(commit, listAt(form, git, commit, file).split('\n').filter(isRow));
+      tables.set(commit, listAt(form, git, commit, file, { isPast: true }).split('\n').filter(isRow));
     }
     return tables.get(commit);
   };

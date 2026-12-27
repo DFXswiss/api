@@ -134,9 +134,12 @@ function decide(form, held, entries) {
     ({ at, values }) => !['', NEW].includes(untilOf(values)) || (at !== -Infinity && form.good(values)),
   );
   const last = maxBy(says, (a, b) => compare(a.at, b.at) || compare(a.file, b.file));
-  const until = !last || untilOf(last.values) === TAKEN_BACK ? '' : untilOf(last.values);
-  // One that takes nothing back decides nothing.
-  const isHeld = timed.some(({ at, file, values }) => at === last?.at && !file && untilOf(values) === until);
+  const saidBy = ({ values }) => (untilOf(values) === TAKEN_BACK ? '' : untilOf(values));
+  const until = last ? saidBy(last) : '';
+  // One that takes nothing back decides nothing, and neither does one that repeats the CSV file, unless another entry
+  // of the same run says something else and would decide without it.
+  const ofRun = says.filter(({ at }) => at === last?.at);
+  const isHeld = ofRun.some(({ file }) => !file) && ofRun.every((entry) => saidBy(entry) === until);
   const isSet = says.some(({ values }) => !['', TAKEN_BACK].includes(untilOf(values)));
   if (isSet && (untilOf(last.values) === TAKEN_BACK || !isHeld)) used.push(last.file);
   return { row: [...run.values.slice(0, -1), until], used: used.filter(Boolean) };
@@ -254,9 +257,19 @@ function readList(form, file) {
   return mergedText(form, text, files);
 }
 
+function isEntry(form, file, text) {
+  try {
+    enteredAt(file);
+    return Boolean(read(form, file, text));
+  } catch {
+    return false;
+  }
+}
+
 // The same at a commit, for `file` as its path in the repository; empty when the commit has no such list. `git` runs a
-// command of git in the repository.
-function listAt(form, git, commit, file) {
+// command of git in the repository. With `isPast` an entry nobody can read is left out, because a later commit may have
+// removed it; else it is an error as in `readList`.
+function listAt(form, git, commit, file, { isPast = false } = {}) {
   const folder = folderOf(file);
   const names = git('ls-tree', '-r', '-z', '--name-only', commit, '--', file, `${folder}/`).split('\0');
   const files = new Map();
@@ -269,6 +282,7 @@ function listAt(form, git, commit, file) {
       const name = place.slice(place.lastIndexOf('/') + 1);
       files.set(name, `${files.get(name) ?? ''}${line}\n`);
     }
+    for (const [name, entry] of files) if (isPast && !isEntry(form, name, entry)) files.delete(name);
   }
   const text = names.includes(file) ? git('show', `${commit}:${file}`) : '';
   return text || files.size ? mergedText(form, text || `${form.header}\n`, files) : '';

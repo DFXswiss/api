@@ -243,6 +243,30 @@ for (const kind of KINDS) {
       inBothOrders(t, prepare, (rows) => assert.deepEqual(rows.get('a'), run(1, true, UNTIL)));
     });
 
+    test('the ignored time of the CSV file holds when it is taken back and set again', (t) => {
+      const list = repository(t, kind);
+      const text = fs.readFileSync(list.file, 'utf8');
+      fs.writeFileSync(list.file, text.replace(`a,${run(0)}`, `a,${run(0, true, UNTIL)}`));
+      list.enter(5, { a: run(0, true), d: run(4) });
+      assert.deepEqual(list.rows().get('a'), run(0, true));
+      list.enter(6, { a: run(0, true, UNTIL) });
+      assert.deepEqual(list.rows().get('a'), run(0, true, UNTIL));
+      assert.equal(list.entries().length, 2);
+      // Once no entry says something else, the one that repeats the CSV file goes.
+      list.enter(8, { d: run(7) });
+      list.enter(10, { d: run(9) });
+      assert.deepEqual([list.rows().get('a'), list.entries().length], [run(0, true, UNTIL), 1]);
+    });
+
+    test('a newer run of the CSV file counts once its row was removed and added anew', (t) => {
+      const list = repository(t, kind);
+      list.enter(5, { a: undefined });
+      list.enter(6, { a: form.never });
+      const text = fs.readFileSync(list.file, 'utf8');
+      fs.writeFileSync(list.file, text.replace(`a,${run(0)}`, `a,${run(40)}`));
+      assert.deepEqual(list.rows().get('a'), run(40));
+    });
+
     test('a row one branch removes stays gone when another one renews it, until it is added anew', (t) => {
       const prepare = (list) => {
         list.branch('one', () => list.enter(5, { a: undefined }));
@@ -307,6 +331,25 @@ for (const kind of KINDS) {
       list.git('rm', '-q', '-r', 'docs');
       list.commit();
       assert.equal(listAt(form, list.git, 'HEAD', LIST), '');
+    });
+
+    test('an entry nobody can read is an error, and left out only of a list of the past', (t) => {
+      const list = repository(t, kind);
+      list.enter(5, { a: run(4) });
+      const text = readList(form, list.file);
+      const line = `${lineOf(form, '00000000', 'b', run(5))}\n`;
+      for (const [name, entry] of [
+        ['other.csv', line],
+        ['20260124T080600Z-00000000.csv', 'x\n'],
+      ]) {
+        const place = path.join(folderOf(list.file), name);
+        fs.writeFileSync(place, entry);
+        list.commit();
+        assert.throws(() => readList(form, list.file), new RegExp(name));
+        assert.throws(() => listAt(form, list.git, 'HEAD', LIST), new RegExp(name));
+        assert.equal(listAt(form, list.git, 'HEAD', LIST, { isPast: true }), text);
+        fs.rmSync(place);
+      }
     });
   });
 }

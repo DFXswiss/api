@@ -147,6 +147,13 @@ test('a result in an entry counts like one in the list, and one of the base does
   assert.equal(check('--base', 'develop').code, 1);
   commit(entry(3000, '0000000a'));
   assert.equal(check('--base', 'develop').code, 0);
+  // One nobody can read stops the check only while it is there.
+  const broken = 'docs/test-results/20260131T110000Z-0000000d.csv';
+  commit({ [broken]: 'x\n' });
+  assert.match(check('--base', 'develop').text, /^not judged: [^]*20260131T110000Z-0000000d\.csv is no entry/);
+  git('rm', '-q', broken);
+  git('commit', '-q', '-m', 'x');
+  assert.equal(check('--base', 'develop').code, 0);
   // A newer one of the base leaves the own one renewed, until the run is touched again.
   git('checkout', '-q', 'develop');
   commit(entry(2000, '0000000b'));
