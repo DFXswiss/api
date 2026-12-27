@@ -185,9 +185,8 @@ start rule only without a merge blocker. Only a review record counts, never a
 comment: a comment counts for nothing, also one that holds the review marker
 `<!-- A38-REVIEW:v1 -->`. A head has at most one record per review run.
 Whether a review stays valid at a later head is decided only by
-[the central rule of DFXswiss/agent](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#review-records): the Hub
-proves it and carries the records over. The light checks must be green at every head, and what this file asks for beside
-the reviews stays.
+[the central rule of DFXswiss/agent](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#review-records).
+The light checks must be green at every head, and what this file asks for beside the reviews stays.
 A row of `docs/test-results.csv` or `docs/response-times.csv` the branch renewed before it took `develop` in stays
 renewed when the newer row of `develop` replaced it, until the branch touches the run or the endpoint again; its own red
 test result stays red.
