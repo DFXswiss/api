@@ -17,6 +17,7 @@ const {
   MAX_SAMPLES,
   MEASUREMENTS,
   REVIEWED_CLAUSES,
+  REVIEWED_JOBS,
   WORKFLOWS,
   analyse,
   checkEntry,
@@ -28,6 +29,7 @@ const {
   formatMean,
   isCanceller,
   isManualOnly,
+  jobHash,
   meanOf,
   parseCell,
   parseTable,
@@ -75,6 +77,7 @@ test('the recorded sample counts and means are the measured ones', () => {
     'front-api-dev.yaml': 20,
     'front-api-prd.yaml': 3,
     'front-api-stg.yaml': 4,
+    'release-gate-main.yml': 0,
     'release-source-branch.yml': 20,
     'test.yml': 20,
   });
@@ -103,6 +106,8 @@ test('each push starts the workflows docs/ci-runner-budget.md measured, within 6
   assert.deepEqual(push('staging', 'main'), [
     'auto-release-pr.yaml',
     'front-api-stg.yaml',
+    // the verdict job of the release gate of main on the release pull request (no run yet; docs/ci-runner-budget.md)
+    'release-gate-main.yml',
     'release-source-branch.yml',
     'test.yml',
   ]);
@@ -443,6 +448,30 @@ test('a job that needs a job with a condition fails closed, and needs is part of
   assert.deepEqual(checkEntry('x.yml', plain, { ...NO, main: 'PR', digest: digestOf(plain) }), []);
   assert.notEqual(digestOf(plain), digestOf({ on, jobs: { a: {}, b: {} } }));
   assert.equal(digestOf({ on, jobs: { a: {}, b: {} } }), digestOf({ on, jobs: { a: { steps: [1] }, b: {} } }));
+});
+
+test('a reviewed whole job is read by its hash: it admits only its listed default-branch events', () => {
+  const on = { schedule: [{ cron: '1 * * * *' }], issue_comment: null, pull_request: { branches: ['main'] }, workflow_dispatch: null };
+  const gate = "!cancelled() && needs.a.result == 'success' && (github.event_name == 'schedule' || github.event_name == 'issue_comment')";
+  const doc = { on, jobs: { a: { if: "github.event_name == 'schedule'" }, b: { needs: 'a', if: gate } } };
+  const cells = { ...NO, develop: 'schedule + comment', digest: digestOf(doc) };
+  // Unlisted: the condition with needs and !cancelled() fails closed.
+  has(checkEntry('x.yml', doc, cells), 'job b');
+  const listed = { 'x.yml:b': { hash: jobHash(doc.jobs.b), starts: ['schedule', 'issue_comment', 'workflow_dispatch'] } };
+  assert.deepEqual(checkEntry('x.yml', doc, cells, { reviewedJobs: listed }), []);
+  // A comment of a reviewed job is no gate, and it admits no pull request.
+  assert.deepEqual([...expectedLabels('x.yml', doc, 'develop', { reviewedJobs: listed })].sort(), ['comment', 'schedule']);
+  assert.deepEqual([...expectedLabels('x.yml', doc, 'main', { reviewedJobs: listed })], []);
+  // A changed condition or needs fails until it is reviewed again.
+  const changed = { on, jobs: { ...doc.jobs, b: { needs: 'a', if: gate.replace('!cancelled() && ', '') } } };
+  has(checkEntry('x.yml', changed, { ...cells, digest: digestOf(changed) }, { reviewedJobs: listed }), 'its reviewed condition or needs changed');
+  const otherNeeds = { on, jobs: { ...doc.jobs, b: { needs: ['a'], if: gate } } };
+  has(checkEntry('x.yml', otherNeeds, { ...cells, digest: digestOf(otherNeeds) }, { reviewedJobs: listed }), 'its reviewed condition or needs changed');
+  // A reviewed job admits no push or pull request.
+  const push = { 'x.yml:b': { ...listed['x.yml:b'], starts: ['push'] } };
+  has(checkEntry('x.yml', doc, cells, { reviewedJobs: push }), 'a reviewed job admits no push');
+  // The one real reviewed job is the gate job of the release gate of main.
+  assert.deepEqual(Object.keys(REVIEWED_JOBS), ['release-gate-main.yml:release-gate']);
 });
 
 test('each job is read on its own: an unconditioned job beside a release-only job makes the cell PR', () => {

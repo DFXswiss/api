@@ -19,6 +19,7 @@
 #   docs, workflows, tests name no private repository public_hygiene
 #   every test/test-*.sh runs in CI, npm, A38, docs    suite_wiring
 #   every declared arm has a fail labelled with it     arms_asserted
+#   stage 3: the release gate of main and its records  release_gate_main
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
@@ -110,14 +111,15 @@ light_list=$(node -e '
 grep -Fxq '      pr:' "$test_wf" || fail "pr_guard: test.yml must declare the workflow_dispatch input pr (the Hub passes it)"
 grep -Fq 'The Hub dispatches exactly the workflows that `lifecycle.light_workflows` of `.github/pr-guard.json` lists, `.github/workflows/test.yml` and no other, and passes exactly the inputs each declares among `pr`, `head` and `base`.' "$contrib" || fail "pr_guard: CONTRIBUTING must say the Hub dispatches exactly lifecycle.light_workflows"
 grep -Fq 'The Hub dispatches nothing for a fork, for a pull request into another base than `develop`' <<<"$(tr -s '[:space:]' ' ' <"$contrib")" || fail "pr_guard: CONTRIBUTING must name the Hub, not the person, as the one that dispatches nothing for a fork"
-# The canceller is no check to wait for: it must be in
-# lifecycle.ignored_workflows (parsed, not only named somewhere).
-ignored=.github/workflows/cancel-light-test.yml
-node -e '
-  const cfg = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-  const list = (cfg.lifecycle && cfg.lifecycle.ignored_workflows) || [];
-  process.exit(list.includes(process.argv[2]) ? 0 : 1);
-' "$guard_cfg" "$ignored" || fail "pr_guard: ${ignored} missing from lifecycle.ignored_workflows"
+# The canceller and the release gate are no checks to wait for: both must be
+# in lifecycle.ignored_workflows (parsed, not only named somewhere).
+for ignored in .github/workflows/cancel-light-test.yml .github/workflows/release-gate-main.yml; do
+  node -e '
+    const cfg = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    const list = (cfg.lifecycle && cfg.lifecycle.ignored_workflows) || [];
+    process.exit(list.includes(process.argv[2]) ? 0 : 1);
+  ' "$guard_cfg" "$ignored" || fail "pr_guard: ${ignored} missing from lifecycle.ignored_workflows"
+done
 for retired in a38-guard.yml a38-pr-event.yml ci-after-review-1.yml; do
   if grep -Fq "$retired" "$guard_cfg" || grep -Fq "$retired" "$manifest"; then
     fail "pr_guard: ${retired} is retired and must not be named in .github/pr-guard.json or .github/a38.json"
@@ -229,7 +231,77 @@ node "$repo_root/test/ci-workflows.test.js" || fail "ci_workflow_table: node tes
 node --test "$repo_root"/scripts/heavy-runs/*.test.js || fail "heavy_runs: the tests of scripts/heavy-runs failed"
 # The CI job test compares what a pull request touches.
 grep -qE '^ +node scripts/heavy-runs/check\.js --base origin/develop$' "$repo_root/.github/workflows/test.yml" || fail "heavy_runs: test.yml must run check.js --base"
-# manifest: every job of every workflow (the canceller included)
+# release_gate_main: stage 3 of the A38 test and review protocol
+# (CONTRIBUTING.md, Test and review protocol). The gate's step runs against a
+# fake gh in every case, and each of its conditions removed alone makes the
+# case named for it fail (test/release-gate-main.test.js). Cases and matrix
+# run in one worker process per CPU, within the limit of this job.
+node "$repo_root/test/release-gate-main.test.js" || fail "release_gate_main: node test/release-gate-main.test.js failed"
+gate_wf="$repo_root/.github/workflows/release-gate-main.yml"
+grep -Fxq 'name: release gate' "$gate_wf" || fail "release_gate_main: the workflow must be named release gate"
+grep -Fxq "          GATE='release gate'" "$gate_wf" || fail "release_gate_main: the overall check run must be named release gate"
+# The gate starts no workflow run: the one exception is the quoted data line
+# that prints the manual start of the heavy suite as a pending text, once in
+# the gate script of each of the two jobs (written out there, no YAML alias).
+start_hint='          e2e_start_hint="not started - start by hand: gh workflow run ${E2E_WORKFLOW} --repo ${E2E_REPO} --ref staging -f branch=staging"'
+[ "$(grep -Fxc -- "$start_hint" "$gate_wf")" = "2" ] || fail "release_gate_main: the printed start hint must be exactly one data line in the script of each of the two jobs"
+[ "$(sed -n '/^  release-verdict:$/q;p' "$gate_wf" | grep -Fxc -- "$start_hint")" = "1" ] || fail "release_gate_main: the printed start hint must be exactly one data line in the script of the gate job"
+if grep -Fxv -- "$start_hint" "$gate_wf" | grep -Eq 'gh (workflow|run) '; then
+  fail "release_gate_main: the release gate must start no workflow run; the heavy suite stays a manual start"
+fi
+# no workflow, job or check name of the release gate carries the protocol's name
+if grep -Eq '^ *name: .*A38|^ *(GATE|E2E_ITEM|RELEASE_ITEM|SECURITY_ITEM)=.*A38' "$gate_wf"; then
+  fail "release_gate_main: no name of the release gate may carry A38"
+fi
+grep -Fq '## Test and review protocol (A38)' "$contrib" || fail "release_gate_main: CONTRIBUTING must have the section Test and review protocol (A38)"
+# The two reviews of a release count only as the commit statuses that the App
+# of agent.dfx.swiss wrote on the head, and who may have one recorded is kept
+# there: no list of persons in this repository, in no file and in no Actions
+# variable, and the gate reads no comment and no file.
+if [ -e "$repo_root/.github/release-recorders.json" ]; then
+  fail "release_gate_main: .github/release-recorders.json must not exist; who may have a review recorded is kept on agent.dfx.swiss"
+fi
+if grep -Eq 'release-recorders|contents/|/comments|vars\.' "$gate_wf"; then
+  fail "release_gate_main: the release gate must read no repository file, no comment and no Actions variable"
+fi
+for named in "$gate_wf" "$contrib" "$repo_root/README.md" "$manifest"; do
+  if grep -Fq 'A38_RELEASE_RECORDERS' "$named"; then
+    fail "release_gate_main: ${named#"$repo_root"/} must not name the retired Actions variable A38_RELEASE_RECORDERS"
+  fi
+done
+[ "$(grep -Fxc -- "          RECORDER='dfx-agent[bot]'" "$gate_wf")" = "2" ] || fail "release_gate_main: the records must be those of dfx-agent[bot], in the script of each of the two jobs"
+grep -Fq 'Without a passed record of both reviews on the head the check run `release gate` is red.' "$contrib" || fail "release_gate_main: CONTRIBUTING must say the gate is red without the records"
+grep -Fq 'Admin settings, all required:' "$contrib" || fail "release_gate_main: CONTRIBUTING must name the required admin settings"
+# A pull request into main from another head skips the gate job, and a
+# skipped required workflow counts as passed: Release source branch, a job
+# without job-level condition that fails every other head, is the second
+# required workflow, named in CONTRIBUTING and README.
+grep -Fq '`.github/workflows/release-source-branch.yml`: its one job has no' "$contrib" || fail "release_gate_main: CONTRIBUTING must name Release source branch as the second required workflow"
+grep -Fq 'pins `.github/workflows/release-gate-main.yml` and `.github/workflows/release-source-branch.yml`' "$repo_root/README.md" || fail "release_gate_main: README step 7 must pin both required workflows"
+rs_if=$(cd "$repo_root" && node -e 'const Y=require("yaml");const w=Y.parse(require("fs").readFileSync(".github/workflows/release-source-branch.yml","utf8"));process.stdout.write(String(Object.values(w.jobs).length === 1 && !("if" in w.jobs["release-source"])))')
+[ "$rs_if" = "true" ] || fail "release_gate_main: release-source-branch.yml must have exactly one job without a job-level if (it fails every pull request into main from another head)"
+# The mitigation of a crafted pull request into main on the release head's
+# commit (CONTRIBUTING.md): Release source branch starts on the same event
+# types as the gate and fails such a head in its first step, so a required
+# workflow on that commit is red. Run that first step as GitHub does.
+rs_check=$(cd "$repo_root" && node -e '
+  const Y = require("yaml");
+  const { spawnSync } = require("child_process");
+  const w = Y.parse(require("fs").readFileSync(".github/workflows/release-source-branch.yml", "utf8"));
+  const on = w.on ?? w[true];
+  const pr = on.pull_request ?? {};
+  const types = ["opened", "synchronize", "reopened"].every((t) => (pr.types ?? []).includes(t));
+  const step = w.jobs["release-source"].steps[0];
+  const runStep = (head) => spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], { env: { PATH: process.env.PATH, BASE_REF: "main", HEAD_REF: head, HEAD_REPO: "DFXswiss/front-api", THIS_REPO: "DFXswiss/front-api" } }).status;
+  process.stdout.write([(pr.branches ?? []).includes("main"), types, runStep("crafted-on-release-sha") === 1, runStep("Staging") === 1, runStep("staging") === 0].join(" "));
+')
+[ "$rs_check" = "true true true true true" ] || fail "release_gate_main: Release source branch must start on opened, synchronize and reopened into main and fail every head but staging in its first step (got ${rs_check})"
+grep -Fq 'the gate does not hold against' "$contrib" || fail "release_gate_main: CONTRIBUTING must state where the gate does not hold"
+grep -Fq '`release record / release review`' "$contrib" || fail "release_gate_main: CONTRIBUTING must name the status of the release review"
+grep -Fq '`release record / Cloudflare security review`' "$contrib" || fail "release_gate_main: CONTRIBUTING must name the status of the Cloudflare security review"
+grep -Fq 'gh workflow run release-gate-main.yml -f pr=<number>' "$contrib" || fail "release_gate_main: CONTRIBUTING must name the manual run of the release gate"
+grep -Fq '| `DFXswiss/front-api` | develop, staging, main |' "$contrib" || fail "release_gate_main: CONTRIBUTING must state this repository's row of the protocol"
+# manifest: every job of every workflow (the canceller and the release gate included)
 # is in jobs or exclusions of .github/a38.json, every entry names an existing
 # job, and no reason states the old start rule (a draft, a label, every pull
 # request).
@@ -308,9 +380,15 @@ grep -Fq 'A person with write access takes the change into a branch of this repo
 if grep -Eq 'refs/heads/fork-pr-|--ref fork-pr-' "$contrib"; then
   fail "ci_start_rule: CONTRIBUTING must not document pushing a fork head into this repository and dispatching it"
 fi
-# No comment and no finished run starts a workflow here; the Hub reads the
-# review records and reports agent/approval.
+# No comment and no finished run starts a workflow here (develop's rule,
+# unchanged), the release gate included; the Hub reads the review records
+# and reports agent/approval.
 grep -Fq 'No comment and no finished run starts a workflow of this repository: no workflow has an `issue_comment`, `schedule` or `workflow_run` trigger.' <<<"$contrib_flat" || fail "ci_start_rule: CONTRIBUTING must say no comment and no finished run starts a workflow"
+grep -Fq 'This rule holds for `release gate` (stage 3 of the release, below) as well; it is no exception.' <<<"$contrib_flat" || fail "ci_start_rule: CONTRIBUTING must say the trigger rule holds for the release gate as well"
+if grep -Fq 'with one exception, `release gate`' <<<"$contrib_flat"; then
+  fail "ci_start_rule: CONTRIBUTING must not name the release gate as an exception to the trigger rule"
+fi
+grep -Fq 'a person runs the release gate again by hand (`gh workflow run release-gate-main.yml -f pr=<number>` from the default branch) or closes and reopens the release pull request' <<<"$contrib_flat" || fail "release_gate_main: CONTRIBUTING must say a person re-runs the gate after the records or the E2E run"
 grep -Fq 'A condition that contains `${{` counts only when it is exactly `${{ … }}` with nothing before or after it, not even a space or the trailing newline of a `|` block scalar' "$contrib" || fail "ci_start_rule: CONTRIBUTING must refuse text outside the one template of a later-step condition"
 grep -Fq 'Unbalanced parentheses are refused.' "$contrib" || fail "ci_start_rule: CONTRIBUTING must refuse unbalanced parentheses"
 grep -Fq 'After one outer `${{ }}` around the whole condition is removed, a condition that still contains `${{` or `}}` anywhere, also inside a string' "$contrib" || fail "ci_start_rule: CONTRIBUTING must refuse templates inside a later-step condition"
@@ -336,7 +414,7 @@ grep -Fq 'The workflow- and job-level `env` of a light job must equal an exactly
 grep -Fq 'No later step of a light job runs after a failed step, by a rule that does not depend on any event.' "$contrib" || fail "ci_start_rule: CONTRIBUTING must state the event-independent later-step rule"
 grep -Fq 'With a status function it is allowed only as exactly `success()` or a top-level conjunction that starts with `success() &&`' "$contrib" || fail "ci_start_rule: CONTRIBUTING must name the allowed later-step conditions"
 grep -Fq '`cancelled()` (it runs after a failed first step when the run is then cancelled)' "$contrib" || fail "ci_start_rule: CONTRIBUTING must refuse cancelled() as a later-step condition"
-grep -Fq 'a head that is a case variant of `develop` or `staging` (for example `Develop` into `staging`) passes the job condition of `test`, because GitHub compares strings in expressions without case, and its first step, a case-sensitive bash check, fails it before any checkout. Such a pull request costs only the seconds of the failing first steps of `test` and `Release source branch`, nothing else: no other run follows.' "$contrib" || fail "ci_start_rule: CONTRIBUTING item 5 must state the exact cost of a case-variant release head"
+grep -Fq 'a head that is a case variant of `develop` or `staging` (for example `Develop` into `staging`) passes the job condition of `test`, because GitHub compares strings in expressions without case, and its first step, a case-sensitive bash check, fails it before any checkout. Such a pull request costs only the seconds of the failing first steps of `test` and `Release source branch`, and into `main` (a head `Staging`, or a base `Main`) also the seconds of `release gate`, whose verdict step fails it case-sensitively before it writes a check run, nothing else: no other run follows.' "$contrib" || fail "ci_start_rule: CONTRIBUTING item 5 must state the exact cost of a case-variant release head"
 grep -Fq 'Check runs belong to a commit, not to a pull request' "$contrib" || fail "ci_start_rule: CONTRIBUTING must say check runs belong to the commit"
 grep -Fq 'Such a check does not count for the review or the merge: only a `test` run on that head dispatched by the Hub of agent.dfx.swiss or started by a person for that head counts (REVIEW.md, item 2).' "$contrib" || fail "ci_start_rule: CONTRIBUTING must say which test run counts"
 if grep -Fq 'has no `test` check at all until its' "$contrib"; then
@@ -566,6 +644,7 @@ expected_limits=(
   "auto-release-pr.yaml|4"
   "core-publish.yaml|4"
   "db-routes-pg.yml|5"
+  "release-gate-main.yml|3;6"
 )
 for file in "${workflows[@]}"; do
   base=$(basename "$file")
@@ -574,6 +653,13 @@ for file in "${workflows[@]}"; do
     [ "${row%%|*}" = "$base" ] && expected="${row#*|}"
   done
   [ -n "$expected" ] || fail "ci_workflows: ${base} has no expected time limit in this check"
+  if [[ "$expected" == *";"* ]]; then
+    # one limit per job, in the order of the file (the release gate's verdict
+    # job waits up to 300 seconds for the cancel of its own run)
+    limits=$(sed -n 's/^    timeout-minutes:[[:space:]]*//p' "$file" | paste -sd ';')
+    [ "$limits" = "$expected" ] || fail "ci_workflows: ${base} timeout-minutes '${limits}', expected '${expected}'"
+    continue
+  fi
   while read -r limit; do
     [ "$limit" = "$expected" ] || fail "ci_workflows: ${base} timeout-minutes '${limit}', expected '${expected}'"
   done < <(sed -n 's/^    timeout-minutes:[[:space:]]*//p' "$file")

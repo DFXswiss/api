@@ -34,8 +34,10 @@ helper round-trip over 100ms is a red job, not a review note.
   that head needs its own Review 1 record. A pull request held Ready whose newest `test` check is skipped must not be merged.
   It first gets a Review 1 record for its head (or a person's dispatch of
   `test` for that head) and a real `success` run.
-  A release pull request runs `test` on its head once a person approved its
-  held runs; it is not merged before that run is `success`.
+  A release pull request runs `test` on its head only after an event of a
+  person (close and reopen, or a person's commit): the bot opens it with
+  `GITHUB_TOKEN`, whose events start no run. It is not merged before that
+  run is `success`.
 - `cancelled` is not a test failure and also not evidence.
 - Image jobs (`front-api DEV` / `front-api STG` / `front-api PRD`) run on push
   to a branch, not on feature pull requests. They are not a gate for PRs into
@@ -46,6 +48,10 @@ helper round-trip over 100ms is a red job, not a review note.
   `staging`.
 - Job `Release source branch` must be `success` on PRs into `staging` and
   `main`.
+- For a release PR into `main` (stage 3 of the A38 test and review protocol,
+  CONTRIBUTING.md): the check run `release gate` must be `success` on
+  exactly its head. In progress (pending), failure or absent is not green;
+  the check runs `release gate / <item>` name the item that is missing.
 
 ## 3. Target branch and release path
 

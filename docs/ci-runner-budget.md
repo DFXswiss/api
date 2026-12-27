@@ -13,7 +13,11 @@ counting every automatic job it starts, including the runs of the release pull r
 | main    | `c757eb9` (2026-12-15)                                                              | test 159, PRD 21; `core publish` was not on `main` yet and has never run    | unknown (≥ 180)   |
 
 No measured push is over budget, so no trigger changed. Staging is partial until the held runs of the release pull
-request into `main` are approved. Main is unknown until `core publish` runs on its first push to `main`. A pull request
+request into `main` are approved. The release pull request into `main` also runs `release gate verdict` of
+[release-gate-main.yml](../.github/workflows/release-gate-main.yml) (stage 3 of the release, CONTRIBUTING.md), which
+has no run yet: it checks out nothing and judges in well under a minute; while the gate is pending it cancels its own
+run, and its job fails after at most 300 more seconds if that cancel does not land (job limit 6 minutes). Measure the
+staging push again with its first run. Main is unknown until `core publish` runs on its first push to `main`. A pull request
 into `develop` runs `test` only after Review 1 (one job; 131 and 156 s for the two dispatches on
 [#82](https://github.com/DFXswiss/front-api/pull/82)). A head that meets the CI start rule but has no `test` run since
 its Review 1 record is a blocker, not evidence (open for [#98](https://github.com/DFXswiss/front-api/pull/98)).

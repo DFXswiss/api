@@ -14,8 +14,10 @@ const repoRoot = path.join(__dirname, '..');
 const supportJs = path.join(__dirname, 'support', 'front-api.js');
 const TEST_COMMIT = '0123456789abcdef0123456789abcdef01234567';
 
+// Not console.error: some checks replace it to read the log, and the reason of
+// a failure must reach the output there as well.
 function fail(msg) {
-  console.error('FAIL:', msg);
+  process.stderr.write('FAIL: ' + msg + '\n');
   process.exit(1);
 }
 
@@ -143,6 +145,7 @@ function fakeRes() {
       this.body = body;
     },
     on() {},
+    prependListener() {},
     emit() {},
   };
 }
@@ -150,6 +153,12 @@ function fakeRes() {
 // wallet_stream: a text/event-stream answer of wallet-api reaches the client
 // event by event, not after the end of the stream; a client that leaves stops
 // the upstream request; an upstream that breaks off closes the client.
+// The upstream sends its next event only once the client has the one before, so
+// a forward that waits for a later event or the end never passes. Head and first
+// event take at most WALLET_STREAM_MAX_MS, in the one opening there is: the
+// noise of a runner excuses no slow call (docs/100-ms-rule.md).
+const WALLET_STREAM_MAX_MS = 100;
+
 async function walletStreamChecks(frontPort) {
   const { isEventStream } = dist('wallet/wallet-forward.service.js');
   if (!isEventStream({ 'content-type': 'text/event-stream' })) fail('wallet_stream: plain type');
@@ -157,7 +166,7 @@ async function walletStreamChecks(frontPort) {
   if (isEventStream({ 'content-type': 'application/json' })) fail('wallet_stream: json is no stream');
   if (isEventStream({})) fail('wallet_stream: missing type is no stream');
 
-  const state = { ended: false, closedByClient: false, hits: 0 };
+  const state = { closedByClient: false, hits: 0 };
   const sse = http.createServer((req, res) => {
     state.hits += 1;
     state.headers = req.headers;
@@ -169,13 +178,7 @@ async function walletStreamChecks(frontPort) {
     });
     res.write(': heartbeat\n\n');
     if (mode === 'ok') {
-      setTimeout(() => {
-        res.write('data: {"n":1}\n\n');
-        setTimeout(() => {
-          state.ended = true;
-          res.end('data: {"n":2}\n\n');
-        }, 150);
-      }, 300);
+      state.upstream = res;
       return;
     }
     if (mode === 'break') {
@@ -203,15 +206,30 @@ async function walletStreamChecks(frontPort) {
       });
       r.on('error', reject);
     });
+  // A forward that holds something back would leave this check waiting forever.
+  const arrives = async (what, promise) => {
+    const watchdog = setTimeout(
+      () => fail('wallet_stream: ' + what + ' must not wait for what the upstream sends later'),
+      2000,
+    );
+    try {
+      return await promise;
+    } finally {
+      clearTimeout(watchdog);
+    }
+  };
   try {
-    // ok: head and first chunk arrive before the upstream ends; the streamed
-    // forward also gets its headers from forwardHeaders (forwarded_for).
-    let got = await open('ok', {
-      'x-forwarded-for': '198.51.100.1',
-      'x-real-ip': '198.51.100.2',
-      forwarded: 'for=198.51.100.3',
-      'cf-connecting-ip': '203.0.113.7',
-    });
+    // ok: event by event; the streamed forward also gets its headers from
+    // forwardHeaders (forwarded_for).
+    let got = await arrives(
+      'the head',
+      open('ok', {
+        'x-forwarded-for': '198.51.100.1',
+        'x-real-ip': '198.51.100.2',
+        forwarded: 'for=198.51.100.3',
+        'cf-connecting-ip': '203.0.113.7',
+      }),
+    );
     if (got.res.statusCode !== 200) fail('wallet_stream: status');
     if (state.headers['x-forwarded-for'] !== '127.0.0.1') fail('forwarded_for: wallet stream X-Forwarded-For from socket');
     if (state.headers['x-real-ip'] !== undefined || state.headers.forwarded !== undefined) {
@@ -222,23 +240,31 @@ async function walletStreamChecks(frontPort) {
     if (got.res.headers['x-accel-buffering'] !== 'no') fail('wallet_stream: x-accel-buffering');
     if (got.res.headers['cache-control'] !== 'no-cache') fail('wallet_stream: cache-control');
     if (got.res.headers['content-length'] !== undefined) fail('wallet_stream: content-length');
-    if (got.headersAt > 250) fail('wallet_stream: head waited ' + got.headersAt + 'ms');
-    const chunks = [];
-    let firstAt = -1;
-    let endedAtFirst = null;
-    await new Promise((resolve) => {
-      got.res.on('data', (c) => {
-        if (firstAt < 0) {
-          firstAt = Date.now() - got.t0;
-          endedAtFirst = state.ended;
-        }
-        chunks.push(String(c));
-      });
-      got.res.on('end', resolve);
-    });
-    if (endedAtFirst !== false) fail('wallet_stream: first chunk only after the upstream ended');
-    if (firstAt > 250) fail('wallet_stream: first chunk waited ' + firstAt + 'ms');
-    if (chunks.join('') !== ': heartbeat\n\ndata: {"n":1}\n\ndata: {"n":2}\n\n') fail('wallet_stream: body');
+    const events = got.res[Symbol.asyncIterator]();
+    // An event may arrive in several reads; an empty line ends it.
+    const readEvent = async () => {
+      let event = '';
+      while (!event.endsWith('\n\n')) {
+        const { value, done } = await events.next();
+        if (done) break;
+        event += value;
+      }
+      return event;
+    };
+    const expectEvent = async (what, text) => {
+      const event = await arrives(what, readEvent());
+      if (event !== text) fail('wallet_stream: ' + what + ' is ' + JSON.stringify(event));
+    };
+    await expectEvent('the first event', ': heartbeat\n\n');
+    const firstAt = Date.now() - got.t0;
+    if (firstAt > WALLET_STREAM_MAX_MS) {
+      fail('wallet_stream: head after ' + got.headersAt + 'ms and first event after ' + firstAt + 'ms, at most ' + WALLET_STREAM_MAX_MS + 'ms');
+    }
+    state.upstream.write('data: {"n":1}\n\n');
+    await expectEvent('the second event', 'data: {"n":1}\n\n');
+    state.upstream.end('data: {"n":2}\n\n');
+    await expectEvent('the last event', 'data: {"n":2}\n\n');
+    if (!(await arrives('the end', events.next())).done) fail('wallet_stream: nothing may follow the last event');
     if (!(await waitFor(() => out.some((l) => l.startsWith('wallet stream GET /v1/wallet/events ')), 500))) {
       fail('wallet_stream: stream duration log');
     }
@@ -301,6 +327,7 @@ async function expectUpstreamDestroyed(label, forward, urlPath, held, trigger) {
   req.method = 'GET';
   req.url = urlPath;
   req.headers = { host: '127.0.0.1' };
+  req.complete = true;
   const before = held.length;
   forward(req, res);
   const t0 = Date.now();

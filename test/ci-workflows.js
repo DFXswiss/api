@@ -35,7 +35,8 @@
 //   a ref, a negation, a literal, any other narrowing, more than one branch constraint, a branch other than exactly
 //   main, staging or develop) is refused. Any other clause is `github.event_name ==
 //   '<event>'` alone or an issue_comment or workflow_run clause listed in REVIEWED_CLAUSES; a job that needs a job
-//   with a condition is refused too;
+//   with a condition is refused too, unless the whole job is listed in REVIEWED_JOBS (its condition and needs by
+//   hash, and the default-branch events it admits);
 // - a row of one file is not exactly its `name:` linked to its YAML;
 // - a file or GitHub-managed workflow has no MEASUREMENTS entry, an entry names no workflow, a canceller has a
 //   sample, or a sample is malformed, repeats a run or names an event that is no trigger of its workflow;
@@ -69,7 +70,8 @@ const MAX_SAMPLES = 20;
 // Counts at the cutoff: 20 samples each for auto-release-pr.yaml, front-api-dev.yaml,
 // release-source-branch.yml and test.yml; front-api-stg.yaml 4,
 // front-api-prd.yaml 3, cancel-light-test.yml 0 (its only job is always skipped). core-publish.yaml and
-// db-routes-pg.yml are new with this branch and have no run yet (0).
+// db-routes-pg.yml are new with this branch and have no run yet (0). release-gate-main.yml (the release gate of main)
+// is not on the default branch at the cutoff and is not measured (0).
 // Reproduce: repeat the queries with the same filters and cutoff; later runs change the sample, so a new measurement
 // replaces a whole entry here and its table cell together. Limits: the samples are small for workflows that run
 // rarely, runner speed varies, and a run's work depends on its event, so the mean is no limit and no estimate of one
@@ -98,6 +100,7 @@ const MEASUREMENTS = {
   'front-api-stg.yaml': [
     [49456000888, 'push', 22], [49344874631, 'push', 19], [48522399333, 'push', 21], [48361972344, 'push', 58],
   ],
+  'release-gate-main.yml': [],
   'release-source-branch.yml': [
     [49456462691, 'pull_request', 5], [49454847401, 'pull_request', 6], [49453645014, 'pull_request', 7],
     [49400414467, 'pull_request', 8], [49342715783, 'pull_request', 6], [49341784999, 'pull_request', 5],
@@ -133,6 +136,9 @@ const WORKFLOWS = {
   'front-api-dev.yaml': { ...cells(NONE, NONE, 'push'), digest: 'aba857a275ec6ea6' },
   'front-api-prd.yaml': { ...cells('push', NONE, NONE), digest: '987ee577799b4daf' },
   'front-api-stg.yaml': { ...cells(NONE, 'push', NONE), digest: '3f0d30757a60e44d' },
+  // The release gate of main: its verdict job on the release pull request staging -> main; its gate job (a reviewed
+  // whole job) only by hand from the default branch, which is no label.
+  'release-gate-main.yml': { ...cells('release PR', NONE, NONE), digest: '909bc4cb27fcbbd2' },
   // No job condition: every pull request into staging or main starts it (the fail-closed source check).
   'release-source-branch.yml': { ...cells('PR', 'PR', NONE), digest: '7faec80eaa52e92e' },
   'test.yml': {
@@ -277,6 +283,43 @@ function closingOf(text) {
 const REVIEWED_CLAUSES = {};
 
 const clauseHash = (text) => crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
+
+// The reviewed whole jobs: a job whose condition no clause form above reads (it needs a job with a condition, joins
+// `!cancelled()` and the result of that job with its clauses by `&&`, or narrows a dispatch to a ref), reviewed as a
+// whole. Key `<file>:<job>`;
+// `hash` is jobHash of its `if` and `needs`, `starts` the events it admits, each one of schedule, issue_comment and
+// workflow_dispatch: GitHub takes them from the default branch's file, so they count for the develop cell only, a
+// comment as `comment` (never as the gate) and a dispatch as no label. It admits no push and no pull request. Its
+// narrowing (which comment, which needed job's result, which ref) is not read: any change of the condition or of `needs`
+// changes the hash and fails until it is reviewed again and listed here.
+// - release-gate-main.yml:release-gate, the gate job of the release gate of main (CONTRIBUTING.md, Test and review
+//   protocol): only a manual run from the default branch; no comment, no schedule, never a pull request (that is the
+//   verdict job's) and never a push. test/ci-start-rule.test.js pins its condition exactly.
+const REVIEWED_JOBS = {
+  'release-gate-main.yml:release-gate': {
+    hash: '9a090665f2e93b9f',
+    starts: ['workflow_dispatch'],
+  },
+};
+const REVIEWED_JOB_STARTS = ['schedule', 'issue_comment', 'workflow_dispatch'];
+
+// The hash of a job's condition (whitespace collapsed) and its needs, for REVIEWED_JOBS.
+const jobHash = (job) =>
+  clauseHash(JSON.stringify({ if: String(job?.if ?? '').replace(/\s+/g, ' ').trim(), needs: job?.needs ?? null }));
+
+// A job of REVIEWED_JOBS as the events it admits (the shape of jobOf), an error when its condition or needs changed
+// or its entry names another event, or null for a job that is not listed.
+function reviewedJobOf(file, id, job, reviewedJobs = REVIEWED_JOBS) {
+  const entry = reviewedJobs[`${file}:${id}`];
+  if (!entry) return null;
+  const hash = jobHash(job);
+  if (entry.hash !== hash) {
+    return { error: `job ${id}: its reviewed condition or needs changed (hash ${hash}); review it again and list it` };
+  }
+  const other = entry.starts.find((event) => !REVIEWED_JOB_STARTS.includes(event));
+  if (other !== undefined) return { error: `job ${id}: a reviewed job admits no ${other}; extend the checker` };
+  return { clauses: entry.starts.map((event) => ({ event, text: '', kind: event === 'issue_comment' ? 'comment' : undefined })) };
+}
 
 // A job condition as the events it admits: { all } without a condition, { never } for `if: false`, else the clauses
 // of its top-level `||`. Only these clause forms are read, everything else fails closed:
@@ -426,7 +469,7 @@ function clauseAdmits(clause, event, branch) {
 
 // The errors of trigger and condition forms this checker cannot read (none for a manual-only, disabled or skip-only
 // workflow, which starts nothing).
-function unsupportedOf(doc, reviewed) {
+function unsupportedOf(doc, reviewed, file = '', reviewedJobs = REVIEWED_JOBS) {
   const errors = [];
   const on = eventsOf(doc.on);
   for (const event of Object.keys(on)) {
@@ -449,6 +492,12 @@ function unsupportedOf(doc, reviewed) {
   }
   const jobs = doc.jobs ?? {};
   for (const [id, job] of Object.entries(jobs)) {
+    // A reviewed whole job: its condition and needs are read as listed.
+    const whole = reviewedJobOf(file, id, job, reviewedJobs);
+    if (whole) {
+      if (whole.error) errors.push(whole.error);
+      continue;
+    }
     const parsed = jobOf(id, job?.if, reviewed);
     if (parsed.error) errors.push(parsed.error);
     // A job that needs a job with a condition inherits that condition; the checker does not combine them.
@@ -460,17 +509,19 @@ function unsupportedOf(doc, reviewed) {
 }
 
 // The labels the YAML gives each branch cell, by the rules at the top of this file, and the forms it cannot read.
-// ctx: { disabled, reviewed, dispatched }, by default DISABLED, REVIEWED_CLAUSES and GATE_DISPATCHES.
+// ctx: { disabled, reviewed, reviewedJobs, dispatched }, by default DISABLED, REVIEWED_CLAUSES, REVIEWED_JOBS and
+// GATE_DISPATCHES.
 function analyse(file, doc, ctx = {}) {
   const disabled = ctx.disabled ?? DISABLED;
   const reviewed = ctx.reviewed ?? REVIEWED_CLAUSES;
+  const reviewedJobs = ctx.reviewedJobs ?? REVIEWED_JOBS;
   const dispatched = ctx.dispatched ?? GATE_DISPATCHES;
   const labels = Object.fromEntries(BRANCHES.map((b) => [b, new Set()]));
   if (isManualOnly(doc) || disabled.has(file) || isCanceller(doc)) return { labels, errors: [] };
-  const errors = unsupportedOf(doc, reviewed);
+  const errors = unsupportedOf(doc, reviewed, file, reviewedJobs);
   const on = eventsOf(doc.on);
   const jobs = Object.entries(doc.jobs ?? {})
-    .map(([id, job]) => jobOf(id, job?.if, reviewed))
+    .map(([id, job]) => reviewedJobOf(file, id, job, reviewedJobs) ?? jobOf(id, job?.if, reviewed))
     .filter((j) => !j.error && !j.never);
   // What the jobs admit together for an event on a branch: a job without a condition admits every run of it; a job
   // with a condition admits what its clauses (those that pass the filter) admit.
@@ -697,6 +748,7 @@ module.exports = {
   MEASUREMENTS,
   WORKFLOWS,
   REVIEWED_CLAUSES,
+  REVIEWED_JOBS,
   analyse,
   checkEntry,
   clauseHash,
@@ -707,6 +759,7 @@ module.exports = {
   formatMean,
   isCanceller,
   isManualOnly,
+  jobHash,
   meanOf,
   parseCell,
   parseTable,

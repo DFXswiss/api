@@ -34,7 +34,8 @@
       ".github/workflows/test.yml"
     ],
     "ignored_workflows": [
-      ".github/workflows/cancel-light-test.yml"
+      ".github/workflows/cancel-light-test.yml",
+      ".github/workflows/release-gate-main.yml"
     ],
     "required_checks": {
       ".github/workflows/test.yml": [

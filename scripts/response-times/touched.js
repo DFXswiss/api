@@ -14,6 +14,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const ts = require('typescript');
+const { ownRows } = require('../heavy-runs/run');
 const { listEndpoints } = require('./routes');
 
 const CSV = 'docs/response-times.csv';
@@ -99,26 +100,68 @@ function codeByEndpoint(root, endpoints = listEndpoints(root)) {
 
 // The endpoints of `root` whose code differs from the one below `before`. That tree names its endpoints with its own
 // routes.js, because a change may move a controller and its entry there.
-function touchedBetween(before, root) {
-  const old = codeByEndpoint(before, require(path.join(before, ROUTES)).listEndpoints(before));
+function touchedBetween(before, root, endpoints = require(path.join(before, ROUTES)).listEndpoints(before)) {
+  const old = codeByEndpoint(before, endpoints);
   return [...codeByEndpoint(root)].filter(([route, code]) => old.get(route) !== code).map(([route]) => route);
 }
 
-// What the working tree of `root` changed since it left `base`: the touched endpoints, the shared files it changes and
-// the times as the base has them.
-function changeSince(root, base) {
+// The value of each endpoint, without `ignored_until`.
+const rowsOf = (list) =>
+  new Map(list.split('\n').map((line) => [line.split(',')[0], line.split(',').slice(0, 3).join(',')]));
+
+// The tree of a merge of the two commits. Git writes it also with a conflict, which it answers with exit code 1.
+function mergedTree(git, ours, theirs) {
+  try {
+    return git('merge-tree', '--write-tree', ours, theirs).split('\n')[0];
+  } catch (error) {
+    const [tree] = String(error.stdout).split('\n');
+    if (error.status === 1 && /^[0-9a-f]{40,64}$/.test(tree)) return tree;
+    throw error;
+  }
+}
+
+// What the working tree of `root` changed since it left `base`: the touched endpoints, the shared files it changes, the
+// list as the base has it, the rows the branch measured itself, and the touched endpoints that have the row of the base in
+// `text`, the list as it is now, and whose code is still what the branch measured, apart from what the base brought.
+function changeSince(root, base, { text, isRow }) {
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   const start = git('merge-base', base, 'HEAD').trim();
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'response-times-'));
   try {
-    const archive = path.join(directory, 'base.tar');
-    git('archive', '--output', archive, start, 'src', CSV, ROUTES);
-    execFileSync('tar', ['-xf', archive, '-C', directory]);
+    // The files of a commit or a tree, in a directory of their own.
+    const extract = (tree) => {
+      const target = path.join(directory, tree);
+      if (fs.existsSync(target)) return target;
+      fs.mkdirSync(target);
+      const archive = path.join(directory, `${tree}.tar`);
+      git('archive', '--output', archive, tree, 'src', CSV, ROUTES);
+      execFileSync('tar', ['-xf', archive, '-C', target]);
+      return target;
+    };
+    const before = extract(start);
     const changed = git('diff', '--name-only', '--no-renames', '-z', start).split('\0');
+    const touched = touchedBetween(before, root);
+    const own = ownRows(git, { base: start, file: CSV, timeAt: 2, columns: 3, isRow });
+
+    // The code at the own measurement with the base merged in: where the code now differs, an own change followed, also
+    // one that resolved a conflict by hand. That tree is only read: its routes.js may hold a conflict, or code nobody
+    // reviewed, so the endpoints are those of `root`.
+    const [rows, rowsBefore] = [rowsOf(text), rowsOf(fs.readFileSync(path.join(before, CSV), 'utf8'))];
+    const kept = touched.filter((name) => own.has(name) && rows.get(name) === rowsBefore.get(name));
+    const changedSince = new Map();
+    for (const { commit } of kept.map((name) => own.get(name))) {
+      if (!changedSince.has(commit)) {
+        const merged = extract(mergedTree(git, commit, start));
+        changedSince.set(commit, new Set(touchedBetween(merged, root, listEndpoints(root))));
+      }
+    }
+    const isHeld = (name) => !changedSince.get(own.get(name).commit).has(name);
     return {
-      touched: touchedBetween(directory, root),
+      touched,
       central: changed.filter((file) => CENTRAL.test(file)),
-      before: fs.readFileSync(path.join(directory, CSV), 'utf8'),
+      before: fs.readFileSync(path.join(before, CSV), 'utf8'),
+      own: new Map([...own].map(([name, { row }]) => [name, row])),
+      held: new Set(kept.filter(isHeld)),
     };
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });

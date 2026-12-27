@@ -5,8 +5,10 @@ import { Duplex } from 'stream';
 import { URL } from 'url';
 import { FRONT_API_CONFIG } from '../config/boot.module';
 import { backendPortFor, FrontApiConfig } from '../config/config';
+import { connectionOptions } from '../http/connection-headers';
+import { containSend, discardRestAfterAnswer } from '../http/forward-send';
 import { forwardHeaders } from '../http/request-target';
-import { canWrite, onUpstreamBreak } from '../http/response';
+import { answerHeaders, canWrite, endFailedForward, onUpstreamBreak } from '../http/response';
 
 const BACKEND_RETRY_FIRST_DELAY_MS = 100;
 const BACKEND_RETRY_MAX_DELAY_MS = 1000;
@@ -43,16 +45,23 @@ export function answerBackendUnavailable(res: http.ServerResponse): void {
 }
 
 // Forwarding of every unlisted request to BACKEND_URL. The raw request is
-// piped unchanged (no body parsing; host and client forwarding headers
-// rewritten by forwardHeaders), the upstream answer is
-// passed back without transfer-encoding. No response budget applies here.
+// piped unchanged (no body parsing; headers from forwardHeaders), the upstream
+// answer is passed back with the headers of answerHeaders. An exception while
+// one request is built, sent or answered ends that request only. No response
+// budget applies here.
 @Injectable()
 export class BackendForwardService {
   constructor(@Inject(FRONT_API_CONFIG) private readonly config: FrontApiConfig) {}
 
   proxy(req: http.IncomingMessage, res: http.ServerResponse): void {
     if (!canWrite(res)) return;
-    const target = new URL(this.config.backendUrl);
+    let target: URL;
+    try {
+      target = new URL(this.config.backendUrl);
+    } catch {
+      answerBackendUnavailable(res);
+      return;
+    }
     const opts = {
       hostname: target.hostname,
       port: backendPortFor(target),
@@ -72,6 +81,10 @@ export class BackendForwardService {
     // away, so the "socket hang up" it then reports is not logged as an error.
     let isClientGone = false;
     let p: http.ClientRequest;
+    const failed = (err: unknown): void => {
+      console.error('proxy error', req.method, route, (err as Error).message);
+      endFailedForward(res, () => answerBackendUnavailable(res));
+    };
     // isNewSocket: the stale-socket retry takes a new connection (agent: false),
     // never another idle one of the pool.
     const forward = (isNewSocket = false): http.ClientRequest => {
@@ -81,16 +94,19 @@ export class BackendForwardService {
         up.on('end', () => {
           if (!canWrite(res)) return;
           const body = Buffer.concat(chunks);
-          const headers = { ...up.headers };
-          delete headers['transfer-encoding'];
-          res.writeHead(up.statusCode as number, headers);
-          res.end(body);
+          try {
+            res.writeHead(up.statusCode as number, answerHeaders(up));
+            res.end(body);
+          } catch (err) {
+            failed(err);
+          }
         });
         onUpstreamBreak(up, res, () => {
           console.error('proxy error', req.method, route, 'upstream closed before the end of its answer');
           answerBackendUnavailable(res);
         });
       });
+      containSend(p);
       const sent = p;
       p.on('error', (err: NodeJS.ErrnoException) => {
         // A keep-alive connection the upstream side closed while it was idle
@@ -100,14 +116,14 @@ export class BackendForwardService {
         if (sent.reusedSocket && !isRetry && isRetryable && !isClientGone && canWrite(res)) {
           console.warn('proxy warn: reused connection closed, sent again', req.method, route, err.message);
           isRetry = true;
-          forward(true).end();
+          sendAgain(true);
           return;
         }
         // ECONNREFUSED means no byte reached the backend, so a bodyless
         // GET/HEAD/OPTIONS is sent again while the backend restarts.
         const remainingMs = this.config.backendRetryWindowMs - (Date.now() - startedAt);
         if (isRetryable && err.code === 'ECONNREFUSED' && canWrite(res) && remainingMs > 0) {
-          retryTimer = setTimeout(() => forward().end(), Math.min(retryDelayMs(attempt), remainingMs));
+          retryTimer = setTimeout(() => sendAgain(false), Math.min(retryDelayMs(attempt), remainingMs));
           retryTimer.unref();
           attempt += 1;
           isRetry = true;
@@ -120,6 +136,21 @@ export class BackendForwardService {
       });
       return p;
     };
+    const sendAgain = (isNewSocket: boolean): void => {
+      try {
+        forward(isNewSocket).end();
+      } catch (err) {
+        failed(err);
+      }
+    };
+    let first: http.ClientRequest;
+    try {
+      first = forward();
+    } catch (err) {
+      failed(err);
+      return;
+    }
+    discardRestAfterAnswer(req, res);
     res.on('finish', () => p.destroy());
     res.on('close', () => {
       // A response closed before it ended: the client went away.
@@ -134,13 +165,19 @@ export class BackendForwardService {
       clearTimeout(retryTimer);
       p.destroy();
     });
-    req.pipe(forward());
+    req.pipe(first);
   }
 
   // WebSocket and other upgrades of unlisted paths are tunnelled to
   // BACKEND_URL as raw TCP.
   tunnel(req: http.IncomingMessage, socket: Duplex, head: Buffer): void {
-    const target = new URL(this.config.backendUrl);
+    let target: URL;
+    try {
+      target = new URL(this.config.backendUrl);
+    } catch {
+      socket.destroy();
+      return;
+    }
     const port = backendPortFor(target);
     const up = net.connect(port, target.hostname, () => {
       if (socket.destroyed) {
@@ -149,6 +186,11 @@ export class BackendForwardService {
       }
       const lines = [`${req.method} ${req.url} HTTP/${req.httpVersion}`];
       const headers = forwardHeaders(req, target.host);
+      // The tunnel is one connection end to end, so the upgrade itself passes,
+      // and so does the client's wish to close it after an answer.
+      const isClosing = connectionOptions(req.headers.connection).includes('close');
+      headers.connection = isClosing ? 'close, Upgrade' : 'Upgrade';
+      headers.upgrade = req.headers.upgrade;
       for (const [k, v] of Object.entries(headers)) {
         if (v === undefined) continue;
         if (Array.isArray(v)) {
