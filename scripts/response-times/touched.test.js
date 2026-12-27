@@ -100,7 +100,8 @@ const CALLED = 'src/listed-route/cache.ts';
 // `ours` a further one of the branch, `resolved` what the merge makes of them by hand, and `after` a change of the branch
 // behind it (file -> [from, to]).
 // With `isLinear` the branch takes nothing in and only enters that row.
-function takeIn({ mine, duration = '150.0', kept, ours = {}, theirs = {}, resolved = {}, after = {}, isCommitted = true, isLinear = false }) {
+// `future` is the duration of a second measurement of the branch, dated on day 30, and `now` the clock of the check.
+function takeIn({ mine, duration = '150.0', kept, ours = {}, theirs = {}, resolved = {}, after = {}, isCommitted = true, isLinear = false, now, future }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'response-times-'));
   const git = (...args) =>
     execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args], { cwd: root, stdio: 'pipe' });
@@ -128,6 +129,10 @@ function takeIn({ mine, duration = '150.0', kept, ours = {}, theirs = {}, resolv
     edit(ours);
     if (mine) measure(mine, duration);
     commit();
+    if (future) {
+      measure('30', future);
+      commit();
+    }
     git('checkout', '-q', 'base');
     edit(theirs);
     measure('20');
@@ -143,7 +148,7 @@ function takeIn({ mine, duration = '150.0', kept, ours = {}, theirs = {}, resolv
     edit(after);
     if (isCommitted) commit();
     const lines = [];
-    const code = main(['--root', root, '--base', 'base'], { log: (line) => lines.push(line) });
+    const code = main(['--root', root, '--base', 'base'], { log: (line) => lines.push(line), now });
     // The slow measurement of the branch is named, whatever row stands.
     assert.equal(lines.join('\n').includes('- GET /v1/status: 150.0 ms'), Boolean(mine) && duration === '150.0');
     return code;
@@ -215,6 +220,55 @@ test('a measurement in an entry counts like one in the list, also after a newer 
   git('checkout', '-q', '-b', 'other', 'base');
   commit(handler(2));
   assert.equal(check().code, 1);
+});
+
+test('a measurement of the future neither hides a slow one nor takes the place of the one that renewed the row', () => {
+  const now = Date.parse('2026-01-25T00:00:00Z');
+  assert.equal(takeIn({ mine: '10', future: '4.0', kept: '20', now }), 0);
+  assert.equal(takeIn({ mine: '10', duration: '6.0', future: '150.0', kept: '20', now }), 0);
+});
+
+test('a history that is cut after the first commit of the branch is not judged', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'response-times-'));
+  const [whole, cut] = ['whole', 'cut'].map((name) => path.join(directory, name));
+  const env = { ...process.env, GIT_COMMITTER_DATE: '2026-01-10T00:00:00Z' };
+  const git = (...args) =>
+    execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args], { env, stdio: 'pipe' });
+  const commit = () => git('-C', whole, 'add', '.') && git('-C', whole, 'commit', '-q', '--allow-empty', '-m', 'state');
+  const judged = () => {
+    const lines = [];
+    const now = Date.parse('2026-01-25T00:00:00Z');
+    const code = main(['--root', cut, '--base', 'origin/base'], { log: (line) => lines.push(line), now });
+    return { code, text: lines.join('\n') };
+  };
+  const measure = (day) => {
+    const file = path.join(whole, 'docs/response-times.csv');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${HEADER}GET /v1/status,5.0,2026-01-${day}T00:00:00.000Z\n`);
+  };
+  try {
+    git('init', '-q', '-b', 'base', whole);
+    for (const [file, text] of Object.entries(FILES)) {
+      fs.mkdirSync(path.dirname(path.join(whole, file)), { recursive: true });
+      fs.writeFileSync(path.join(whole, file), text);
+    }
+    // The clone holds two commits of the base, and the first of them hides its parent.
+    commit();
+    commit();
+    measure('01');
+    commit();
+    git('-C', whole, 'checkout', '-q', '-b', 'change');
+    measure('10');
+    commit();
+    git('clone', '-q', '--depth=2', '--no-single-branch', `file://${whole}`, cut);
+    const { code, text } = judged();
+    assert.equal(code, 2);
+    assert.match(text, /git fetch --unshallow/);
+    git('-C', cut, 'fetch', '-q', '--unshallow');
+    assert.equal(judged().code, 0);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test('a measurement nobody can read does not count', () => {

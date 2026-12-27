@@ -277,10 +277,11 @@ async function main(args, options = {}) {
 // measurement. `renewal` is the newest of them, with the commit that entered it first, that is newer than the row the
 // base had when the branch left it last: a merge of the base keeps the newer row of the two, so a branch that renewed a
 // row before it took a newer one in has renewed it all the same. A result that is no newer renews nothing, but it still
-// counts as what the branch found, above all a red run or a slow measurement.
+// counts as what the branch found, above all a red run or a slow measurement. A result of the future is none: it
+// neither renews a row nor clears an earlier result.
 // `isRow` tells a readable result, `timeAt` is the column of the time, `columns` the number of columns before
 // `ignored_until`, and `git` runs a command of git in the repository.
-function ownRows(git, { form, base, head = 'HEAD', file, timeAt, columns, isRow }) {
+function ownRows(git, { form, base, head = 'HEAD', file, timeAt, columns, isRow, now = Date.now() }) {
   // The commits of a log, each as a list of the parts of `format`, the newest first.
   const commits = (format, ...args) =>
     git('log', `--format=${format}`, ...args)
@@ -298,11 +299,12 @@ function ownRows(git, { form, base, head = 'HEAD', file, timeAt, columns, isRow 
   const byTime = (a, b) => timeOf(a).localeCompare(timeOf(b));
 
   // The first commit of a shallow clone hides its parents, so nothing tells which rows the base had before it. Only a
-  // branch that is younger than every such commit cannot have copied one of them.
+  // branch that is younger than every such commit cannot have copied one of them; any other cannot be judged.
   const isCut = (commit) => /^tree .*\nparent /.test(git('cat-file', 'commit', commit));
   const start = Math.min(...commits('%ct', `${base}..${head}`).map(([time]) => Number(time)));
   const roots = commits('%H %ct', '--max-parents=0', head);
-  if (roots.some(([commit, time]) => Number(time) >= start && isCut(commit))) return new Map();
+  if (roots.some(([commit, time]) => Number(time) >= start && isCut(commit)))
+    throw new Error('the history is cut after the first commit of the branch: run git fetch --unshallow');
 
   const tables = new Map();
   const rowsAt = (commit) => {
@@ -326,7 +328,7 @@ function ownRows(git, { form, base, head = 'HEAD', file, timeAt, columns, isRow 
     const left = leftWith(commit);
     const olds = new Set(parents.flatMap(rowsAt).map(resultOf));
     for (const row of left ? rowsAt(commit) : []) {
-      if (olds.has(resultOf(row))) continue;
+      if (olds.has(resultOf(row)) || Date.parse(timeOf(row)) > now) continue;
       const isNewer = left.every((old) => nameOf(old) !== nameOf(row) || byTime(row, old) > 0);
       entered.push({ row, commit, isNewer });
     }

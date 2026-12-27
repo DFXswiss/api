@@ -124,7 +124,7 @@ function mergedTree(git, ours, theirs) {
 // What the working tree of `root` changed since it left `base`: the touched endpoints, the shared files it changes, the
 // list as the base has it, the rows the branch measured itself, and the touched endpoints that have the row of the base in
 // `text`, the list as it is now, and whose code is still what the branch measured, apart from what the base brought.
-function changeSince(root, base, { text, isRow }) {
+function changeSince(root, base, { text, isRow, now }) {
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   const start = git('merge-base', base, 'HEAD').trim();
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'response-times-'));
@@ -143,7 +143,7 @@ function changeSince(root, base, { text, isRow }) {
     const before = extract(start);
     const changed = git('diff', '--name-only', '--no-renames', '-z', start).split('\0');
     const touched = touchedBetween(before, root);
-    const own = ownRows(git, { form: TIMES, base: start, file: CSV, timeAt: 2, columns: 3, isRow });
+    const own = ownRows(git, { form: TIMES, base: start, file: CSV, timeAt: 2, columns: 3, isRow, now });
 
     // The code at the own measurement with the base merged in: where the code now differs, an own change followed, also
     // one that resolved a conflict by hand. That tree is only read: its routes.js may hold a conflict, or code nobody

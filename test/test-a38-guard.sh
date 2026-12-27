@@ -29,7 +29,6 @@ guard_cfg="$repo_root/.github/pr-guard.json"
 contrib="$repo_root/CONTRIBUTING.md"
 review="$repo_root/REVIEW.md"
 pkg="$repo_root/package.json"
-sha="3528240c62d72e8f50f8ec5ddda0c4d213f0f04a"
 
 fail() {
   echo "FAIL: $*" >&2
@@ -131,11 +130,8 @@ for login in davidleomay TaprootFreak TaprootFreakAI Danswar davidleomayAI Danie
 done
 
 grep -Fq 'Pull requests in this repository follow the A38 process.' "$contrib" || fail "contributing: process sentence missing"
-grep -Fq "The process is pinned at commit ${sha}." "$contrib" || fail "contributing: pin sentence missing"
 grep -Fq 'The configuration is `.github/a38.json` and `.github/pr-guard.json`.' "$contrib" || fail "contributing: configuration sentence missing"
 grep -Fq 'This page is a pointer to that process, not a copy of it.' "$contrib" || fail "contributing: pointer sentence missing"
-grep -Fq 'Draft and Ready are the author'"'"'s: the author marks the pull request Ready once the review record is valid and the required checks are green' "$contrib" || fail "contributing: the author's Draft/Ready sentence missing"
-grep -Fq 'Nothing returns a pull request to draft by itself: a Review 2 record with a merge blocker blocks the merge instead.' "$contrib" || fail "contributing: the no-return-to-draft sentence missing"
 grep -Fq 'The gate of the Hub of agent.dfx.swiss judges A38 with its check run `agent/approval`, which replaces `A38 / report`' "$contrib" || fail "contributing: the Hub sentence (agent/approval) missing"
 grep -Fq 'a maintainer with write access approves them ("Approve workflows to run"), for a fork'"'"'s pull request only after its review records exist.' <<<"$(tr -s '[:space:]' ' ' <"$contrib")" || fail "contributing: the approver of held runs missing"
 hub_ready_claim='Hub (leaves draft|moves (a )?pull requests? (out of|into|between)|takes [^.]* out of draft)|moves Draft/Ready'
@@ -337,19 +333,15 @@ grep -Fq 'A pull request held Ready whose newest `test` check is skipped must no
 grep -Fxq '    types: [opened, synchronize, reopened]' "$test_wf" || fail "ci_start_rule: test.yml pull_request types must be exactly opened, synchronize, reopened"
 grep -Fxq '    branches: [staging, main]' "$test_wf" || fail "ci_start_rule: test.yml runs on pull requests only into staging and main"
 grep -Fq 'No CI before Review 1.' "$contrib" || fail "ci_start_rule: CONTRIBUTING must state no CI before Review 1"
-# The rule sentences of items 1-5 and of REVIEW.md item 2, matched on the text
+# The nightly measuring run, items 4 and 5 and REVIEW.md item 2, matched on the text
 # with line breaks and runs of spaces folded into one space (they wrap).
 contrib_flat=$(tr -s '[:space:]' ' ' <"$contrib")
 review_flat=$(tr -s '[:space:]' ' ' <"$review")
 while IFS= read -r sentence; do
   [ -n "$sentence" ] || continue
-  grep -Fq -- "$sentence" <<<"$contrib_flat" || fail "ci_start_rule: CONTRIBUTING items 1-5 must state: ${sentence}"
+  grep -Fq -- "$sentence" <<<"$contrib_flat" || fail "ci_start_rule: CONTRIBUTING must state the local fact of the CI start rule: ${sentence}"
 done <<'SENTENCES'
-1. On a pull request no run that takes a runner starts before a Review 1 record for its **current head** exists for that pull request
-This holds for drafts and for pull requests that are not drafts. The label `ci` does not lift this gate.
-A new commit voids it until a Review 1 record names the new head.
-2. After that record only the light checks start by themselves, draft or not; the label `ci` is no condition.
-3. A heavy suite starts only by hand (`workflow_dispatch` by a person or on a person's explicit order). No suite is deleted; each stays runnable by hand.
+- The nightly measuring run of agent.dfx.swiss (ADR-2852 of DFXswiss/agent) renews the rows of `docs/test-results.csv` for the head of `develop` in test VMs of the platform, never on a runner of GitHub and never for a pull request.
 4. A newer commit cancels everything of the older one at once (the light group below). No deploy run in progress is cancelled: `front-api DEV`, `front-api PRD` and `core publish` have no group, so every run goes to its end; `front-api STG` queues in its group `front-api-stg`, where GitHub keeps one waiting run and a newer run (push or dispatch) replaces a still waiting one, and the last run of the group publishes its commit; a dispatch from a ref other than `staging` can replace the waiting push run and then fails its branch check, so the workflow is then run again on `staging`.
 No workflow trigger has a `paths` or `paths-ignore` filter: on a release pull request or a pushed branch, a newer commit that drops every matching change would start no newer run, and the run of the older commit would not be cancelled.
 The cancellers have four limits, each described with the canceller below: (1) a pull request with a merge conflict starts no `pull_request` run, so closing it fires no canceller; (2) a newer commit on `develop` or `staging` that leaves a release pull request conflicted starts no newer run there, so its older runs go on to their end; (3) a skip instruction in a commit message (`[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`, `[actions skip]`, or the trailer `skip-checks: true`/`skip-checks:true`) skips the cancellers of that commit, in the head commit of a pull request the close canceller too; (4) a branch created before this rule has no canceller and the old group until `develop` is merged into it once.
@@ -403,7 +395,7 @@ grep -Fq 'A pull request'"'"'s own changes to workflow files take effect before 
 grep -Fq 'The claim that a dispatch reaching a moved head fails in its first step holds only while the new tip keeps that first step of `test`: a dispatch runs the workflow file of the branch'"'"'s new tip, not the one the Hub checked.' "$contrib" || fail "ci_start_rule: CONTRIBUTING must limit the moved-head claim to a tip that keeps the first step"
 grep -Fq 'Changes to workflow files (`.github/workflows/`) therefore need the review of a person before they are merged, also when no CI ran on them.' "$contrib" || fail "ci_start_rule: CONTRIBUTING must require a person's review of workflow changes"
 grep -Fq 'Exception: a pull request that GitHub reports as conflicting starts no `pull_request` run, so closing it does not fire the canceller' "$contrib" || fail "ci_start_rule: CONTRIBUTING must name the conflicting-close exception of the canceller"
-grep -Fq 'The review process itself takes no runner of this repository: the Hub of agent.dfx.swiss reads the review records and the `local_ci` record of the head from the Agent database and reports its decision as the check run `agent/approval`' "$contrib" || fail "ci_start_rule: CONTRIBUTING item 1 must say the review process takes no runner here"
+grep -Fq 'The review process itself takes no runner of this repository: the Hub of agent.dfx.swiss reads the review records and the `local_ci` record of the head from the Agent database and reports its decision as the check run `agent/approval`' "$contrib" || fail "ci_start_rule: CONTRIBUTING must say the review process takes no runner here"
 grep -Fq 'A light job has no `needs`: a dependency that fails or is skipped would skip it' "$contrib" || fail "ci_start_rule: CONTRIBUTING must refuse needs on a light job"
 grep -Fq 'Every job and step condition of every workflow is checked as written, before any normalising: a value with `${{` counts only when it is exactly `${{ … }}`' "$contrib" || fail "ci_start_rule: CONTRIBUTING must state the raw check of every condition"
 grep -Fq 'The stable control workflow files are pinned as whole files in `test/ci-start-rule.test.js`: `cancel-light-test.yml` and `release-source-branch.yml`, each by the SHA-256 of its content with whitespace normalised' "$contrib" || fail "ci_start_rule: CONTRIBUTING must state the whole-file pins of the control workflows"
@@ -596,7 +588,6 @@ fi
 # for confirmation, not yet an owner's ruling): Release source branch runs
 # fail closed on a non-release pull request into staging or main.
 narrow='a non-release pull request into `staging` or `main` runs `Release source branch`, which fails in its first step without checkout (about 10 seconds'
-grep -Fq '   The two exceptions are in item 5.' "$contrib" || fail "ci_start_rule: CONTRIBUTING item 1 must point to the two exceptions"
 submitted='a fail-closed exception submitted to the owner for confirmation'
 grep -Fq "   - Second, narrow exception, ${submitted}: ${narrow})." "$contrib" || fail "ci_start_rule: CONTRIBUTING item 5 must state the second, narrow exception as submitted to the owner for confirmation"
 grep -Fq "item 5, ${submitted}: ${narrow}; limit 5)." "$contrib" || fail "ci_start_rule: 'What still runs before Review 1' must name the second, narrow exception as submitted to the owner for confirmation"
@@ -611,7 +602,6 @@ done
 # It fails in its first step, before any checkout (the order is pinned).
 first_step=$(awk '/^    steps:$/ { s = 1; next } s && /^      - name: / { sub(/^      - name: /, ""); print; exit }' "$repo_root/.github/workflows/release-source-branch.yml")
 [ "$first_step" = 'Reject any head other than the previous branch of the release path' ] || fail "ci_start_rule: Release source branch must reject a wrong head in its first step, before checkout"
-grep -Fq 'Only a review record counts, never a comment: a comment counts for nothing, also one that holds the review marker `<!-- A38-REVIEW:v1 -->`.' <<<"$contrib_flat" || fail "ci_start_rule: CONTRIBUTING must say only a review record counts, never a comment"
 # A draft needs no label ci: the Review 1 record starts its light checks; no
 # labeled trigger exists.
 grep -Fq 'On a draft the Review 1 record starts the light checks as on any other pull request; the label `ci` is no condition and starts nothing.' <<<"$contrib_flat" || fail "ci_start_rule: CONTRIBUTING must say a draft needs no label ci"

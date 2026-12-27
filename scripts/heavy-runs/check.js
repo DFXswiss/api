@@ -126,7 +126,7 @@ function judgeTouched(definition, text, base, root, now) {
   const ofBase = git('log', '--full-history', '--format=%H', `${from}..${base}`, '--', FILE, folderOf(FILE))
     .split('\n')
     .filter(Boolean);
-  const own = ownRows(git, { form: TESTS, base: from, file: FILE, timeAt: 1, columns: 5, isRow: isReadable });
+  const own = ownRows(git, { form: TESTS, base: from, file: FILE, timeAt: 1, columns: 5, isRow: isReadable, now });
   const isOf = (name) => (file) => runsOf(definition, file).includes(name);
   const open = [...list(git('diff', ...names, 'HEAD')), ...added];
 
