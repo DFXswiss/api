@@ -292,7 +292,6 @@ test('asset enums keep their values', () => {
     'Base',
     'Haqq',
     'Liquid',
-    'Arweave',
     'Cardano',
     'InternetComputer',
     'DeFiChain',

@@ -3,8 +3,8 @@ name: release gate
 # Stage 3 of the test and review protocol (CONTRIBUTING.md, Test and review
 # protocol): before every merge of the release pull request staging -> main,
 # on exactly its head, the newest Full-stack E2E run of the release stack
-# succeeded, and a release review record and a Cloudflare security review
-# record with the result pass exist. This workflow judges each item and writes
+# succeeded, and agent.dfx.swiss recorded a passed release review and a passed
+# Cloudflare security review. This workflow judges each item and writes
 # one check run per item on the head commit through the checks API:
 #   "release gate / Full-stack E2E", "release gate / release review",
 #   "release gate / Cloudflare security review",
@@ -21,25 +21,26 @@ name: release gate
 # completed with success, every job of that attempt success and its summary
 # job "Full-stack E2E (branch staging, app ..., front-api <head>)" there ->
 # success;
-# otherwise failure "failed: <conclusion>; start a new run by hand". Records:
-# none -> pending "not recorded yet"; pass -> success; a fail or a blocked
-# entry -> failure with its fixed reason. Each check run links the run that
+# otherwise failure "failed: <conclusion>; start a new run by hand". The two
+# reviews: the newest record of the review on the head passed -> success; it
+# failed, or there is none -> failure. Each check run links the run that
 # decides it (details_url), else this run. A check run is posted only when its
 # state or text, or the link of an item that links a run of its own, differs
 # from the newest check run of that name on the head;
 # every text is fixed, printable ASCII and at most 140 characters, and no
-# comment text reaches the log or a check run.
+# text of a record reaches the log or a check run.
 #
 # Fail closed: an evaluation that stops before it judged posts the overall
 # check run as failure. A head that never got a run has no check run "release
 # gate", which blocks the merge too.
 #
 # It starts nothing: no heavy suite, no light check, no re-run. It checks out
-# nothing and runs no code of the pull request; it reads the pull request, its
-# comments, the poster permissions and the runs of the heavy suite with the
-# API. The recorders whose records count come from the Actions repository
-# variable A38_RELEASE_RECORDERS, which only an admin can change; no file of
-# any branch counts.
+# nothing and runs no code of the pull request; it reads the pull request, the
+# commit statuses of its head and the runs of the heavy suite with the API. The
+# records are the commit statuses "release record / release review" and
+# "release record / Cloudflare security review" that the App of agent.dfx.swiss
+# (dfx-agent[bot]) writes; who may have a review recorded is kept there. No
+# comment, no file of any branch and no Actions variable counts.
 #
 # The verdict job (release gate verdict) runs only on the release pull
 # request's own pull_request events into main. It judges and posts like the
@@ -57,9 +58,9 @@ name: release gate
 # reopened) and a manual run for a pull request number, only from the default
 # branch (a dispatch from another branch would run that branch's copy of this
 # file). Nothing else starts it: no comment, no schedule and no finished run
-# (develop's rule, CONTRIBUTING.md). A record comment or a run of the heavy
-# suite in another repository therefore starts nothing here: after the
-# records are posted or the E2E run finished, a person runs this workflow by
+# (develop's rule, CONTRIBUTING.md). A record of agent.dfx.swiss or a run of
+# the heavy suite in another repository therefore starts nothing here: after
+# the reviews are recorded or the E2E run finished, a person runs this workflow by
 # hand for the pull request, or closes and reopens the release pull request.
 # GitHub compares the job condition without case, so a pull_request of a
 # branch Staging into main (or staging into Main) runs the verdict job; its
@@ -87,8 +88,8 @@ jobs:
     permissions:
       checks: write
       contents: read
-      issues: read
       pull-requests: read
+      statuses: read
     if: github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     # One queue per pull request at job level, the same for the manual run and
     # the verdict job. A run in progress is never cancelled; a newer run
@@ -110,9 +111,6 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          # Admin-only Actions repository variable: a JSON array or a
-          # comma-separated list of logins.
-          RECORDERS: ${{ vars.A38_RELEASE_RECORDERS }}
           E2E_REPO: DFXswiss/app
           E2E_WORKFLOW: full-stack-e2e.yml
         # The one gate script. The verdict job runs the same text, written out
@@ -180,7 +178,7 @@ jobs:
           # decides; a check run that links the gate's own run does not
           # compare it (every run of the gate has another URL). The text
           # is printable ASCII, at most 140 characters, built from fixed words,
-          # GitHub's own words (validated), numbers, SHAs and logins. A failed
+          # GitHub's own words (validated), numbers and SHAs. A failed
           # read of the newest check run posts.
           GATE='release gate'
           E2E_ITEM='Full-stack E2E'
@@ -230,179 +228,34 @@ jobs:
           if [ "$head_ref" != "staging" ] || [ "$head_repo" != "$REPO" ]; then
             release_pr=""
           fi
-          # 1. The recorders: only the Actions repository variable
-          #    A38_RELEASE_RECORDERS, which only an admin can change (a JSON
-          #    array of logins, or logins separated by commas). Unset, empty
-          #    or malformed (any entry that is no login) lets no record count,
-          #    and both record items fail. No file of any branch is read.
-          recorders=" "
-          login_re='^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$'
-          recorder_list=""
-          if [[ "$RECORDERS" =~ ^[[:space:]]*\[ ]]; then
-            recorder_list=$(jq -r 'if type == "array" and all(.[]; type == "string") then .[] else error("not an array of logins") end' <<<"$RECORDERS" 2>/dev/null) || recorder_list="!malformed"
-          else
-            recorder_list=$(tr ',' '\n' <<<"$RECORDERS" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | sed '/^$/d')
-          fi
-          valid=yes
-          while IFS= read -r recorder; do
-            [ -n "$recorder" ] || continue
-            if ! [[ "$recorder" =~ $login_re ]]; then
-              valid=""
-              break
-            fi
-            recorders="${recorders}${recorder,,} "
-          done <<<"$recorder_list"
-          recorders_problem=""
-          if [ -z "$valid" ]; then
-            recorders=" "
-            recorders_problem="the variable A38_RELEASE_RECORDERS is malformed; no record counts"
-          elif [ "$recorders" = " " ]; then
-            recorders_problem="the variable A38_RELEASE_RECORDERS is unset or empty; no record counts"
-          fi
-          [ -z "$recorders_problem" ] || echo "::notice::${recorders_problem}"
-          # 2. The records, in the order of the comments (created_at, id). Only
-          #    comments of listed recorders matter; anyone else's comments
-          #    neither count nor block (the repository is public).
-          #    - A listed recorder's comment that was edited (updated_at differs
-          #      from created_at) or posted through an App blocks both kinds,
-          #      whatever it shows now: the API cannot show the old body, so an
-          #      edit may have removed or broken a newer fail record.
-          #    - A listed recorder's unedited comment that names the marker
-          #      A38-RELEASE-RECORD:v1 but holds no record that parses (no or
-          #      several markers, broken JSON, other keys, a kind other than the
-          #      two, a head that is no 40-hex SHA, a result other than pass or
-          #      fail, or any occurrence of the marker name that is not part of
-          #      the one exact record) blocks both kinds too: "malformed record -
-          #      post a new record comment".
-          #    Values are validated strictly in jq, before bash sees them: no
-          #    comment text reaches bash, the log or a check run but the
-          #    validated kind, head and result, the GitHub login, account type
-          #    and association (as @tsv, which escapes tab and newline).
-          #    - A clean record (unedited, not App-posted; exactly one marker
-          #      with exactly the keys kind, head and result; naming this
-          #      head; its poster a human GitHub user, type User, with an
-          #      accepted association and write, maintain or admin
-          #      permission) counts for its kind.
-          #    Per kind, each listed recorder's NEWEST entry counts. An entry is
-          #    a clean record (its result) or a tainted or malformed comment of
-          #    that recorder, which is "blocked" for BOTH kinds at its place. A
-          #    recorder lifts their own block, or corrects their own record,
-          #    with a newer clean record. The kind passes only when no
-          #    recorder's newest entry is anything but "pass" (a fail or a
-          #    block of one recorder is never overridden by another
-          #    recorder's pass) and at least one is "pass".
-          gh api --paginate "repos/${REPO}/issues/${PR}/comments" | jq -s 'add // []' >"$workdir/comments.json"
-          jq -r '
-            sort_by(.created_at, .id) | .[]
-            | . as $c
-            | ([(.body // "") | scan("<!-- A38-RELEASE-RECORD:v1 (\\{[^<>]*\\}) -->")]) as $m
-            | ([(.body // "") | scan("A38-RELEASE-RECORD:v1")] | length) as $n
-            | (if $n == 1 then ($m[0][0] | try fromjson catch null) else null end) as $r
-            | (if ($r | type) == "object" and ($r | keys) == ["head", "kind", "result"]
-                 and ($r.kind == "release-review" or $r.kind == "cloudflare-security-review")
-                 and ($r.head | type) == "string" and ($r.head | test("^[0-9a-f]{40}$"))
-                 and ($r.result == "pass" or $r.result == "fail")
-               then $r else null end) as $rec
-            | [($c.user.login // "-"),
-               ($c.user.type // "-"),
-               ($c.author_association // "-"),
-               (if $c.updated_at != $c.created_at or $c.performed_via_github_app != null then "tainted" elif $rec == null and (($c.body // "") | contains("A38-RELEASE-RECORD:v1")) then "malformed" else "clean" end),
-               ($rec.kind // "-" | tostring),
-               ($rec.head // "-" | tostring),
-               ($rec.result // "-" | tostring)]
-            | @tsv
-          ' "$workdir/comments.json" >"$workdir/records.tsv"
-          # per kind: recorder (lower case) -> the recorder's newest entry:
-          # a result (pass, fail) or "blocked:<reason>"
-          declare -A release_result=() security_result=()
-          writers=" "
-          permission_failed=""
-          while IFS=$'\t' read -r login user_type association state kind head result; do
-            if [[ "$recorders" != *" ${login,,} "* ]]; then
-              if [ "$head" = "$head_sha" ]; then
-                echo "::notice::A release record of ${login} does not count: ${login} is not in the variable A38_RELEASE_RECORDERS."
-              fi
-              continue
-            fi
-            if [ "$state" != "clean" ]; then
-              if [ "$state" = "malformed" ]; then
-                taint_reason="malformed record - post a new record comment"
-              else
-                taint_reason="edited record - post a new record comment"
-              fi
-              release_result[${login,,}]="blocked:${taint_reason}"
-              security_result[${login,,}]="blocked:${taint_reason}"
-              echo "::notice::A comment of the recorder ${login} is ${state} (edited, posted through an App, or a marker that does not parse); both kinds of ${login} are blocked until ${login} posts a newer clean record of each."
-              continue
-            fi
-            [ "$head" = "$head_sha" ] || continue
-            [ "$user_type" = "User" ] || continue
-            case "$association" in
-              OWNER | MEMBER | COLLABORATOR | CONTRIBUTOR) ;;
-              *) continue ;;
-            esac
-            if [[ "$writers" != *" ${login} "* ]]; then
-              # Not a collaborator is exactly HTTP 404 (gh ends its error line
-              # with "(HTTP 404)"); any other failure, also one whose body
-              # names 404, decides nothing: both record items fail, and no
-              # older record counts in its place.
-              if gh api "repos/${REPO}/collaborators/${login}/permission" >"$workdir/permission.json" 2>"$workdir/permission.err" </dev/null; then
-                permission=$(jq '[.permission] | map(select(. == "admin" or . == "maintain" or . == "write")) | length' "$workdir/permission.json")
-              elif tail -n 1 "$workdir/permission.err" | grep -Eq '^gh: .*\(HTTP 404\)$'; then
-                permission=0
-              else
-                permission_failed=$login
-                break
-              fi
-              if [ "$permission" -eq 0 ]; then
-                echo "::notice::The ${kind} record of ${login} has no write, maintain or admin permission behind it; it does not count."
-                continue
-              fi
-              writers="${writers}${login} "
-            fi
-            case "$kind" in
-              release-review) release_result[${login,,}]=$result ;;
-              cloudflare-security-review) security_result[${login,,}]=$result ;;
-            esac
-          done <"$workdir/records.tsv"
-          # The verdict of one kind from the recorders' newest entries:
-          # "pass", "no record", or the reasons (a block, or a fail).
-          judge_kind() {
-            local -n res=$1
-            local login entry pass="" problems=()
-            for login in $(printf '%s\n' "${!res[@]}" | sort); do
-              entry=${res[$login]}
-              case "$entry" in
-                pass) pass=yes ;;
-                blocked:*) problems+=("${entry#blocked:}") ;;
-                *) problems+=("${entry} (${login})") ;;
-              esac
-            done
-            if [ "${#problems[@]}" -gt 0 ]; then
-              printf '%s\n' "${problems[@]}" | awk '!seen[$0]++' | paste -sd ',' | sed 's/,/, /g'
-            elif [ -n "$pass" ]; then
-              echo pass
-            else
-              echo "no record"
-            fi
-          }
+          # 1. The two reviews, as agent.dfx.swiss recorded them: the commit
+          #    statuses "release record / <item>" on exactly this head. Only a
+          #    status that the platform's App itself created counts (GitHub
+          #    names the creator; no other account, no other App and no
+          #    workflow token can carry that name), so a status of anyone else
+          #    neither passes nor blocks. Of those the newest (created_at, id)
+          #    decides: success passes; failure, any other state and no status
+          #    at all fail. Who may have a review recorded is kept on
+          #    agent.dfx.swiss, not here. A failed read stops the evaluation,
+          #    which fails the gate. The text of a status is never read.
+          RECORDER='dfx-agent[bot]'
+          gh api --paginate "repos/${REPO}/commits/${head_sha}/statuses?per_page=100" | jq -s 'add // []' >"$workdir/statuses.json"
           record_item() {
-            local name="$1" verdict="$2"
-            if [ -n "$recorders_problem" ]; then
-              item "$name" failure "$recorders_problem"
-            elif [ -n "$permission_failed" ]; then
-              item "$name" failure "the permission lookup of ${permission_failed} failed (not HTTP 404); no record counts"
-            elif [ "$verdict" = "pass" ]; then
-              item "$name" success "pass recorded for ${head_sha}"
-            elif [ "$verdict" = "no record" ]; then
-              item "$name" pending "not recorded yet for ${head_sha}"
-            else
-              item "$name" failure "$verdict"
-            fi
+            local name="$1" record
+            record=$(jq -r --arg c "release record / ${name}" --arg l "$RECORDER" '
+              [.[] | select(.context == $c and .creator.login == $l and .creator.type == "Bot")]
+              | sort_by(.created_at, .id) | last | .state // "none"
+            ' "$workdir/statuses.json")
+            case "$record" in
+              success) item "$name" success "pass recorded for ${head_sha}" ;;
+              failure) item "$name" failure "fail recorded for ${head_sha}" ;;
+              none) item "$name" failure "no record of agent.dfx.swiss for ${head_sha}" ;;
+              *) item "$name" failure "the record for ${head_sha} is neither pass nor fail" ;;
+            esac
           }
-          record_item "$RELEASE_ITEM" "$(judge_kind release_result)"
-          record_item "$SECURITY_ITEM" "$(judge_kind security_result)"
-          # 3. The heavy suite: the newest run of Full-stack E2E of
+          record_item "$RELEASE_ITEM"
+          record_item "$SECURITY_ITEM"
+          # 2. The heavy suite: the newest run of Full-stack E2E of
           #    ${E2E_REPO}, started by hand (event workflow_dispatch, never a
           #    pull_request run) in that repository itself from one of its
           #    long-lived branches, that tested the release stack, decides:
@@ -523,7 +376,7 @@ jobs:
               item "$E2E_ITEM" success "run ${e2e_run} of ${E2E_REPO} passed with front-api at ${head_sha}" "$e2e_url"
             fi
           fi
-          # 4. The overall check run: success only when every item is success,
+          # 3. The overall check run: success only when every item is success,
           #    failure when any item fails (or the head is not the release
           #    head), pending otherwise. The items are posted first, the
           #    overall check run last, so it never shows success before them.
@@ -598,8 +451,8 @@ jobs:
       actions: write
       checks: write
       contents: read
-      issues: read
       pull-requests: read
+      statuses: read
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'staging'
     # The same queue per pull request as the gate job.
     concurrency:
@@ -618,7 +471,6 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          RECORDERS: ${{ vars.A38_RELEASE_RECORDERS }}
           E2E_REPO: DFXswiss/app
           E2E_WORKFLOW: full-stack-e2e.yml
         # The script of the gate job, byte for byte (no alias; see there).
@@ -683,7 +535,7 @@ jobs:
           # decides; a check run that links the gate's own run does not
           # compare it (every run of the gate has another URL). The text
           # is printable ASCII, at most 140 characters, built from fixed words,
-          # GitHub's own words (validated), numbers, SHAs and logins. A failed
+          # GitHub's own words (validated), numbers and SHAs. A failed
           # read of the newest check run posts.
           GATE='release gate'
           E2E_ITEM='Full-stack E2E'
@@ -733,179 +585,34 @@ jobs:
           if [ "$head_ref" != "staging" ] || [ "$head_repo" != "$REPO" ]; then
             release_pr=""
           fi
-          # 1. The recorders: only the Actions repository variable
-          #    A38_RELEASE_RECORDERS, which only an admin can change (a JSON
-          #    array of logins, or logins separated by commas). Unset, empty
-          #    or malformed (any entry that is no login) lets no record count,
-          #    and both record items fail. No file of any branch is read.
-          recorders=" "
-          login_re='^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$'
-          recorder_list=""
-          if [[ "$RECORDERS" =~ ^[[:space:]]*\[ ]]; then
-            recorder_list=$(jq -r 'if type == "array" and all(.[]; type == "string") then .[] else error("not an array of logins") end' <<<"$RECORDERS" 2>/dev/null) || recorder_list="!malformed"
-          else
-            recorder_list=$(tr ',' '\n' <<<"$RECORDERS" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | sed '/^$/d')
-          fi
-          valid=yes
-          while IFS= read -r recorder; do
-            [ -n "$recorder" ] || continue
-            if ! [[ "$recorder" =~ $login_re ]]; then
-              valid=""
-              break
-            fi
-            recorders="${recorders}${recorder,,} "
-          done <<<"$recorder_list"
-          recorders_problem=""
-          if [ -z "$valid" ]; then
-            recorders=" "
-            recorders_problem="the variable A38_RELEASE_RECORDERS is malformed; no record counts"
-          elif [ "$recorders" = " " ]; then
-            recorders_problem="the variable A38_RELEASE_RECORDERS is unset or empty; no record counts"
-          fi
-          [ -z "$recorders_problem" ] || echo "::notice::${recorders_problem}"
-          # 2. The records, in the order of the comments (created_at, id). Only
-          #    comments of listed recorders matter; anyone else's comments
-          #    neither count nor block (the repository is public).
-          #    - A listed recorder's comment that was edited (updated_at differs
-          #      from created_at) or posted through an App blocks both kinds,
-          #      whatever it shows now: the API cannot show the old body, so an
-          #      edit may have removed or broken a newer fail record.
-          #    - A listed recorder's unedited comment that names the marker
-          #      A38-RELEASE-RECORD:v1 but holds no record that parses (no or
-          #      several markers, broken JSON, other keys, a kind other than the
-          #      two, a head that is no 40-hex SHA, a result other than pass or
-          #      fail, or any occurrence of the marker name that is not part of
-          #      the one exact record) blocks both kinds too: "malformed record -
-          #      post a new record comment".
-          #    Values are validated strictly in jq, before bash sees them: no
-          #    comment text reaches bash, the log or a check run but the
-          #    validated kind, head and result, the GitHub login, account type
-          #    and association (as @tsv, which escapes tab and newline).
-          #    - A clean record (unedited, not App-posted; exactly one marker
-          #      with exactly the keys kind, head and result; naming this
-          #      head; its poster a human GitHub user, type User, with an
-          #      accepted association and write, maintain or admin
-          #      permission) counts for its kind.
-          #    Per kind, each listed recorder's NEWEST entry counts. An entry is
-          #    a clean record (its result) or a tainted or malformed comment of
-          #    that recorder, which is "blocked" for BOTH kinds at its place. A
-          #    recorder lifts their own block, or corrects their own record,
-          #    with a newer clean record. The kind passes only when no
-          #    recorder's newest entry is anything but "pass" (a fail or a
-          #    block of one recorder is never overridden by another
-          #    recorder's pass) and at least one is "pass".
-          gh api --paginate "repos/${REPO}/issues/${PR}/comments" | jq -s 'add // []' >"$workdir/comments.json"
-          jq -r '
-            sort_by(.created_at, .id) | .[]
-            | . as $c
-            | ([(.body // "") | scan("<!-- A38-RELEASE-RECORD:v1 (\\{[^<>]*\\}) -->")]) as $m
-            | ([(.body // "") | scan("A38-RELEASE-RECORD:v1")] | length) as $n
-            | (if $n == 1 then ($m[0][0] | try fromjson catch null) else null end) as $r
-            | (if ($r | type) == "object" and ($r | keys) == ["head", "kind", "result"]
-                 and ($r.kind == "release-review" or $r.kind == "cloudflare-security-review")
-                 and ($r.head | type) == "string" and ($r.head | test("^[0-9a-f]{40}$"))
-                 and ($r.result == "pass" or $r.result == "fail")
-               then $r else null end) as $rec
-            | [($c.user.login // "-"),
-               ($c.user.type // "-"),
-               ($c.author_association // "-"),
-               (if $c.updated_at != $c.created_at or $c.performed_via_github_app != null then "tainted" elif $rec == null and (($c.body // "") | contains("A38-RELEASE-RECORD:v1")) then "malformed" else "clean" end),
-               ($rec.kind // "-" | tostring),
-               ($rec.head // "-" | tostring),
-               ($rec.result // "-" | tostring)]
-            | @tsv
-          ' "$workdir/comments.json" >"$workdir/records.tsv"
-          # per kind: recorder (lower case) -> the recorder's newest entry:
-          # a result (pass, fail) or "blocked:<reason>"
-          declare -A release_result=() security_result=()
-          writers=" "
-          permission_failed=""
-          while IFS=$'\t' read -r login user_type association state kind head result; do
-            if [[ "$recorders" != *" ${login,,} "* ]]; then
-              if [ "$head" = "$head_sha" ]; then
-                echo "::notice::A release record of ${login} does not count: ${login} is not in the variable A38_RELEASE_RECORDERS."
-              fi
-              continue
-            fi
-            if [ "$state" != "clean" ]; then
-              if [ "$state" = "malformed" ]; then
-                taint_reason="malformed record - post a new record comment"
-              else
-                taint_reason="edited record - post a new record comment"
-              fi
-              release_result[${login,,}]="blocked:${taint_reason}"
-              security_result[${login,,}]="blocked:${taint_reason}"
-              echo "::notice::A comment of the recorder ${login} is ${state} (edited, posted through an App, or a marker that does not parse); both kinds of ${login} are blocked until ${login} posts a newer clean record of each."
-              continue
-            fi
-            [ "$head" = "$head_sha" ] || continue
-            [ "$user_type" = "User" ] || continue
-            case "$association" in
-              OWNER | MEMBER | COLLABORATOR | CONTRIBUTOR) ;;
-              *) continue ;;
-            esac
-            if [[ "$writers" != *" ${login} "* ]]; then
-              # Not a collaborator is exactly HTTP 404 (gh ends its error line
-              # with "(HTTP 404)"); any other failure, also one whose body
-              # names 404, decides nothing: both record items fail, and no
-              # older record counts in its place.
-              if gh api "repos/${REPO}/collaborators/${login}/permission" >"$workdir/permission.json" 2>"$workdir/permission.err" </dev/null; then
-                permission=$(jq '[.permission] | map(select(. == "admin" or . == "maintain" or . == "write")) | length' "$workdir/permission.json")
-              elif tail -n 1 "$workdir/permission.err" | grep -Eq '^gh: .*\(HTTP 404\)$'; then
-                permission=0
-              else
-                permission_failed=$login
-                break
-              fi
-              if [ "$permission" -eq 0 ]; then
-                echo "::notice::The ${kind} record of ${login} has no write, maintain or admin permission behind it; it does not count."
-                continue
-              fi
-              writers="${writers}${login} "
-            fi
-            case "$kind" in
-              release-review) release_result[${login,,}]=$result ;;
-              cloudflare-security-review) security_result[${login,,}]=$result ;;
-            esac
-          done <"$workdir/records.tsv"
-          # The verdict of one kind from the recorders' newest entries:
-          # "pass", "no record", or the reasons (a block, or a fail).
-          judge_kind() {
-            local -n res=$1
-            local login entry pass="" problems=()
-            for login in $(printf '%s\n' "${!res[@]}" | sort); do
-              entry=${res[$login]}
-              case "$entry" in
-                pass) pass=yes ;;
-                blocked:*) problems+=("${entry#blocked:}") ;;
-                *) problems+=("${entry} (${login})") ;;
-              esac
-            done
-            if [ "${#problems[@]}" -gt 0 ]; then
-              printf '%s\n' "${problems[@]}" | awk '!seen[$0]++' | paste -sd ',' | sed 's/,/, /g'
-            elif [ -n "$pass" ]; then
-              echo pass
-            else
-              echo "no record"
-            fi
-          }
+          # 1. The two reviews, as agent.dfx.swiss recorded them: the commit
+          #    statuses "release record / <item>" on exactly this head. Only a
+          #    status that the platform's App itself created counts (GitHub
+          #    names the creator; no other account, no other App and no
+          #    workflow token can carry that name), so a status of anyone else
+          #    neither passes nor blocks. Of those the newest (created_at, id)
+          #    decides: success passes; failure, any other state and no status
+          #    at all fail. Who may have a review recorded is kept on
+          #    agent.dfx.swiss, not here. A failed read stops the evaluation,
+          #    which fails the gate. The text of a status is never read.
+          RECORDER='dfx-agent[bot]'
+          gh api --paginate "repos/${REPO}/commits/${head_sha}/statuses?per_page=100" | jq -s 'add // []' >"$workdir/statuses.json"
           record_item() {
-            local name="$1" verdict="$2"
-            if [ -n "$recorders_problem" ]; then
-              item "$name" failure "$recorders_problem"
-            elif [ -n "$permission_failed" ]; then
-              item "$name" failure "the permission lookup of ${permission_failed} failed (not HTTP 404); no record counts"
-            elif [ "$verdict" = "pass" ]; then
-              item "$name" success "pass recorded for ${head_sha}"
-            elif [ "$verdict" = "no record" ]; then
-              item "$name" pending "not recorded yet for ${head_sha}"
-            else
-              item "$name" failure "$verdict"
-            fi
+            local name="$1" record
+            record=$(jq -r --arg c "release record / ${name}" --arg l "$RECORDER" '
+              [.[] | select(.context == $c and .creator.login == $l and .creator.type == "Bot")]
+              | sort_by(.created_at, .id) | last | .state // "none"
+            ' "$workdir/statuses.json")
+            case "$record" in
+              success) item "$name" success "pass recorded for ${head_sha}" ;;
+              failure) item "$name" failure "fail recorded for ${head_sha}" ;;
+              none) item "$name" failure "no record of agent.dfx.swiss for ${head_sha}" ;;
+              *) item "$name" failure "the record for ${head_sha} is neither pass nor fail" ;;
+            esac
           }
-          record_item "$RELEASE_ITEM" "$(judge_kind release_result)"
-          record_item "$SECURITY_ITEM" "$(judge_kind security_result)"
-          # 3. The heavy suite: the newest run of Full-stack E2E of
+          record_item "$RELEASE_ITEM"
+          record_item "$SECURITY_ITEM"
+          # 2. The heavy suite: the newest run of Full-stack E2E of
           #    ${E2E_REPO}, started by hand (event workflow_dispatch, never a
           #    pull_request run) in that repository itself from one of its
           #    long-lived branches, that tested the release stack, decides:
@@ -1026,7 +733,7 @@ jobs:
               item "$E2E_ITEM" success "run ${e2e_run} of ${E2E_REPO} passed with front-api at ${head_sha}" "$e2e_url"
             fi
           fi
-          # 4. The overall check run: success only when every item is success,
+          # 3. The overall check run: success only when every item is success,
           #    failure when any item fails (or the head is not the release
           #    head), pending otherwise. The items are posted first, the
           #    overall check run last, so it never shows success before them.

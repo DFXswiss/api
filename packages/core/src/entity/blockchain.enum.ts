@@ -16,7 +16,6 @@ export enum Blockchain {
   BASE = 'Base',
   HAQQ = 'Haqq',
   LIQUID = 'Liquid',
-  ARWEAVE = 'Arweave',
   CARDANO = 'Cardano',
   INTERNET_COMPUTER = 'InternetComputer',
   DEFICHAIN = 'DeFiChain',

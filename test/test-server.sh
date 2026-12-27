@@ -480,7 +480,7 @@ if echo "$answer_listed" | grep -Eq 'await|\.then\('; then
 fi
 grep -Fq 'const buf = Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body, null, 2) ' "$src/http/response.ts" || fail "db_routes: a serialized body must be sent byte for byte (compact like the upstream)"
 grep -Fq '"typeorm": "0.3.27"' "$pkg" || fail "db_routes: typeorm must be 0.3.27 like the core peer"
-grep -Fq '"@dfx.swiss/api-core": "0.3.0"' "$pkg" || fail "db_routes: the process must depend on the core package"
+grep -Fq '"@dfx.swiss/api-core": "0.4.0"' "$pkg" || fail "db_routes: the process must depend on the core package"
 grep -Fq '`FRONT_API_DB_ROUTES`' "$repo_root/README.md" || fail "db_routes: README must document FRONT_API_DB_ROUTES"
 grep -Fq 'only narrow' "$repo_root/README.md" || fail "db_routes: README must say the list only narrows the feature"
 grep -Fq 'Database routes' "$repo_root/CONTRIBUTING.md" || fail "db_routes: CONTRIBUTING must state the rules of the database routes"
