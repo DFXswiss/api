@@ -2,9 +2,11 @@
 # Pin test for the CI workflows, the CI start rule and the A38 configuration
 # of this repository. The Hub of agent.dfx.swiss dispatches the light checks
 # after Review 1, and its gate judges A38 with the check run agent/approval
-# (ADR-871 of DFXswiss/agent, phase 3). Draft and Ready are the author's
-# (lifecycle.auto_ready false); the in-repository guard, its event signal and
-# the gate are retired.
+# (ADR-871 of DFXswiss/agent, phase 3). Who takes a pull request out of draft
+# is defined in the A38 method
+# (https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#ready-and-who-merges);
+# lifecycle.auto_ready is false here. The in-repository guard, its event signal
+# and the gate are retired.
 #
 # Arms:
 #   retired gate, guard and event signal stay gone     retired_workflows
@@ -90,8 +92,9 @@ grep -Fq '"exclude": [' "$guard_cfg" || fail "pr_guard: exclude missing"
 grep -Fq '"main"' "$guard_cfg" || fail "pr_guard: main missing"
 grep -Fq '"staging"' "$guard_cfg" || fail "pr_guard: staging missing from exclude"
 grep -Fq '"default": "enforce"' "$guard_cfg" || fail "pr_guard: default enforce missing"
-# Draft and Ready are the author's (ADR-871 phase 3, ADR-1298): the lifecycle stays on without auto-ready, and the
-# workflow approval is off with it (the Hub's parser allows auto_ready only with an enabled workflow approval).
+# No guard of this repository marks a pull request ready; who does is defined in the A38 method (link above). So the
+# lifecycle stays on without auto-ready, and the workflow approval is off with it (the Hub's parser allows auto_ready
+# only with an enabled workflow approval).
 node -e '
   const cfg = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
   const ok = cfg.lifecycle && cfg.lifecycle.enabled === true && cfg.lifecycle.auto_ready === false &&
@@ -134,15 +137,28 @@ grep -Fq 'The configuration is `.github/a38.json` and `.github/pr-guard.json`.' 
 grep -Fq 'It is defined only in DFXswiss/agent: [docs/a38.md](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md).' "$contrib" || fail "contributing: the reference to the A38 method missing"
 grep -Fq 'The gate of the Hub of agent.dfx.swiss judges A38 with its check run `agent/approval`, which replaces `A38 / report`' "$contrib" || fail "contributing: the Hub sentence (agent/approval) missing"
 grep -Fq 'a maintainer with write access approves them ("Approve workflows to run"), for a fork'"'"'s pull request only after its review records exist.' <<<"$(tr -s '[:space:]' ' ' <"$contrib")" || fail "contributing: the approver of held runs missing"
+# By the A38 method (link above) the Hub takes a pull request out of draft only for a task of an admin of the
+# organization. The function reads a text sentence by sentence and succeeds when one says it of the Hub without that
+# limit. It uses no grep -q: with pipefail an early exit would hide a match.
 hub_ready_claim='Hub (leaves draft|moves (a )?pull requests? (out of|into|between)|takes [^.]* out of draft)|moves Draft/Ready'
-if grep -Eiq "$hub_ready_claim" "$contrib"; then
-  fail "contributing: the Hub moves no pull request between Draft and Ready (the author does)"
+hub_ready_limit="task of an admin|admin's task"
+contradicts_ready_rule() {
+  tr -s '[:space:]' ' ' | awk '{ gsub(/[.] /, ".\n"); print }' | grep -Ei "$hub_ready_claim" | grep -Eiv "$hub_ready_limit" >/dev/null
+}
+for claim in 'The Hub takes every pull request out of draft.' 'For a task of an admin nothing differs. The Hub moves pull requests out of draft.'; do
+  contradicts_ready_rule <<<"$claim" || fail "contributing: the check of the Ready rule must refuse: ${claim}"
+done
+for claim in 'For a task of an admin of the organization the Hub takes the finished draft out of draft.' 'A session takes its own finished draft out of draft.'; do
+  if contradicts_ready_rule <<<"$claim"; then fail "contributing: the check of the Ready rule must accept: ${claim}"; fi
+done
+if contradicts_ready_rule <"$contrib"; then
+  fail "contributing: CONTRIBUTING contradicts the A38 method, Ready and who merges: the Hub takes a pull request out of draft only for a task of an admin"
 fi
 # The same for the comments of the test files (# and //, folded so a wrapped
 # comment counts); the pattern above is code, not a comment, so it is not read.
 hub_test_comments=$(cat "$repo_root"/test/*.sh "$repo_root"/test/*.js | grep -E '^[[:space:]]*(#|//)' | sed -E 's@^[[:space:]]*(#+|//+)[[:space:]]*@@' | tr -s '[:space:]' ' ')
-if grep -Eiq "$hub_ready_claim" <<<"$hub_test_comments"; then
-  fail "contributing: a test comment says the Hub moves a pull request between Draft and Ready (the author does)"
+if contradicts_ready_rule <<<"$hub_test_comments"; then
+  fail "contributing: a test comment contradicts the A38 method, Ready and who merges: the Hub takes a pull request out of draft only for a task of an admin"
 fi
 grep -Fq 'bash test/test-a38-guard.sh' "$contrib" || fail "contributing: suite must name this script"
 grep -Fq 'the seven bash commands documented below.' "$contrib" || fail "contributing: seven bash commands missing"
