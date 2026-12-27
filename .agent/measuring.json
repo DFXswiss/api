@@ -14,7 +14,7 @@
       "line": "response-time \\S+ [0-9.]+ms [23]\\d\\d [^ ]+ \\S+$",
       "milliseconds": " ([0-9.]+)ms ",
       "over": 100,
-      "enter": "node scripts/response-times/update.js -"
+      "enter": "node scripts/response-times/update.js --keep-production -"
     }
   }
 }
