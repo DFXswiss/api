@@ -207,7 +207,7 @@ than `develop` (the dispatched run's group is its head branch, and only the
 close of a pull request into `develop` uses that group) and for a back-merge
 whose head is `develop`, `staging` or `main` in any case (the run would join
 the push group of that branch). A dispatch is never skipped, because a skipped required check counts as passed.
-When the branch moved between the Hub's check and the dispatch (`inputs.head` is not `github.sha`), the first step of `test`, before any checkout, fails the run: "the branch moved after the gate's check; post Review 1 for the new head".
+When the branch moved between the Hub's check and the dispatch (`inputs.head` is not `github.sha`), the first step of `test`, before any checkout, fails the run: "the branch moved after the gate's check; the new head needs its own dispatch".
 This costs seconds of a runner only in that race; the newer commit needs its own Review 1 record.
 The failed run starts no further run: no workflow of this repository has a `workflow_run` trigger, so nothing listens to a light run. The accepted cost of the race is exactly one `test` job that takes a runner for a few seconds (its first step fails before any checkout) and a red `test` check on the newer commit until its own Review 1 record gives the real run.
 
@@ -218,7 +218,7 @@ Changes to workflow files (`.github/workflows/`) therefore need the review of a 
 Skip instructions in commit messages (`[skip ci]` and the others listed in the canceller limits below) stop the cancellers; such markers must not be used in this repository.
 
 Old branches and required checks: a branch created from `develop` before the light workflow had the inputs `pr` and `head` cannot take a dispatch with them, so the intended required check `test` does not run on that branch. Its pull request events use the workflows of the merge with `develop` (no run before Review 1).
-For such a branch the owner's order is to take `develop` into it once (a merge of `develop`), then post Review 1 for the new head.
+For such a branch the owner's order is to take `develop` into it once (a merge of `develop`), then the new head needs its own dispatch.
 
 **How to start CI on a pull request:**
 

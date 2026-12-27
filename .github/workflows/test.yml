@@ -75,7 +75,7 @@ jobs:
           THIS_REPO: ${{ github.repository }}
         run: |
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_HEAD" != "$EVENT_SHA" ]; then
-            echo "::error::The branch moved after the gate's check (dispatched for '${INPUT_HEAD}', branch head ${EVENT_SHA}); post Review 1 for the new head."
+            echo "::error::The branch moved after the gate's check (dispatched for '${INPUT_HEAD}', branch head ${EVENT_SHA}); the new head needs its own dispatch."
             exit 1
           fi
           if [ "$EVENT_NAME" = "pull_request" ]; then
