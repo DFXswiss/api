@@ -225,8 +225,10 @@ node "$repo_root/test/ci-workflows.test.js" || fail "ci_workflow_table: node tes
 # test/heavy-runs.json, docs/test-results.csv has one row per run, and a run
 # prepares, removes and reports what is its own (scripts/heavy-runs/).
 node --test "$repo_root"/scripts/heavy-runs/*.test.js || fail "heavy_runs: the tests of scripts/heavy-runs failed"
-# The CI job test compares what a pull request touches.
-grep -qE '^ +node scripts/heavy-runs/check\.js --base origin/develop$' "$repo_root/.github/workflows/test.yml" || fail "heavy_runs: test.yml must run check.js --base"
+# The CI job test compares what a pull request touches; its verdict is a commit
+# status of its own and never a red light check.
+grep -qE '^ +node scripts/heavy-runs/check\.js --base origin/develop \|\| code=\$\?$' "$repo_root/.github/workflows/test.yml" || fail "heavy_runs: test.yml must run check.js --base"
+grep -Fq 'The commit status `heavy test rows` is no light check.' "$contrib" || fail "heavy_runs: CONTRIBUTING must name the commit status of the heavy test rows"
 grep -Fq 'the commit status `test (workflow_dispatch)`' "$contrib" || fail "ci_start_rule: CONTRIBUTING must name the commit status of a dispatched run"
 grep -Fq '**The result of the current head of `develop`.**' "$contrib" || fail "ci_start_rule: CONTRIBUTING must say how the current head of develop gets its result"
 # release_gate_main: stage 3 of the A38 test and review protocol
