@@ -231,27 +231,34 @@ async function main() {
 
   // Refused for the whole window: the unchanged 503 and line, once. The
   // attempts follow the backoff, the last one capped to the end of the window.
-  clearErrors();
-  attemptTimes.length = 0;
-  got = await send(port, 'GET');
-  assertUnavailable(got, 'refused for the whole window');
-  if (got.ms < RETRY_WINDOW_MS || got.ms > RETRY_WINDOW_MS + 1000) {
-    fail('refused for the whole window: answered after ' + got.ms + 'ms');
-  }
-  assertOneRefusedLine('refused for the whole window');
-  const gaps = attemptTimes.slice(1).map((t, i) => t - attemptTimes[i]);
-  const expectedGaps = [100, 200, 400];
-  const lastAttemptMs = attemptTimes[attemptTimes.length - 1] - attemptTimes[0];
-  if (
-    gaps.length !== expectedGaps.length + 1 ||
-    expectedGaps.some((gap, i) => gaps[i] < gap - 5 || gaps[i] > gap + 90) ||
-    lastAttemptMs < RETRY_WINDOW_MS - 10 ||
-    lastAttemptMs > RETRY_WINDOW_MS + 90
-  ) {
-    fail(
-      'refused for the whole window: attempt gaps must be ' + JSON.stringify(expectedGaps) +
-        ' then one capped at the window end, got ' + JSON.stringify(gaps),
-    );
+  // A timer may fire a moment early; the second round makes each one do so.
+  const setTimer = global.setTimeout;
+  for (const earlyMs of [0, 20]) {
+    const label = 'refused for the whole window, timers ' + earlyMs + 'ms early';
+    clearErrors();
+    attemptTimes.length = 0;
+    global.setTimeout = (run, ms, ...args) => setTimer(run, ms > 50 ? ms - earlyMs : ms, ...args);
+    got = await send(port, 'GET');
+    global.setTimeout = setTimer;
+    assertUnavailable(got, label);
+    if (got.ms < RETRY_WINDOW_MS - earlyMs - 10 || got.ms > RETRY_WINDOW_MS + 1000) {
+      fail(label + ': answered after ' + got.ms + 'ms');
+    }
+    assertOneRefusedLine(label);
+    const gaps = attemptTimes.slice(1).map((t, i) => t - attemptTimes[i]);
+    const expectedGaps = [100, 200, 400];
+    const lastAttemptMs = attemptTimes[attemptTimes.length - 1] - attemptTimes[0];
+    if (
+      gaps.length !== expectedGaps.length + 1 ||
+      expectedGaps.some((gap, i) => gaps[i] < gap - earlyMs - 5 || gaps[i] > gap + 90) ||
+      lastAttemptMs < RETRY_WINDOW_MS - earlyMs - 10 ||
+      lastAttemptMs > RETRY_WINDOW_MS + 90
+    ) {
+      fail(
+        label + ': attempt gaps must be ' + JSON.stringify(expectedGaps) +
+          ' then one capped at the window end, got ' + JSON.stringify(gaps),
+      );
+    }
   }
 
   // Other methods and requests with a body: immediate 503, no retry.

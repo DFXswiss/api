@@ -263,48 +263,65 @@ async function unreadBodyChecks(port, target) {
 }
 
 // Sends a part of a request body, waits for the end of the answer, sends the
-// rest and resolves with the answer once the connection closed.
-function sendAfterEnd(port, head, part, rest) {
+// rest and resolves with the answer once the server closed the connection. The
+// client never ends its own side, which would close the connection as well.
+function sendAfterEnd(server, port, head, part, rest) {
   return new Promise((resolve, reject) => {
     let text = '';
-    let endedAt = 0;
+    let restSentAt = 0;
+    const settle = (why) => {
+      clearTimeout(timer);
+      socket.destroy();
+      if (why === null) resolve({ text, openMs: Date.now() - restSentAt });
+      else reject(new Error(`${why} after ${JSON.stringify(text)}`));
+    };
+    server.once('connection', (accepted) => {
+      accepted.once('close', () => settle(restSentAt === 0 ? 'closed before the rest was sent' : null));
+    });
     const socket = net.connect({ port, host: '127.0.0.1', allowHalfOpen: true }, () => socket.write(head + part));
-    const timer = setTimeout(() => socket.destroy(new Error('the connection stays open')), 5000);
+    const timer = setTimeout(() => settle('the connection stays open'), 5000);
     socket.setEncoding('latin1');
     socket.on('data', (chunk) => (text += chunk));
-    socket.on('error', (err) => {
-      clearTimeout(timer);
-      reject(new Error(`${err.message} after ${JSON.stringify(text)}`));
-    });
+    socket.on('error', (err) => settle(err.message));
     socket.on('end', () => {
-      endedAt = Date.now();
-      // A connection closed with the answer refuses the first write, and the
-      // second one then fails.
       setTimeout(() => socket.write(rest.slice(0, 1000)), 50);
-      setTimeout(() => socket.end(rest.slice(1000)), 100);
-    });
-    socket.on('close', () => {
-      clearTimeout(timer);
-      resolve({ text, openMs: Date.now() - endedAt });
+      setTimeout(() => {
+        restSentAt = Date.now();
+        socket.write(rest.slice(1000));
+      }, 100);
     });
   });
 }
 
-// A client whose request closes the connection gets an early answer and its end
-// at once, and can still send the rest of its body.
-async function unreadClosingChecks(port, target) {
+async function unreadClosingCheck(server, port, target, version, own, status, body) {
+  const label = `forward_headers: ${target} HTTP/${version} ${own.trim()} closing answer ${status}`;
+  const head = `POST ${PATHS[target]} HTTP/${version}\r\nHost: front\r\n${own}Content-Length: 300000\r\n\r\n`;
+  const got = await sendAfterEnd(server, port, head, 'x'.repeat(1000), 'x'.repeat(299000)).catch((err) =>
+    fail(`${label}: ${err.message}`),
+  );
+  if (!got.text.startsWith(`HTTP/1.1 ${status} `) || !got.text.includes(body)) fail(`${label}: ${got.text}`);
+  if (got.openMs > 1000) fail(`${label}: closed only ${got.openMs}ms after the rest`);
+}
+
+// An early answer that closes the connection reaches the client with its end at
+// once, whoever asked for the close, and the client can still send the rest of
+// its body; the connection closes when the rest arrived.
+async function unreadClosingChecks(server, port, target) {
   const refusal = 'HTTP/1.1 413 Payload Too Large\r\nContent-Length: 2\r\n\r\nno';
-  for (const [version, own] of [
-    ['1.0', ''],
-    ['1.1', 'Connection: close\r\n'],
-  ]) {
-    const label = `forward_headers: ${target} HTTP/${version} ${own.trim()} closing client`;
-    const head = `POST ${PATHS[target]} HTTP/${version}\r\nHost: front\r\n${own}Content-Length: 300000\r\n\r\n`;
-    answerEarly = (socket) => socket.write(refusal);
-    const got = await sendAfterEnd(port, head, 'x'.repeat(1000), 'x'.repeat(299000)).catch((err) => fail(`${label}: ${err.message}`));
+  const cases = [
+    ['1.0', '', (socket) => socket.write(refusal), 413, '\r\n\r\nno'],
+    ['1.1', 'Connection: close\r\n', (socket) => socket.write(refusal), 413, '\r\n\r\nno'],
+    // Without a length the end of the connection ends the answer.
+    ['1.0', 'Connection: keep-alive\r\n', (socket) => socket.end('HTTP/1.1 200 OK\r\n\r\nno'), 200, 'no'],
+  ];
+  if (target === 'wallet') {
+    const broken = 'HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nno';
+    cases.push(['1.1', '', (socket) => socket.end(broken), 503, UNAVAILABLE.wallet]);
+  }
+  for (const [version, own, early, status, body] of cases) {
+    answerEarly = early;
+    await unreadClosingCheck(server, port, target, version, own, status, body);
     answerEarly = null;
-    if (!got.text.startsWith('HTTP/1.1 413 ') || !got.text.endsWith('no')) fail(`${label}: ${got.text}`);
-    if (got.openMs > 1000) fail(`${label}: closed only after ${got.openMs}ms`);
     await rawClosed;
   }
 }
@@ -464,6 +481,9 @@ async function invalidUrlCheck() {
   const upgrade = await sendRaw(port, 'GET', ['/socket', 'Connection: Upgrade', 'Upgrade: websocket']);
   if (upgrade.text !== '') fail('forward_contained: an upgrade without a valid BACKEND_URL must be closed: ' + upgrade.text);
   await assertServing(port, 'wallet', 'without a valid BACKEND_URL');
+
+  process.env.WALLET_API_URL = ':::';
+  await unreadClosingCheck(server, port, 'wallet', '1.1', '', 503, UNAVAILABLE.wallet);
 }
 
 async function main() {
@@ -478,7 +498,7 @@ async function main() {
     await requestHeaderChecks(port, target);
     await answerHeaderChecks(port, target);
     await unreadBodyChecks(port, target);
-    await unreadClosingChecks(port, target);
+    await unreadClosingChecks(server, port, target);
     await containedChecks(port, upstreamPort, target);
   }
   await retryContainedCheck(port, upstreamPort);
