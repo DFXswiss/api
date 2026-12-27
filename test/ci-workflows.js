@@ -143,7 +143,7 @@ const WORKFLOWS = {
   'release-source-branch.yml': { ...cells('PR', 'PR', NONE), digest: '7faec80eaa52e92e' },
   'test.yml': {
     ...cells('push + release PR', 'push + release PR', 'push + PR after Review 1'),
-    digest: 'fc0ec56ee2198339',
+    digest: '3941cb33aafcecbe',
   },
 };
 
@@ -295,7 +295,14 @@ const clauseHash = (text) => crypto.createHash('sha256').update(text).digest('he
 // - release-gate-main.yml:release-gate, the gate job of the release gate of main (CONTRIBUTING.md, Test and review
 //   protocol): only a manual run from the default branch; no comment, no schedule, never a pull request (that is the
 //   verdict job's) and never a push. test/ci-start-rule.test.js pins its condition exactly.
+// - test.yml:report-result, which posts the result of a dispatched `test` as a commit status: the condition of `test`
+//   behind `always()`, so it also runs when `test` failed or was cancelled. Its push and release pull request runs are
+//   those of `test`, whose own condition brings them into the cells. test/ci-start-rule.test.js pins the whole job.
 const REVIEWED_JOBS = {
+  'test.yml:report-result': {
+    hash: 'fdd4f37a008e0eea',
+    starts: ['workflow_dispatch'],
+  },
   'release-gate-main.yml:release-gate': {
     hash: '9a090665f2e93b9f',
     starts: ['workflow_dispatch'],

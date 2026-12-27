@@ -227,6 +227,8 @@ node "$repo_root/test/ci-workflows.test.js" || fail "ci_workflow_table: node tes
 node --test "$repo_root"/scripts/heavy-runs/*.test.js || fail "heavy_runs: the tests of scripts/heavy-runs failed"
 # The CI job test compares what a pull request touches.
 grep -qE '^ +node scripts/heavy-runs/check\.js --base origin/develop$' "$repo_root/.github/workflows/test.yml" || fail "heavy_runs: test.yml must run check.js --base"
+grep -Fq 'the commit status `test (workflow_dispatch)`' "$contrib" || fail "ci_start_rule: CONTRIBUTING must name the commit status of a dispatched run"
+grep -Fq '**The result of the current head of `develop`.**' "$contrib" || fail "ci_start_rule: CONTRIBUTING must say how the current head of develop gets its result"
 # release_gate_main: stage 3 of the A38 test and review protocol
 # (CONTRIBUTING.md, Test and review protocol). The gate's step runs against a
 # fake gh in every case, and each of its conditions removed alone makes the
@@ -406,7 +408,7 @@ grep -Fq 'The workflow- and job-level `env` of a light job must equal an exactly
 grep -Fq 'No later step of a light job runs after a failed step, by a rule that does not depend on any event.' "$contrib" || fail "ci_start_rule: CONTRIBUTING must state the event-independent later-step rule"
 grep -Fq 'With a status function it is allowed only as exactly `success()` or a top-level conjunction that starts with `success() &&`' "$contrib" || fail "ci_start_rule: CONTRIBUTING must name the allowed later-step conditions"
 grep -Fq '`cancelled()` (it runs after a failed first step when the run is then cancelled)' "$contrib" || fail "ci_start_rule: CONTRIBUTING must refuse cancelled() as a later-step condition"
-grep -Fq 'a head that is a case variant of `develop` or `staging` (for example `Develop` into `staging`) passes the job condition of `test`, because GitHub compares strings in expressions without case, and its first step, a case-sensitive bash check, fails it before any checkout. Such a pull request costs only the seconds of the failing first steps of `test` and `Release source branch`, and into `main` (a head `Staging`, or a base `Main`) also the seconds of `release gate`, whose verdict step fails it case-sensitively before it writes a check run, nothing else: no other run follows.' "$contrib" || fail "ci_start_rule: CONTRIBUTING item 5 must state the exact cost of a case-variant release head"
+grep -Fq 'a head that is a case variant of `develop` or `staging` (for example `Develop` into `staging`) passes the job condition of `test`, because GitHub compares strings in expressions without case, and its first step, a case-sensitive bash check, fails it before any checkout. Such a pull request costs only the seconds of the failing first steps of `test` and `Release source branch` and of the two report jobs of `test`, and into `main` (a head `Staging`, or a base `Main`) also the seconds of `release gate`, whose verdict step fails it case-sensitively before it writes a check run, nothing else: no other run follows.' "$contrib" || fail "ci_start_rule: CONTRIBUTING item 5 must state the exact cost of a case-variant release head"
 grep -Fq 'Check runs belong to a commit, not to a pull request' "$contrib" || fail "ci_start_rule: CONTRIBUTING must say check runs belong to the commit"
 grep -Fq 'Such a check does not count for the review or the merge: only a `test` run on that head dispatched by the Hub of agent.dfx.swiss or started by a person for that head counts (REVIEW.md, item 2).' "$contrib" || fail "ci_start_rule: CONTRIBUTING must say which test run counts"
 if grep -Fq 'has no `test` check at all until its' "$contrib"; then
@@ -626,7 +628,7 @@ fi
 # chain sums below; a limit above it fails.
 expected_limits=(
   "cancel-light-test.yml|1"
-  "test.yml|3"
+  "test.yml|3;1;1"
   "release-source-branch.yml|5"
   "front-api-stg.yaml|2"
   "front-api-dev.yaml|4"
@@ -666,7 +668,9 @@ job_limit() {
 stg_wf="$repo_root/.github/workflows/front-api-stg.yaml"
 arp_wf="$repo_root/.github/workflows/auto-release-pr.yaml"
 rsb_wf="$repo_root/.github/workflows/release-source-branch.yml"
-test_limit=$(job_limit "$test_wf")
+# test and the two jobs that post its commit status: one of them runs beside
+# test, so the sum of all three is an upper bound of the chain
+test_limit=$(job_limit "$test_wf" | awk '{ sum += $1 } END { print sum }')
 rsb_limit=$(job_limit "$rsb_wf")
 stg_limit=$(job_limit "$stg_wf")
 arp_limit=$(job_limit "$arp_wf")

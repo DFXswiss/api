@@ -56,7 +56,9 @@
 //      other than the release gate's gate and verdict jobs may write check
 //      runs (checks: write or write-all): the check runs "release gate" and
 //      "release gate / <item>" are written only by them; in the release gate,
-//      only the verdict job may write Actions (to cancel its own run).
+//      only the verdict job may write Actions (to cancel its own run); commit
+//      statuses are written only by the two report jobs of the light workflow
+//      (REPORT_JOBS), which rule b pins as whole jobs.
 // A new heavy suite is a workflow with `on: workflow_dispatch` (and
 // workflow_call) only. A suite without a canceller needs no entry here. A suite
 // with a runner-free canceller (CONTRIBUTING.md, heavy suites) is the value of
@@ -75,6 +77,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
+const { isDeepStrictEqual } = require('util');
 const YAML = require('yaml');
 
 const repoRoot = path.resolve(__dirname, '..');
@@ -436,6 +439,64 @@ const LIGHT_HEAD_RUN = [
   'fi',
   'fi',
 ].join('\n');
+// The jobs that report a dispatched light run as a commit status, because
+// GitHub does not count the check runs of a workflow_dispatch run on a pull
+// request. Jobs of their own, so the light job, which runs the code of the pull
+// request, keeps its read-only token. Each is pinned as a whole: only
+// statuses: write, one step, no checkout. The result job needs the pending job,
+// so the result is posted last, and it also runs when the light job failed or
+// was cancelled. Both run whenever the light job does, and only their step is
+// limited to a dispatch: a skipped job would leave a skipped check run on the
+// head of a release, which the Hub then does not merge. The context is no
+// required check name and does not start with one and ' / '.
+const REPORT_CONTEXT = 'test (workflow_dispatch)';
+const REPORT_RUN = [
+  'case "$RESULT" in',
+  'pending) state=pending text=running ;;',
+  'success) state=success text=passed ;;',
+  'failure) state=failure text=failed ;;',
+  'cancelled) state=error text=cancelled ;;',
+  '*) state=error text="no result" ;;',
+  'esac',
+  'for try in 1 2 3; do',
+  `if gh api -X POST "repos/\${GITHUB_REPOSITORY}/statuses/\${GITHUB_SHA}" -f state="$state" -f context="${REPORT_CONTEXT}" -f description="$text" -f target_url="\${GITHUB_SERVER_URL}/\${GITHUB_REPOSITORY}/actions/runs/\${GITHUB_RUN_ID}" >/dev/null; then`,
+  'exit 0',
+  'fi',
+  'if [ "$try" -lt 3 ]; then sleep 2; fi',
+  'done',
+  'if [ "$state" = "pending" ]; then',
+  'echo "::warning::The pending commit status was not posted; the result follows."',
+  'exit 0',
+  'fi',
+  'echo "::error::The commit status of the result (${state}) was not posted; re-run this job."',
+  'exit 1',
+].join(' ');
+const reportJob = (head, result) => ({
+  ...head,
+  permissions: { statuses: 'write' },
+  'runs-on': 'ubuntu-latest',
+  'timeout-minutes': 1,
+  steps: [{ name: 'Post the commit status', if: "github.event_name == 'workflow_dispatch'", env: { GH_TOKEN: '${{ github.token }}', RESULT: result }, run: REPORT_RUN }],
+});
+const REPORT_JOBS = {
+  'test.yml:report-pending': reportJob(
+    { name: 'report test as pending', if: LIGHT_IF },
+    'pending',
+  ),
+  'test.yml:report-result': reportJob(
+    {
+      name: 'report the result of test',
+      needs: ['report-pending', 'test'],
+      if: `always() && (${LIGHT_IF})`,
+    },
+    '${{ needs.test.result }}',
+  ),
+};
+// The two steps of the light job that judge a list, and their script.
+const LIST_STEPS = {
+  'Response times': 'scripts/response-times/check.js',
+  'Results of the heavy test runs': 'scripts/heavy-runs/check.js',
+};
 // The runner of each light job, exactly.
 const LIGHT_RUNS_ON = { 'test.yml:test': 'ubuntu-latest' };
 // Release-pull-request-only jobs other than the light ones and their exact
@@ -595,6 +656,7 @@ function isDockerStep(step) {
 
 function kindOf(key) {
   if (LIGHT.has(key)) return 'light';
+  if (key in REPORT_JOBS) return 'report';
   if (CANCELLER_KEYS.has(key)) return 'canceller';
   if (CONTROL.has(key)) return 'control';
   if (DEPLOY.has(key)) return 'deploy';
@@ -866,7 +928,8 @@ function check(dir) {
           fail('c', `${key} can take a runner on ${prRelated.join(', ')} of an ordinary pull request without the Review 1 gate`);
           continue;
         }
-        const expected = LIGHT.has(key) ? LIGHT_IF : RELEASE_ONLY_IF[key];
+        // a report job runs only when the light job does
+        const expected = LIGHT.has(key) ? LIGHT_IF : (REPORT_JOBS[key]?.if ?? RELEASE_ONLY_IF[key]);
         if (RELEASE_FAIL_CLOSED.has(key) && condition === undefined) continue;
         if (expected === undefined || cond !== normalise(expected)) {
           fail('c', `${key} runs on pull requests into staging or main without the exact release pull request gate`);
@@ -946,6 +1009,9 @@ function check(dir) {
       // in the release gate, only the verdict job may write Actions (to
       // cancel its own run)
       const writesActions = typeof permissions === 'string' ? /write/i.test(permissions) : String(permissions?.actions ?? '').toLowerCase() === 'write';
+      if (String(permissions?.statuses ?? '').toLowerCase() === 'write' && !(where in REPORT_JOBS)) {
+        fail('l', `${where} may write commit statuses; only ${Object.keys(REPORT_JOBS).join(' and ')} may`);
+      }
       if (file === RELEASE_GATE_FILE && writesActions && where !== RELEASE_VERDICT) fail('l', `${where} may write Actions; in the release gate only ${RELEASE_VERDICT} may (to cancel its own run)`);
     }
 
@@ -955,7 +1021,8 @@ function check(dir) {
         fail('b', `${file} permissions must be exactly ${JSON.stringify(EXACT_PERMISSIONS[file])}`);
       }
       for (const [job, body] of Object.entries(jobs)) {
-        if (body.permissions !== undefined) fail('b', `${file}:${job} must not set job permissions`);
+        // the permissions of a report job are pinned with the whole job
+        if (body.permissions !== undefined && !(`${file}:${job}` in REPORT_JOBS)) fail('b', `${file}:${job} must not set job permissions`);
       }
     }
     // d) deploy and serialized control workflows cancel no run in progress
@@ -1085,6 +1152,13 @@ function check(dir) {
   for (const lightFile of LIGHT_FILES) {
     const cancellers = Object.entries(CANCELLERS).filter(([, light]) => light === lightFile).map(([c]) => c);
     if (cancellers.length !== 1 || !files.includes(cancellers[0])) fail('g', `${lightFile} needs exactly one canceller workflow`);
+  }
+  // b) the report jobs, each as a whole (condition and run text with whitespace normalised)
+  for (const [key, expected] of Object.entries(REPORT_JOBS)) {
+    const [file, job] = key.split(':');
+    const body = parsed[file]?.workflow.jobs?.[job];
+    const actual = body && { ...body, if: normalise(body.if ?? ''), steps: (body.steps ?? []).map((s) => (s.run === undefined ? s : { ...s, run: normalise(s.run) })) };
+    if (!isDeepStrictEqual(actual, expected)) fail('b', `${key} must be exactly the pinned report job (found ${JSON.stringify(actual)})`);
   }
   // i) the pinned control files, as whole files
   for (const [pinned, hash] of Object.entries(FILE_PINS)) {
@@ -1226,6 +1300,27 @@ const MUTATIONS = [
   { id: 'light-if-block-template', file: 'test.yml', pairs: [["    if: >-\n      (github.event_name == 'push'", "    if: |\n      ${{ (github.event_name == 'push'"], ['\n    runs-on: ubuntu-latest\n    # A lean check.', ' }}\n    runs-on: ubuntu-latest\n    # A lean check.']], rule: 'c' },
   { id: 'canceller-if-padded', file: 'cancel-light-test.yml', from: '    if: false\n', to: '    if: "${{ false }} "\n', rule: 'c' },
   { id: 'light-head-step-if-padded', file: 'test.yml', from: '      - name: Require the dispatched head to be the branch head\n', to: '      - name: Require the dispatched head to be the branch head\n        if: " ${{ true }}"\n', rule: 'c' },
+  // the jobs that report a dispatched run as a commit status
+  { id: 'report-result-missing', file: 'test.yml', from: '  report-result:\n', to: '  report-end:\n', rule: 'b' },
+  { id: 'report-result-only-after-success', file: 'test.yml', from: '      always() && ((github.event_name', to: '      ((github.event_name', rule: 'b' },
+  { id: 'report-result-not-last', file: 'test.yml', from: 'needs: [report-pending, test]', to: 'needs: [test]', rule: 'b' },
+  { id: 'report-checkout', file: 'test.yml', from: '    steps:\n      - name: Post the commit status\n', to: '    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n      - name: Post the commit status\n', rule: 'b' },
+  { id: 'report-permissions', file: 'test.yml', from: '      statuses: write\n', to: '      statuses: write\n      contents: write\n', rule: 'b' },
+  { id: 'report-context', file: 'test.yml', from: `context="${REPORT_CONTEXT}"`, to: 'context="test"', rule: 'b' },
+  { id: 'report-on-pull-request', file: 'test.yml', from: '    name: report test as pending\n    if: >-\n', to: '    name: report test as pending\n    xif: >-\n', rule: 'c' },
+  { id: 'cond-report-any-pull-request', file: 'test.yml', from: '    needs: [report-pending, test]\n    if: >-\n', to: '    needs: [report-pending, test]\n    if: always()\n    xif: >-\n', cond: true },
+  // a job skipped on a push leaves a skipped check run on the head of a release
+  { id: 'cond-report-skipped-on-push', file: 'test.yml', from: '    name: report test as pending\n    if: >-\n', to: "    name: report test as pending\n    if: github.event_name == 'workflow_dispatch'\n    xif: >-\n", cond: true },
+  { id: 'report-posts-on-push', file: 'test.yml', from: "      - name: Post the commit status\n        if: github.event_name == 'workflow_dispatch'\n", to: '      - name: Post the commit status\n', rule: 'b' },
+  { id: 'cond-report-failure-green', file: 'test.yml', pairs: [['failure) state=failure', 'failure) state=success'], ['failure) state=failure', 'failure) state=success']], cond: true },
+  { id: 'cond-report-lost-result-green', file: 'test.yml', pairs: [['re-run this job."\n          exit 1\n', 're-run this job."\n'], ['re-run this job."\n          exit 1\n', 're-run this job."\n']], cond: true },
+  { id: 'statuses-write-elsewhere', file: 'auto-release-pr.yaml', from: 'permissions:\n', to: 'permissions:\n  statuses: write\n', rule: 'l' },
+  { id: 'light-job-statuses-write', file: 'test.yml', from: '    timeout-minutes: 3\n', to: '    timeout-minutes: 3\n    permissions:\n      statuses: write\n', rule: 'l' },
+  // the two lists: whole on develop and into staging, the touched rows on a dispatch elsewhere
+  { id: 'cond-list-not-into-staging', file: 'test.yml', from: ' | pull_request:staging)', to: ')', cond: true },
+  { id: 'cond-list-not-on-develop', file: 'test.yml', from: 'push:refs/heads/develop | ', to: '', cond: true },
+  { id: 'cond-list-not-on-dispatch', file: 'test.yml', from: '            workflow_dispatch:*)\n', to: '            dispatch:*)\n', cond: true },
+  { id: 'cond-list-red-ignored', file: 'test.yml', from: 'node scripts/heavy-runs/check.js\n', to: 'node scripts/heavy-runs/check.js || true\n', cond: true },
   // the light job depends on nothing
   { id: 'light-job-needs', file: 'test.yml', from: '    timeout-minutes: 3\n', to: '    timeout-minutes: 3\n    needs: [lint]\n', rule: 'b' },
   // i) one change per whole-file-pinned control workflow (even a comment)
@@ -1556,6 +1651,15 @@ const CONDITION_CASES = [
   ['test.yml', 'test', 'a fork develop -> staging is skipped', prEvent('opened', { base: 'staging', head: 'develop', repo: 'someone/front-api' }), false],
   // GitHub's == ignores case: the job runs, and its first step fails it (case-sensitive bash)
   ['test.yml', 'test', 'head Develop -> staging runs (and fails in its first step)', prEvent('opened', { base: 'staging', head: 'Develop' })],
+  // the report jobs run exactly when the light job does, so none is skipped beside it
+  ...['report-pending', 'report-result'].flatMap((job) => [
+    ['test.yml', job, 'a dispatch runs', dispatchEvent('feature-x', HEAD)],
+    ['test.yml', job, 'a push to develop runs', pushEvent('develop')],
+    ['test.yml', job, 'a push to staging runs', pushEvent('staging')],
+    ['test.yml', job, 'the release pull request into staging runs', prEvent('opened', { base: 'staging', head: 'develop' })],
+    ['test.yml', job, 'the release pull request into main runs', prEvent('opened', { base: 'main', head: 'staging' })],
+    ['test.yml', job, 'feature -> staging is skipped', prEvent('opened', { base: 'staging', head: 'feature-x' }), false],
+  ]),
   // the release gate of main: the release pull request into main (the verdict
   // job) and a manual run from the default branch (the gate job); nothing else
   ...(() => {
@@ -1609,6 +1713,103 @@ const GROUP_CASES = [
   ['release pull request 42 keeps its own group', prEvent('opened', { base: 'staging', head: 'develop', number: 42 }), 'light-test-release-pr:42'],
 ].map(([name, context, expected]) => ({ name, context, expected }));
 
+// Runs a step's shell as GitHub does, with stand-ins for gh, git, node and
+// sleep that log their call; the commands named in `failing` exit 1.
+function runWithFakes(run, env, failing = '') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fakes-'));
+  try {
+    const log = path.join(dir, 'log');
+    fs.writeFileSync(log, '');
+    for (const name of ['gh', 'git', 'node', 'sleep']) {
+      fs.writeFileSync(path.join(dir, name), `#!/bin/sh\necho "${name} $*" >>"$FAKE_LOG"\n[ "$FAKE_FAILING" != "${name}" ]\n`, { mode: 0o755 });
+    }
+    const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', String(run ?? '')], {
+      encoding: 'utf8',
+      env: { ...env, PATH: `${dir}:${process.env.PATH}`, FAKE_LOG: log, FAKE_FAILING: failing },
+    });
+    return { status: result.status, calls: fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// The report jobs post what the light job gave on the commit of the run.
+// [job, result of the light job, state, description, failing command, exit]
+const REPORT_CASES = [
+  ['report-pending', '', 'pending', 'running', '', 0],
+  ['report-pending', '', 'pending', 'running', 'gh', 0],
+  ['report-result', 'success', 'success', 'passed', '', 0],
+  ['report-result', 'failure', 'failure', 'failed', '', 0],
+  ['report-result', 'cancelled', 'error', 'cancelled', '', 0],
+  ['report-result', 'skipped', 'error', 'no result', '', 0],
+  // a result that was not posted must not look posted
+  ['report-result', 'success', 'success', 'passed', 'gh', 1],
+];
+function runReportCases(workflow) {
+  const failures = [];
+  const runner = { GITHUB_REPOSITORY: REPO, GITHUB_SHA: HEAD, GITHUB_SERVER_URL: 'https://github.com', GITHUB_RUN_ID: '42' };
+  for (const [job, result, state, text, failing, exit] of REPORT_CASES) {
+    const name = `${job} after '${result}'${failing ? ` with a failing ${failing}` : ''}`;
+    const step = workflow.jobs?.[job]?.steps?.find((s) => s.run !== undefined) ?? {};
+    const context = { github: { token: 'token' }, needs: { test: { result } } };
+    const env = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, interpolate(v, context)]));
+    const { status, calls } = runWithFakes(step.run, { ...runner, ...env }, failing);
+    const post = `gh api -X POST repos/${REPO}/statuses/${HEAD} -f state=${state} -f context=${REPORT_CONTEXT} -f description=${text} -f target_url=https://github.com/${REPO}/actions/runs/42`;
+    const expected = failing ? [post, 'sleep 2', post, 'sleep 2', post] : [post];
+    if (status !== exit) failures.push(`${name}: exit ${status}, expected ${exit}`);
+    if (!isDeepStrictEqual(calls, expected)) failures.push(`${name}: called ${JSON.stringify(calls)}, expected ${JSON.stringify(expected)}`);
+  }
+  return failures;
+}
+
+// What the list steps of the light job judge: [event, GITHUB_REF,
+// GITHUB_BASE_REF, 'whole', 'touched' or null].
+const LIST_CASES = [
+  ['push', 'refs/heads/develop', '', 'whole'],
+  ['workflow_dispatch', 'refs/heads/develop', '', 'whole'],
+  ['pull_request', 'refs/pull/9/merge', 'staging', 'whole'],
+  ['workflow_dispatch', 'refs/heads/feature-x', '', 'touched'],
+  // the release into main: Release source branch judges both lists
+  ['push', 'refs/heads/staging', '', null],
+  ['pull_request', 'refs/pull/10/merge', 'main', null],
+  ['push', 'refs/heads/main', '', null],
+];
+function runListCases(workflow) {
+  const failures = [];
+  for (const [name, script] of Object.entries(LIST_STEPS)) {
+    const step = workflow.jobs?.test?.steps?.find((s) => s.name === name);
+    if (!step) {
+      failures.push(`the step '${name}' is missing`);
+      continue;
+    }
+    for (const [event, ref, base, scope] of LIST_CASES) {
+      const env = { GITHUB_EVENT_NAME: event, GITHUB_REF: ref, GITHUB_BASE_REF: base };
+      const expected = { whole: [`node ${script}`], touched: [`node ${script} --base origin/develop`] }[scope] ?? [];
+      const where = `'${name}' on ${event} of ${base || ref}`;
+      const passed = runWithFakes(step.run, env);
+      const judged = passed.calls.filter((c) => c.startsWith('node '));
+      if (passed.status !== 0 || !isDeepStrictEqual(judged, expected)) {
+        failures.push(`${where}: exit ${passed.status}, called ${JSON.stringify(judged)}, expected ${JSON.stringify(expected)}`);
+      }
+      if (scope && runWithFakes(step.run, env, 'node').status === 0) failures.push(`${where}: a red list passes`);
+    }
+  }
+  return failures;
+}
+
+// Both groups of cases, once per text they judge: most mutations leave these
+// steps as they are, and the light job has a limit of three minutes.
+const judgedSteps = new Map();
+function runStatusAndListCases(workflow) {
+  const jobs = workflow.jobs ?? {};
+  const lists = (jobs.test?.steps ?? []).filter((s) => s.name in LIST_STEPS);
+  const key = JSON.stringify([jobs['report-pending'], jobs['report-result'], lists]);
+  if (!judgedSteps.has(key)) {
+    judgedSteps.set(key, [...runReportCases(workflow), ...runListCases(workflow)].map((f) => `test.yml ${f}`));
+  }
+  return judgedSteps.get(key);
+}
+
 function runConditionCases(dir) {
   const failures = [];
   const read = (file) => YAML.parse(fs.readFileSync(path.join(dir, file), 'utf8')) ?? {};
@@ -1635,6 +1836,7 @@ function runConditionCases(dir) {
       }
     }
   }
+  failures.push(...runStatusAndListCases(read('test.yml')));
   // The first step of the light job, run with its env as GitHub sets it: a
   // dispatch of an older head fails (red, never skipped); the rest passes.
   // [name, context, exit, output of a failure]

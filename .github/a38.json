@@ -15,6 +15,16 @@
   ],
   "exclusions": [
     {
+      "workflow": ".github/workflows/test.yml",
+      "job": "report-pending",
+      "reason": "Posts the commit status test (workflow_dispatch) as pending when a dispatched run of test starts. It checks out and tests nothing; it is not an author test."
+    },
+    {
+      "workflow": ".github/workflows/test.yml",
+      "job": "report-result",
+      "reason": "Posts the result of the job test of a dispatched run as the commit status test (workflow_dispatch). It checks out and tests nothing; it is not an author test."
+    },
+    {
       "workflow": ".github/workflows/core-publish.yaml",
       "job": "build",
       "reason": "Builds, tests and packs the shared core package for the publish job after a push to main. It is part of publishing, not an author test; the same checks run in the test job through test/core-suite.sh (arm core_package of test/test-server.sh)."
