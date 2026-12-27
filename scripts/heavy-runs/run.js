@@ -270,11 +270,11 @@ async function main(args, options = {}) {
 }
 
 // The newest row of each name the branch itself entered into the list `file` since it left `base`, with the commit that
-// entered it first: a row that is not older than the one of any parent of its commit, and none the base ever had. A
-// merge of the base keeps the newer row of the two, so a branch that renewed a row before it took a newer one in has
-// renewed it all the same. Rows are compared without `ignored_until`: two results of the same second are two, and of
-// those a red one counts. Only a result counts that is newer than the one the base had when the branch left it last, or
-// a red one of the same second.
+// entered it first: a row that no parent of its commit holds, and none the base ever had. A merge of the base keeps the
+// newer row of the two, so a branch that renewed a row before it took a newer one in has renewed it all the same. A
+// list may hold a name twice, so every row is judged by itself. Rows are compared without `ignored_until`: two results
+// of the same time are two, and of those the worse one counts, a red run or the slower measurement. Only a result
+// counts that is newer than the one the base had when the branch left it last, or a worse one of the same time.
 // `isRow` tells a readable result, `timeAt` is the column of the time, `columns` the number of columns before
 // `ignored_until`, and `git` runs a command of git in the repository.
 function ownRows(git, { base, head = 'HEAD', file, timeAt, columns, isRow }) {
@@ -283,17 +283,20 @@ function ownRows(git, { base, head = 'HEAD', file, timeAt, columns, isRow }) {
       .split('\n')
       .filter(Boolean)
       .map((line) => line.trim().split(' '));
-  const timeOf = (row = '') => row.split(',')[timeAt] ?? '0';
-  const resultOf = (row = '') => row.split(',').slice(0, columns).join(',');
-  const isRed = (row) => Number(resultOf(row).split(',')[4] === 'fail');
-  const byAge = (a, b) => timeOf(a).localeCompare(timeOf(b)) || isRed(a) - isRed(b);
+  const nameOf = (row) => row.split(',')[0];
+  const timeOf = (row) => row.split(',')[timeAt];
+  const resultOf = (row) => row.split(',').slice(0, columns).join(',');
+  // The columns are `test,last_run,duration_seconds,cpu_cores,result` or `endpoint,duration_ms,measured_at`.
+  const badness = (row) => {
+    const cells = row.split(',');
+    return timeAt === 1 ? Number(cells[4] === 'fail') : Number(cells[1]);
+  };
+  const byAge = (a, b) => timeOf(a).localeCompare(timeOf(b)) || badness(a) - badness(b);
   const tables = new Map();
   const rowsAt = (commit) => {
     if (!tables.has(commit)) {
       const text = git('ls-tree', commit, '--', file) ? git('show', `${commit}:${file}`) : '';
-      // Of two rows with one name the last of this order stands: the newer one, and a red one of the same second.
-      const rows = text.split('\n').filter(isRow).sort(byAge);
-      tables.set(commit, new Map(rows.map((row) => [row.split(',')[0], row])));
+      tables.set(commit, text.split('\n').filter(isRow).sort(byAge));
     }
     return tables.get(commit);
   };
@@ -312,12 +315,11 @@ function ownRows(git, { base, head = 'HEAD', file, timeAt, columns, isRow }) {
   const entered = [];
   for (const [commit, ...parents] of commits(`${base}..${head}`).filter((line) => !isCut(line))) {
     const left = leftWith(commit);
-    for (const [name, row] of left ? rowsAt(commit) : []) {
-      if (byAge(row, left.get(name)) <= 0) continue;
-      const olds = parents.map((parent) => rowsAt(parent).get(name));
-      if (olds.every((old) => timeOf(row) >= timeOf(old) && resultOf(row) !== resultOf(old))) {
-        entered.push({ name, row, commit });
-      }
+    const olds = new Set(parents.flatMap(rowsAt).map(resultOf));
+    for (const row of left ? rowsAt(commit) : []) {
+      if (olds.has(resultOf(row))) continue;
+      const isNewer = left.every((old) => nameOf(old) !== nameOf(row) || byAge(row, old) > 0);
+      if (isNewer) entered.push({ name: nameOf(row), row, commit });
     }
   }
   if (!entered.length) return new Map();

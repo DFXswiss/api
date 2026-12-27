@@ -204,6 +204,27 @@ test('a red result of the branch counts in a list that holds its run twice, and 
   assert.equal(repo.check('--base', 'develop').code, 1);
 });
 
+test('a red result of the branch counts also beside a copied newer row of the base, in either order', (t) => {
+  const list = (...rows) => ({ 'docs/test-results.csv': csv(...rows, 'b,0,0,0,') });
+  const row = (ms, result = 'pass') => `a,${ago(ms)},9.0,1,${result}`;
+  const [green, red, newer] = [row(4000), row(3000, 'fail'), row(2000)];
+  for (const [rows, code] of [
+    [[red, newer], 1],
+    [[newer, red], 1],
+    [[newer], 0],
+  ]) {
+    const { check, commit, git } = repository(t);
+    commit({ 'src/a/x.ts': '2', ...list(green) });
+    git('checkout', '-q', 'develop');
+    commit(list(newer));
+    git('checkout', '-q', 'feature');
+    commit(list(...rows));
+    git('merge', '-q', '--no-commit', '-s', 'ours', 'develop');
+    commit(list(newer));
+    assert.equal(check('--base', 'develop').code, code);
+  }
+});
+
 test('a row nobody ran or nobody can read is no own result', (t) => {
   const row = (values) => ({ 'docs/test-results.csv': csv(`a,${values}`, 'b,0,0,0,') });
   const newer = row(`${ago(2000)},9.0,1,pass`);
