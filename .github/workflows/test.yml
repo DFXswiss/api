@@ -64,6 +64,8 @@ jobs:
     runs-on: ubuntu-latest
     # A lean check. No workflow follows this run (no workflow_run).
     timeout-minutes: 3
+    outputs:
+      heavy_rows: ${{ steps.heavy.outputs.rows }}
     steps:
       - name: Require the dispatched head to be the branch head
         env:
@@ -124,15 +126,26 @@ jobs:
               ;;
             *) echo "Release source branch judges the list for the release into main." ;;
           esac
-      # The step above fetched develop.
+      # The step above fetched develop. A heavy run starts only after green light
+      # checks, so on a dispatch elsewhere than develop a missing or red row
+      # fails nothing here: the verdict is the output of this job, and
+      # report-result posts it as the commit status `heavy test rows`. A list
+      # that cannot be judged fails the step.
       - name: Results of the heavy test runs
+        id: heavy
         run: |
           case "${GITHUB_EVENT_NAME}:${GITHUB_BASE_REF:-$GITHUB_REF}" in
             push:refs/heads/develop | workflow_dispatch:refs/heads/develop | pull_request:staging)
               node scripts/heavy-runs/check.js
               ;;
             workflow_dispatch:*)
-              node scripts/heavy-runs/check.js --base origin/develop
+              code=0
+              node scripts/heavy-runs/check.js --base origin/develop || code=$?
+              case "$code" in
+                0) echo "rows=success" >>"$GITHUB_OUTPUT" ;;
+                1) echo "rows=failure" >>"$GITHUB_OUTPUT" ;;
+                *) exit "$code" ;;
+              esac
               ;;
             *) echo "Release source branch judges the list for the release into main." ;;
           esac
@@ -195,6 +208,27 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
+      # The rows of the touched heavy runs: no light check, and it holds Ready
+      # and the merge through the Hub. First, and without it the result below is
+      # not posted: a green light check always comes with this status.
+      - name: Post the commit status of the heavy test rows
+        if: github.event_name == 'workflow_dispatch' && needs.test.outputs.heavy_rows != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROWS: ${{ needs.test.outputs.heavy_rows }}
+        run: |
+          case "$ROWS" in
+            success) state=success text="every touched heavy run has a renewed row that passed or is ignored" ;;
+            *) state=failure text="a touched heavy run needs a renewed row that passed; see the job test" ;;
+          esac
+          for try in 1 2 3; do
+            if gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" -f state="$state" -f context="heavy test rows" -f description="$text" -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null; then
+              exit 0
+            fi
+            if [ "$try" -lt 3 ]; then sleep 2; fi
+          done
+          echo "::error::The commit status heavy test rows (${state}) was not posted; re-run this job."
+          exit 1
       - name: Post the commit status
         if: github.event_name == 'workflow_dispatch'
         env:

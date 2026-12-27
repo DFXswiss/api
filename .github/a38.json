@@ -22,7 +22,7 @@
     {
       "workflow": ".github/workflows/test.yml",
       "job": "report-result",
-      "reason": "Posts the result of the job test of a dispatched run as the commit status test (workflow_dispatch). It checks out and tests nothing; it is not an author test."
+      "reason": "Posts the result of the job test of a dispatched run as the commit status test (workflow_dispatch), and its verdict on the rows of the touched heavy test runs as the commit status heavy test rows. It checks out and tests nothing; it is not an author test."
     },
     {
       "workflow": ".github/workflows/core-publish.yaml",
