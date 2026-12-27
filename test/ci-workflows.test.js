@@ -470,8 +470,9 @@ test('a reviewed whole job is read by its hash: it admits only its listed defaul
   // A reviewed job admits no push or pull request.
   const push = { 'x.yml:b': { ...listed['x.yml:b'], starts: ['push'] } };
   has(checkEntry('x.yml', doc, cells, { reviewedJobs: push }), 'a reviewed job admits no push');
-  // The one real reviewed job is the gate job of the release gate of main.
-  assert.deepEqual(Object.keys(REVIEWED_JOBS), ['release-gate-main.yml:release-gate']);
+  // The real reviewed jobs: the status of a dispatched test and the gate job of the release gate of main.
+  assert.deepEqual(Object.keys(REVIEWED_JOBS), ['test.yml:report-result', 'release-gate-main.yml:release-gate']);
+  for (const { starts } of Object.values(REVIEWED_JOBS)) assert.deepEqual(starts, ['workflow_dispatch']);
 });
 
 test('each job is read on its own: an unconditioned job beside a release-only job makes the cell PR', () => {

@@ -72,7 +72,8 @@ exceeded`, emits an `ERROR` log, and CI fails.
 
 ## Response times
 
-The last measured time of every endpoint is in [docs/response-times.csv](docs/response-times.csv), measured as
+The last measured time of every endpoint is in [docs/response-times.csv](docs/response-times.csv) with its
+[entries](docs/response-times/README.md) (`node scripts/response-times/update.js --show` prints both as one list), measured as
 [docs/100-ms-rule.md](docs/100-ms-rule.md), item 1 says. `GET <prefix>/*` is every nested path this process answers below
 a listed prefix; what it forwards has two rows, `ANY /v1/wallet/*` and `ANY /*`, because no forwarded route is named
 here. Measured by the script, these two hold only the route and the forwarding, not the work of the upstream. How to renew the list: [CONTRIBUTING.md](CONTRIBUTING.md), "Affected tests and response times".
