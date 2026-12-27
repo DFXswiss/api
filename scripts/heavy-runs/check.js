@@ -99,7 +99,10 @@ function judgeTouched(definition, text, base, root, now) {
   // The rows of a run at a commit, more than one in a list that holds it twice; a commit before the list exists has none.
   const lists = new Map();
   const rowsAt = (commit, name) => {
-    if (!lists.has(commit)) lists.set(commit, listAt(TESTS, git, commit, FILE).split('\n').map(partsOf));
+    if (!lists.has(commit)) {
+      const text = listAt(TESTS, git, commit, FILE, { isPast: true });
+      lists.set(commit, text.split('\n').map(partsOf));
+    }
     return lists
       .get(commit)
       .filter((it) => it.name === name)
