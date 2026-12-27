@@ -207,8 +207,8 @@ close of a pull request into `develop` uses that group) and for a back-merge
 whose head is `develop`, `staging` or `main` in any case (the run would join
 the push group of that branch). A dispatch is never skipped, because a skipped required check counts as passed.
 When the branch moved between the Hub's check and the dispatch (`inputs.head` is not `github.sha`), the first step of `test`, before any checkout, fails the run: "the branch moved after the gate's check; the new head needs its own dispatch".
-This costs seconds of a runner only in that race; the newer commit needs its own Review 1 record.
-The failed run starts no further run: no workflow of this repository has a `workflow_run` trigger, so nothing listens to a light run. The accepted cost of the race is exactly one `test` job that takes a runner for a few seconds (its first step fails before any checkout) and a red `test` check on the newer commit until its own Review 1 record gives the real run.
+This costs seconds of a runner only in that race; the newer commit needs its own dispatch.
+The failed run starts no further run: no workflow of this repository has a `workflow_run` trigger, so nothing listens to a light run. The accepted cost of the race is exactly one `test` job that takes a runner for a few seconds (its first step fails before any checkout) and a red `test` check on the newer commit until its own dispatch gives the real run.
 
 Where each run takes its workflow file from: a dispatch runs the file of the ref it names, so the Hub's dispatch of `test` runs the `test.yml` of the head branch. The canceller runs the file of the event's commit: on `push` the pushed commit, on `pull_request` closed the pull request's commit as for every `pull_request` event. A branch whose files lack the canceller therefore cancels nothing.
 A pull request's own changes to workflow files take effect before Review 1: the `push` and `pull_request` runs of a commit use the workflow files of that commit, so a commit that adds or changes a workflow with `push` or `pull_request` triggers can start a run that takes a runner before any Review 1 record exists.
@@ -384,8 +384,8 @@ Hub dispatches for this repository, gets its own canceller and is listed in
 
 Fail closed on the race: when the Hub's dispatch reaches a branch that moved
 after its check, `test` on the newer commit is red (its first step fails),
-never skipped, so it never counts as passed. That commit gets its own Review 1
-record, whose dispatch gives the real run. A branch whose light workflow lacks
+never skipped, so it never counts as passed. That commit needs its own
+dispatch, which gives the real run. A branch whose light workflow lacks
 the inputs `pr` and `head` cannot take that dispatch (its old light workflow has
 neither the inputs nor this step); take `develop` into it once.
 

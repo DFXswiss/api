@@ -428,7 +428,7 @@ fi
 # Fail closed on the race: a dispatch of an older head is red, never skipped.
 grep -Fq 'A dispatch is never skipped, because a skipped required check counts as passed.' "$contrib" || fail "ci_start_rule: CONTRIBUTING must say a dispatch is never skipped"
 grep -Fq 'When the branch moved between the Hub'"'"'s check and the dispatch (`inputs.head` is not `github.sha`), the first step of `test`, before any checkout, fails the run: "the branch moved after the gate'"'"'s check; the new head needs its own dispatch".' "$contrib" || fail "ci_start_rule: CONTRIBUTING must state how the race fails closed"
-grep -Fq 'This costs seconds of a runner only in that race; the newer commit needs its own Review 1 record.' "$contrib" || fail "ci_start_rule: CONTRIBUTING must state the cost of the race"
+grep -Fq 'This costs seconds of a runner only in that race; the newer commit needs its own dispatch.' "$contrib" || fail "ci_start_rule: CONTRIBUTING must state the cost of the race"
 grep -Fq 'The failed run starts no further run: no workflow of this repository has a `workflow_run` trigger, so nothing listens to a light run.' "$contrib" || fail "ci_start_rule: CONTRIBUTING must say the failed race run starts nothing further"
 grep -Fq 'The accepted cost of the race is exactly one `test` job that takes a runner for a few seconds' "$contrib" || fail "ci_start_rule: CONTRIBUTING must name the accepted race cost precisely"
 grep -Fq 'a dispatch runs the file of the ref it names, so the Hub'"'"'s dispatch of `test` runs the `test.yml` of the head branch.' "$contrib" || fail "ci_start_rule: CONTRIBUTING must say which file a dispatch runs"

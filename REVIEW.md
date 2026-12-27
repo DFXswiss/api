@@ -31,7 +31,7 @@ helper round-trip over 100ms is a red job, not a review note.
   newest `test` check, dispatched by the Hub of agent.dfx.swiss or started
   by a person for that head. A `test` that failed in its first step because
   its branch moved after the Hub's check is red, not a defect of the change:
-  that head needs its own Review 1 record. A pull request held Ready whose newest `test` check is skipped must not be merged.
+  that head needs its own dispatch. A pull request held Ready whose newest `test` check is skipped must not be merged.
   It first gets a Review 1 record for its head (or a person's dispatch of
   `test` for that head) and a real `success` run.
   A release pull request runs `test` on its head only after an event of a
