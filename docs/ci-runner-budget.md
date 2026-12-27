@@ -1,7 +1,9 @@
 # CI runner budget
 
-The [budget](../CONTRIBUTING.md#default-ci-budget) is 600 runner-seconds per push to `develop`, `staging` or `main`,
-counting every automatic job it starts, including the runs of the release pull request it opens or updates. The
+The budget is defined in the A38 method
+([Start and budget of the checks](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#start-and-budget-of-the-checks)).
+This page counts it in runner-seconds, 600 per push to `develop`, `staging` or `main`, for every automatic job the push
+starts, including the runs of the release pull request it opens or updates. The
 `Ø mm:ss` column of the [workflow table](ci-workflows.md) is a per-workflow mean and is no budget evidence.
 
 ## Measured (2026-12-19)

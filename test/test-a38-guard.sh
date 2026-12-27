@@ -131,7 +131,7 @@ done
 
 grep -Fq 'Pull requests in this repository follow the A38 process.' "$contrib" || fail "contributing: process sentence missing"
 grep -Fq 'The configuration is `.github/a38.json` and `.github/pr-guard.json`.' "$contrib" || fail "contributing: configuration sentence missing"
-grep -Fq 'This page is a pointer to that process, not a copy of it.' "$contrib" || fail "contributing: pointer sentence missing"
+grep -Fq 'It is defined only in DFXswiss/agent: [docs/a38.md](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md).' "$contrib" || fail "contributing: the reference to the A38 method missing"
 grep -Fq 'The gate of the Hub of agent.dfx.swiss judges A38 with its check run `agent/approval`, which replaces `A38 / report`' "$contrib" || fail "contributing: the Hub sentence (agent/approval) missing"
 grep -Fq 'a maintainer with write access approves them ("Approve workflows to run"), for a fork'"'"'s pull request only after its review records exist.' <<<"$(tr -s '[:space:]' ' ' <"$contrib")" || fail "contributing: the approver of held runs missing"
 hub_ready_claim='Hub (leaves draft|moves (a )?pull requests? (out of|into|between)|takes [^.]* out of draft)|moves Draft/Ready'
@@ -345,7 +345,10 @@ done <<'SENTENCES'
 4. A newer commit cancels everything of the older one at once (the light group below). No deploy run in progress is cancelled: `front-api DEV`, `front-api PRD` and `core publish` have no group, so every run goes to its end; `front-api STG` queues in its group `front-api-stg`, where GitHub keeps one waiting run and a newer run (push or dispatch) replaces a still waiting one, and the last run of the group publishes its commit; a dispatch from a ref other than `staging` can replace the waiting push run and then fails its branch check, so the workflow is then run again on `staging`.
 No workflow trigger has a `paths` or `paths-ignore` filter: on a release pull request or a pushed branch, a newer commit that drops every matching change would start no newer run, and the run of the older commit would not be cancelled.
 The cancellers have four limits, each described with the canceller below: (1) a pull request with a merge conflict starts no `pull_request` run, so closing it fires no canceller; (2) a newer commit on `develop` or `staging` that leaves a release pull request conflicted starts no newer run there, so its older runs go on to their end; (3) a skip instruction in a commit message (`[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`, `[actions skip]`, or the trailer `skip-checks: true`/`skip-checks:true`) skips the cancellers of that commit, in the head commit of a pull request the close canceller too; (4) a branch created before this rule has no canceller and the old group until `develop` is merged into it once.
-5. Two exceptions, and no other:
+5. These exceptions, and no other; the first, the third and the fourth are those of the A38 method:
+- The pull request of the nightly measuring run into `develop`: the Hub dispatches `test` for exactly the head it wrote itself, without a Review 1 record.
+- A pull request into `develop` that no task leads: the Hub dispatches `test` for its head without a Review 1 record, because nobody orders its review.
+no CI on a pull request into `develop`, except the light checks of the nightly measuring run's pull request and of a pull request no task leads (item 5).
 - The release pull requests `develop` → `staging` and `staging` → `main`, opened by the release automation from this repository's own branches. By the rules of this repository they get no review records, so they keep their light checks automatically, with no Review 1 record and no label.
 SENTENCES
 while IFS= read -r sentence; do
@@ -362,7 +365,7 @@ while IFS= read -r sentence; do
   grep -Fq -- "$sentence" <<<"$review_flat" || fail "ci_start_rule: REVIEW.md item 2 must state: ${sentence}"
 done <<'SENTENCES'
 - `skipped` and a missing `test` check do not count as green.
-By the CI start rule (CONTRIBUTING.md, no CI before Review 1) a pull request starts no `test` run itself until a Review 1 record names its current head, draft or not, without the label `ci`.
+When a pull request gets its `test` run says CONTRIBUTING.md, CI start rule.
 Check runs belong to the commit, so its head may already show a `test` check of another run of the same commit; that does not count.
 Green means a real `success` run of `test` on the head as its newest `test` check, dispatched by the Hub of agent.dfx.swiss or started by a person for that head.
 SENTENCES
@@ -439,7 +442,7 @@ A run started there by hand runs in that old group, which neither the light grou
 SENTENCES
 # Item 4 names every limit of the cancellers (no "one exception", no fewer
 # than the canceller limits list).
-item4=$(awk '/^4\. A newer commit cancels/ { on = 1 } /^5\. Two exceptions/ { on = 0 } on' "$contrib" | tr -s '[:space:]' ' ')
+item4=$(awk '/^4\. A newer commit cancels/ { on = 1 } /^5\. These exceptions/ { on = 0 } on' "$contrib" | tr -s '[:space:]' ' ')
 for part in 'closing it fires no canceller' 'leaves a release pull request conflicted' '`skip-checks: true`/`skip-checks:true`' '`[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`, `[actions skip]`' 'a branch created before this rule has no canceller'; do
   grep -Fq -- "$part" <<<"$item4" || fail "ci_start_rule: CONTRIBUTING item 4 must name every limit of the cancellers (missing: ${part})"
 done

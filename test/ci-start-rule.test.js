@@ -1,6 +1,7 @@
 'use strict';
-// Enforcement of the CI start rule (CONTRIBUTING.md, CI start rule): no CI
-// before Review 1. Arm ci_start_rule of test/test-a38-guard.sh. The Hub of
+// Enforcement of the CI start rule of the A38 method with the local facts of
+// this repository (CONTRIBUTING.md, CI start rule). Arm ci_start_rule of
+// test/test-a38-guard.sh. The Hub of
 // agent.dfx.swiss dispatches the light workflows after Review 1 and judges A38
 // with its check run agent/approval; no workflow of this repository does
 // either. It parses every workflow with a YAML parser and fails when:
@@ -57,8 +58,8 @@
 //      runs (checks: write or write-all): the check runs "release gate" and
 //      "release gate / <item>" are written only by them; in the release gate,
 //      only the verdict job may write Actions (to cancel its own run).
-// A new heavy suite is a workflow with `on: workflow_dispatch` (and
-// workflow_call) only. A suite without a canceller needs no entry here. A suite
+// What a new heavy suite is, is in CONTRIBUTING.md, heavy suites. A suite
+// without a canceller needs no entry here. A suite
 // with a runner-free canceller (CONTRIBUTING.md, heavy suites) is the value of
 // its canceller in HEAVY_CANCELLERS, and both carry the literal group
 // heavy-<suite>-<HEAVY_KEY> with cancel-in-progress: true (rule d); the
@@ -508,8 +509,9 @@ const EXACT_PERMISSIONS = { 'test.yml': { contents: 'read' }, 'cancel-light-test
 
 // h) The complete trigger set of every workflow, with its filters (push
 //    branches, pull request bases and types, crons, workflow_run sources) and
-//    the input names of a manual trigger. A workflow not listed here may only
-//    start by hand (workflow_dispatch, workflow_call: a heavy suite).
+//    the input names of a manual trigger. A workflow not listed here is a heavy
+//    suite (CONTRIBUTING.md, heavy suites): only workflow_dispatch and
+//    workflow_call pass.
 const TRIGGER_ALLOWLIST = {
   'test.yml': {
     push: { branches: ['develop', 'staging', 'main'] },

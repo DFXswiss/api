@@ -174,7 +174,7 @@ Items 4 and 5 keep the numbers that workflows and tests name:
    group below). No deploy run in progress is cancelled: `front-api DEV`, `front-api PRD` and `core publish` have no group, so every run goes to its end; `front-api STG` queues in its group `front-api-stg`, where GitHub keeps one waiting run and a newer run (push or dispatch) replaces a still waiting one, and the last run of the group publishes its commit; a dispatch from a ref other than `staging` can replace the waiting push run and then fails its branch check, so the workflow is then run again on `staging`.
    No workflow trigger has a `paths` or `paths-ignore` filter: on a release pull request or a pushed branch, a newer commit that drops every matching change would start no newer run, and the run of the older commit would not be cancelled.
    The cancellers have four limits, each described with the canceller below: (1) a pull request with a merge conflict starts no `pull_request` run, so closing it fires no canceller; (2) a newer commit on `develop` or `staging` that leaves a release pull request conflicted starts no newer run there, so its older runs go on to their end; (3) a skip instruction in a commit message (`[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`, `[actions skip]`, or the trailer `skip-checks: true`/`skip-checks:true`) skips the cancellers of that commit, in the head commit of a pull request the close canceller too; (4) a branch created before this rule has no canceller and the old group until `develop` is merged into it once.
-5. Two exceptions, and no other:
+5. These exceptions, and no other; the first, the third and the fourth are those of the A38 method:
    - The release pull requests `develop` → `staging` and `staging` → `main`,
      opened by the release automation from this repository's own branches.
      By the rules of this repository they get no review records, so they
@@ -187,6 +187,12 @@ Items 4 and 5 keep the numbers that workflows and tests name:
      and a skipped job would then count as passed and let it through. No
      runner-free way keeps it blocked, so the check runs there fail closed. Nothing else runs on it, with one bounded case:
      a head that is a case variant of `develop` or `staging` (for example `Develop` into `staging`) passes the job condition of `test`, because GitHub compares strings in expressions without case, and its first step, a case-sensitive bash check, fails it before any checkout. Such a pull request costs only the seconds of the failing first steps of `test` and `Release source branch`, and into `main` (a head `Staging`, or a base `Main`) also the seconds of `release gate`, whose verdict step fails it case-sensitively before it writes a check run, nothing else: no other run follows.
+   - The pull request of the nightly measuring run into `develop`: the Hub
+     dispatches `test` for exactly the head it wrote itself, without a
+     Review 1 record.
+   - A pull request into `develop` that no task leads: the Hub dispatches
+     `test` for its head without a Review 1 record, because nobody orders its
+     review.
 
 Whether a review stays valid at a later head is decided only by
 [the central rule of DFXswiss/agent](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#review-records).
@@ -242,7 +248,9 @@ For such a branch the owner's order is to take `develop` into it once (a merge o
   That branch gets its own pull request, and its CI follows the Hub.
 
 **What still runs before Review 1:** no CI on a pull request into
-`develop`. The one CI run is the second, narrow exception of
+`develop`, except the light checks of the nightly measuring run's pull request
+and of a pull request no task leads (item 5). On a pull request into `staging`
+or `main` that is no release, the one CI run is the second, narrow exception of
 item 5, a fail-closed exception submitted to the owner for confirmation: a non-release pull request into `staging` or `main` runs `Release source branch`, which fails in its first step without checkout (about 10 seconds; limit 5).
 A push to a
 feature branch and the close of a pull request start `cancel older test run`, whose only job is skipped
@@ -502,8 +510,8 @@ person: a person closes and reopens it (`reopened`), or a person's commit
 lands on its head branch (`synchronize`); then `test` runs on the release
 head (draft or not, no label needed), together with the other release runs.
 Editing its title or body starts none of them.
-Nothing leaves draft by itself (Draft and Ready are the author's; the A38
-scope also excludes `staging` and `main`, `a38.exclude` in
+Nothing leaves draft by itself (the A38
+scope excludes `staging` and `main`, `a38.exclude` in
 `.github/pr-guard.json`), and marking it Ready starts no run. The order is: a person
 closes and reopens the release pull request after the bot's last head; a real
 `success` run of `test` on the head is awaited, the pull request is marked
@@ -593,10 +601,10 @@ Third-party actions carry their tag as a comment. Arm `ci_workflows` of
 ## Local CI report (A38)
 
 Pull requests in this repository follow the A38 process.
-It is defined only in DFXswiss/agent: [docs/a38.md](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md).
+It is defined only in DFXswiss/agent: [docs/a38.md](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md). Local facts:
+
 The gate of the Hub of agent.dfx.swiss judges A38 with its check run `agent/approval`, which replaces `A38 / report`; no guard workflow runs in this repository.
 The configuration is `.github/a38.json` and `.github/pr-guard.json`.
-This page is a pointer to that process, not a copy of it.
 `.github/pr-guard.json` keeps the lifecycle without auto-ready (`lifecycle.auto_ready` and `workflow_approval.enabled` are false).
 
 ## Test and review protocol (A38)
@@ -982,13 +990,13 @@ Full explanation.
 
 The text of a pull request, the language of everything in this repository and the wording of its rules follow the A38
 method ([Pull request text and notes](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#pull-request-text-and-notes),
-[Language](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#language)). The reason and the date of a
-decision belong in the pull request that brings it, not in the rule text. The
-only exceptions are the required `DE:` block of a pull request text, which is
+[Language](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#language)). The
+only exceptions to the language and the wording are the required `DE:` block of a pull request text, which is
 the German summary only (also in the release pull requests that
 `.github/workflows/auto-release-pr.yaml` opens), and the sentences that `test/test-a38-guard.sh` requires word for word (for example
 "the owner's order is to take `develop` into it once"), which change only
-together with that guard.
+together with that guard. The reason and the date of a decision belong in the
+pull request that brings it, not in the rule text.
 
 ## PR Completeness
 
@@ -1298,6 +1306,8 @@ defined in the A38 method:
 [Branch flow](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#branch-flow),
 [Ready and who merges](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#ready-and-who-merges) and
 [Feature switches](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#feature-switches).
+Beside the conditions of a merge named there, one more holds here: no review
+comment on the pull request is left unanswered.
 
 - Development, deployment and feature activation are separate steps.
 - Branch flow: feature branch → `develop` → `staging` → `main`. `develop`
@@ -1313,10 +1323,10 @@ defined in the A38 method:
   repository. Merging into `main` publishes the production image tag; that
   merge is a human decision, and it is not the production rollout.
 - The AI agent develops and tests a feature locally, merges its pull request
-  into `develop` (feature on) and tests it on Develop. After passing tests it
-  merges the release pull request from `develop` into `staging` (feature off),
-  tests on Staging that the
-  feature is really off and has no unintended effect, runs regression tests of
+  into `develop` (a feature with a switch is on there) and tests it on Develop. After passing tests it
+  merges the release pull request from `develop` into `staging` (a feature with a switch is off there),
+  tests on Staging that a feature with a switch
+  is really off and has no unintended effect, runs regression tests of
   the existing functions, and then reports to a person that the change is
   ready for Production. The steps up to Staging run on its own within its
   existing permissions.
@@ -1388,6 +1398,15 @@ rule set:
   it switches nothing on.
 - **Staging equals Production.** The rule is the one of the A38 method
   ([Feature switches](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#feature-switches)).
+  Here nothing is exempt from it: no allowlist, no test exception, no second
+  file, no override that switches a feature on and no environment variable that
+  sets a feature switch (apart from the emergency off-switch of Development and
+  release workflow, Emergency exception, which can only switch off; its
+  follow-up configuration pull request changes `stg.json` and `prd.json`
+  together).
+  Because Production is live, the repair of a difference normally sets the
+  Staging value to the Production value; where the Production
+  value is the mistaken one, a person decides.
   An activation or deactivation pull request therefore changes the line
   of that switch in `stg.json` and in `prd.json` together, and the only
   difference left is one in time: for the versioned files between the
@@ -1513,7 +1532,7 @@ Local facts:
 
 ### Branches and environments
 
-The branches follow the A38 method ([Branch flow](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#branch-flow)). The release path is `develop` -> `staging` -> `main`: a push to `develop` deploys DEV and a push to `staging` deploys STG; a push to `main` only publishes the image `:latest`, and PRD is rolled out only after two valid approvals from whitelisted keys (see Production rollout below). `.github/workflows/auto-release-pr.yaml` runs after every push to `develop` or `staging` (and by hand) and opens the release pull requests `develop` -> `staging` and `staging` -> `main` whenever the head has commits the base lacks and no such pull request is open. The check `Release source branch` fails a pull request into `staging` whose head is not this repository's `develop` and one into `main` whose head is not this repository's `staging`.
+The branches follow the A38 method ([Branch flow](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#branch-flow)). Local facts: a push to `develop` deploys DEV and a push to `staging` deploys STG; a push to `main` only publishes the image `:latest`, and PRD is rolled out only after two valid approvals from whitelisted keys (see Production rollout below). `.github/workflows/auto-release-pr.yaml` runs after every push to `develop` or `staging` (and by hand) and opens the release pull requests `develop` -> `staging` and `staging` -> `main` whenever the head has commits the base lacks and no such pull request is open. The check `Release source branch` fails a pull request into `staging` whose head is not this repository's `develop` and one into `main` whose head is not this repository's `staging`.
 
 | Environment | Branch | Feature configuration |
 |---|---|---|

@@ -5,17 +5,15 @@ This is the decision record of the rule in this repository. The rules of the [RE
 
 ## Origin
 
-The 100 ms rule holds for app.dfx.swiss as well, and the noise of a runner never excuses a slow call. The rule is the
-one of agent.dfx.swiss, carried over as it is written there (DFXswiss/agent, rule E-87 and its ADR-1191, "every API
-call answers within 100 ms"). DFXswiss/app holds it for its pages and the calls it makes (`docs/100-ms-rule.md`
-there).
+The rule is defined in the A38 method:
+[Response times](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#response-times). It holds for app.dfx.swiss
+as well; this page says how this process applies it. DFXswiss/app holds it for its pages and the calls it makes
+(`docs/100-ms-rule.md` there).
 
 ## Decision
 
-1. No API call of app.dfx.swiss may take longer than 100 ms, for every single request, measured at this process, the
-   server at `api.dfx.swiss` that receives it: from the request line and headers received to the last byte of the
-   answer handed to the transport, every wait included. One request over 100 ms breaks the rule; a percentile is never
-   the bound.
+1. A call of app.dfx.swiss is measured at this process, the server at `api.dfx.swiss` that receives it: from the
+   request line and headers received to the last byte of the answer handed to the transport, every wait included.
 2. A listed route of this process holds it here, as the README says: it is finished from local state within 100 ms,
    and a slower answer is a hard bug (`503` `response deadline exceeded`, an `ERROR` log, CI fails).
 3. A request this process forwards (to `BACKEND_URL`, or `WALLET_API_URL` for `/v1/wallet`) holds the same bound, end
@@ -27,10 +25,10 @@ there).
    the 100 ms rule of app.dfx.swiss, a call that waits on purpose is open until the owner decides on it, with the
    proposal that its opening and its answer once the awaited event is there hold the bound and the wait itself does
    not count. The open calls are listed in DFXswiss/app, `docs/100-ms-inventory.md`.
-5. A violation is a product defect, repaired in a pull request of its own with the figures before and after. It is
-   never repaired behind a feature switch, and the repair never waits for another feature. It is never explained with
-   the noise of a CI runner and never answered with a higher bound. A pull request that changes a
-   call shows that it holds the bound at a volume like production's.
+5. That a violation is repaired, and with which priority, says the A38 method. Beside it, here: the repair is a pull
+   request of its own with the figures before and after, it is never behind a feature switch and never waits for another
+   feature, and the noise of a runner never excuses a slow call. A pull request that adds or changes a call shows that it
+   holds the bound at a volume like production's.
 
 ## What the rule requires of its enforcement
 

@@ -90,8 +90,8 @@ test('the recorded sample counts and means are the measured ones', () => {
   assert.equal(meanOf(MEASUREMENTS['cancel-light-test.yml']), null);
 });
 
-// The default CI budget (docs/ci-runner-budget.md): what one push to develop, staging or main starts, with the runs of
-// the release pull request it opens or updates. A change of this set needs a new measurement in that document.
+// The CI budget of the A38 method as docs/ci-runner-budget.md counts it: what one push to develop, staging or main
+// starts. A change of this set needs a new measurement in that document.
 test('each push starts the workflows docs/ci-runner-budget.md measured, within 600 runner-seconds', () => {
   const starts = (branch, labels) =>
     Object.keys(WORKFLOWS).filter((f) => WORKFLOWS[f][branch].split(' + ').some((l) => labels.includes(l)));
