@@ -257,22 +257,25 @@ function readList(form, file) {
   return mergedText(form, text, files);
 }
 
-function isNamed(file) {
+function isEntry(form, file, text) {
   try {
-    return Boolean(enteredAt(file));
+    enteredAt(file);
+    return Boolean(read(form, file, text));
   } catch {
     return false;
   }
 }
 
-// The lines of an entry that can be read, each name once.
-function readableIn(form, text) {
-  const names = new Set();
-  const isNew = (name) => !names.has(name) && names.add(name);
-  return text
-    .split('\n')
-    .filter((line) => rowOf(form, line) && isNew(rowOf(form, line).name))
-    .join('\n');
+// The entries of an earlier commit. One nobody can read as a whole gives the rows it holds, each as an entry behind all
+// others, but takes no row away: what a later commit repairs or names anew was there before.
+function pastOf(form, files) {
+  const past = new Map([...files].filter(([file, text]) => isEntry(form, file, text)));
+  const broken = [...files].filter(([file]) => !past.has(file)).flatMap(([, text]) => text.split('\n'));
+  const isHeld = (row) => row && untilOf(row.values) !== GONE;
+  broken
+    .filter((line) => isHeld(rowOf(form, line)))
+    .forEach((line, index) => past.set(`99991231T235959Z-${index.toString(16).padStart(8, '0')}.csv`, line));
+  return past;
 }
 
 // The lines of all entries at a commit, each with the name of its file.
@@ -294,8 +297,8 @@ function linesAt(git, commit, folder) {
 }
 
 // The same at a commit, for `file` as its path in the repository; empty when the commit has no such list. `git` runs a
-// command of git in the repository. With `isPast` a line of an entry nobody can read, and an entry with a wrong name, is
-// left out, because a later commit may have repaired or removed it; else it is an error as in `readList`.
+// command of git in the repository. With `isPast` an entry nobody can read is no error as it is in `readList`, because a
+// later commit may have repaired or removed it (`pastOf`).
 function listAt(form, git, commit, file, { isPast = false } = {}) {
   const folder = folderOf(file);
   const names = git('ls-tree', '-r', '-z', '--name-only', commit, '--', file, `${folder}/`).split('\0');
@@ -303,14 +306,8 @@ function listAt(form, git, commit, file, { isPast = false } = {}) {
   const files = new Map(direct.map((name) => [path.posix.basename(name), '']));
   const lines = files.size ? linesAt(git, commit, folder) : [];
   for (const [name, line] of lines) files.set(name, `${files.get(name)}${line}\n`);
-  if (isPast) {
-    for (const [name, entry] of files) {
-      if (isNamed(name)) files.set(name, readableIn(form, entry));
-      else files.delete(name);
-    }
-  }
   const text = names.includes(file) ? git('show', `${commit}:${file}`) : '';
-  return text || files.size ? mergedText(form, text || `${form.header}\n`, files) : '';
+  return text || files.size ? mergedText(form, text || `${form.header}\n`, isPast ? pastOf(form, files) : files) : '';
 }
 
 // The line of the CSV file with the values of a line of an entry, or the line itself.

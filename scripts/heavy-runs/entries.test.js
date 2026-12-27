@@ -333,33 +333,35 @@ for (const kind of KINDS) {
       assert.equal(listAt(form, list.git, 'HEAD', LIST), '');
     });
 
-    test('a line nobody can read is an error, and only it is left out of a list of the past', (t) => {
+    test('an entry nobody can read is an error, and of a list of the past only its rows count', (t) => {
       const list = repository(t, kind);
       list.enter(5, { a: run(4) });
-      const text = readList(form, list.file);
-      const line = `${lineOf(form, '00000000', 'b', run(5))}\n`;
-      for (const [name, entry] of [
-        ['other.csv', line],
+      const name = '20260124T080600Z-00000000.csv';
+      const [five, six] = [5, 6].map((minutes) => lineOf(form, '00000000', 'b', run(minutes)));
+      const gone = lineOf(form, '00000000', 'b', [...form.never.slice(0, -1), 'gone']);
+      for (const [file, lines, held] of [
+        ['other.csv', [five], run(5)],
         // Its time is no time.
-        ['20260132T080600Z-00000000.csv', line],
-        ['20260124T080600Z-00000000.csv', 'x\n'],
+        ['20260132T080600Z-00000000.csv', [five], run(5)],
+        [name, ['x'], run(0)],
+        [name, ['x', five], run(5)],
+        [name, [five, six], run(6)],
+        [name, [six, five], run(6)],
+        [name, ['x', gone], run(0)],
       ]) {
-        const place = path.join(folderOf(list.file), name);
-        fs.writeFileSync(place, entry);
+        const place = path.join(folderOf(list.file), file);
+        fs.writeFileSync(place, `${lines.join('\n')}\n`);
         list.commit();
-        assert.throws(() => readList(form, list.file), new RegExp(name));
-        assert.throws(() => listAt(form, list.git, 'HEAD', LIST), new RegExp(name));
-        assert.equal(listAt(form, list.git, 'HEAD', LIST, { isPast: true }), text);
+        assert.throws(() => readList(form, list.file), new RegExp(file));
+        assert.throws(() => listAt(form, list.git, 'HEAD', LIST), new RegExp(file));
+        const past = rowsIn(form, listAt(form, list.git, 'HEAD', LIST, { isPast: true }));
         fs.rmSync(place);
+        assert.deepEqual(past, new Map([...list.rows(), ['b', held]]), lines.join());
       }
-      // Its other lines stay, of a name that stands twice the first one.
-      const place = path.join(folderOf(list.file), '20260124T080600Z-00000000.csv');
-      fs.writeFileSync(place, `${line}x\n${lineOf(form, '00000000', 'b', run(6))}\n`);
+      // The first second of the time is a time.
+      fs.writeFileSync(path.join(folderOf(list.file), '19700101T000000Z-00000000.csv'), `${five}\n`);
       list.commit();
-      assert.throws(() => listAt(form, list.git, 'HEAD', LIST), /is no entry/);
-      const past = rowsIn(form, listAt(form, list.git, 'HEAD', LIST, { isPast: true }));
-      fs.writeFileSync(place, line);
-      assert.deepEqual(past, list.rows());
+      assert.equal(listAt(form, list.git, 'HEAD', LIST, { isPast: true }), readList(form, list.file));
     });
 
     test('an empty entry changes nothing, and another error of git stays one', (t) => {
