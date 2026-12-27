@@ -11,10 +11,12 @@ const {
   FILE,
   ROOT,
   byPath,
+  formatCsv,
   formatDuration,
   main,
   parseCsv,
   parseRecords,
+  readRows,
   renew,
   summarize,
 } = require('./update');
@@ -23,6 +25,8 @@ const HEADER = 'endpoint,duration_ms,measured_at,ignored_until';
 const ENDPOINTS = ['POST /v1/b', 'GET /v1/b', 'GET /v1/a/{id}'];
 const T1 = '2026-01-01T00:00:00.001Z';
 const T2 = '2026-01-01T00:00:00.002Z';
+
+const listOf = (file) => formatCsv(readRows(file));
 
 // Runs the script on a file of its own and gives its content, output and exit code.
 function run({ before, input, args, production, endpoints = ENDPOINTS }) {
@@ -39,7 +43,8 @@ function run({ before, input, args, production, endpoints = ENDPOINTS }) {
       endpoints,
       log: (line) => output.push(line),
     });
-    return { code, output, text: fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined };
+    const text = fs.readdirSync(directory).some((name) => /^response-times/.test(name)) ? listOf(file) : undefined;
+    return { code, output, text, own: fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined };
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -48,9 +53,10 @@ function run({ before, input, args, production, endpoints = ENDPOINTS }) {
 const csv = (...rows) => `${[HEADER, ...rows.map((row) => `${row},`)].join('\n')}\n`;
 
 describe('docs/response-times.csv', () => {
-  test('has rows the script can read, in order', () => {
-    const text = fs.readFileSync(FILE, 'utf8');
-    const rows = parseCsv(text);
+  test('has rows the script can read, and gives them in order', () => {
+    // The measuring run adds a new row at the end of the file.
+    parseCsv(fs.readFileSync(FILE, 'utf8'));
+    const rows = readRows(FILE);
     const names = [...rows.keys()];
 
     assert.deepEqual(names, [...names].sort(byPath));
@@ -207,6 +213,37 @@ describe('renewing the file', () => {
     }
   });
 
+  test('prints the list with its entries', () => {
+    const before = csv('GET /v1/a/{id},0,0', 'GET /v1/b,0,0', 'POST /v1/b,0,0');
+    assert.deepEqual(run({ before, args: ['--show'] }).output, [before.trimEnd()]);
+  });
+
+  test('leaves the CSV file alone, but writes the records of the measuring run into it', () => {
+    const before = csv('GET /v1/a/{id},0,0', 'GET /v1/b,0,0', 'POST /v1/b,0,0');
+    const renewed = before.replace('GET /v1/b,0,0', `GET /v1/b,5.0,${T1}`);
+    const input = `response-time ${T1} 5.0ms 200 GET /v1/b`;
+    const entered = run({ before, input });
+
+    assert.deepEqual([entered.own, entered.text], [before, renewed]);
+    const folded = run({ before, input, args: ['--into-file'] });
+    assert.deepEqual([folded.own, folded.text], [renewed, renewed]);
+    assert.equal(run({ before, args: ['--new'] }).own, before);
+    assert.throws(() => run({ before, args: ['--check', '--into-file'] }), /no other option/);
+  });
+
+  test('enters a record of a request long after the start, while the input was still open', (t) => {
+    let calls = 0;
+    t.mock.method(Date, 'now', () => Date.parse(calls++ ? '2026-01-01T00:20:00Z' : '2026-01-01T00:00:00Z'));
+    const measuredAt = '2026-01-01T00:10:00.000Z';
+    const { text } = run({
+      before: csv(`GET /v1/b,7.0,${T1}`),
+      input: `response-time ${measuredAt} 250.0ms 200 GET /v1/b`,
+      endpoints: ['GET /v1/b'],
+    });
+
+    assert.equal(text, csv(`GET /v1/b,250.0,${measuredAt}`));
+  });
+
   test('changes nothing when it runs again', () => {
     const input = `response-time ${T1} 100.04ms 200 GET /v1/b\n`;
     const first = run({ input });
@@ -224,6 +261,7 @@ describe('--check', () => {
       code: 0,
       output: ['3 endpoints, 0 measured, 0 over 100 ms'],
       text: before,
+      own: before,
     });
   });
 
@@ -373,7 +411,7 @@ test('reads records from stdin', () => {
     const result = spawnSync(process.execPath, ['-e', code, file], { cwd: __dirname, input, encoding: 'utf8' });
 
     assert.equal(result.stderr, '');
-    assert.equal(fs.readFileSync(file, 'utf8'), csv(`GET /v1/b,5.0,${T1}`));
+    assert.equal(listOf(file), csv(`GET /v1/b,5.0,${T1}`));
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -393,8 +431,8 @@ test('two runs at once each renew their own row', async () => {
       }),
     );
 
-    assert.equal(fs.readFileSync(file, 'utf8'), csv(...endpoints.map((endpoint) => `${endpoint},5.0,${T1}`)));
-    assert.deepEqual(fs.readdirSync(directory), ['response-times.csv']);
+    assert.equal(listOf(file), csv(...endpoints.map((endpoint) => `${endpoint},5.0,${T1}`)));
+    assert.deepEqual(fs.readdirSync(directory), ['response-times']);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

@@ -6,7 +6,7 @@
       "run": "node scripts/heavy-runs/run.js \"$ENTRY\"",
       "line": "heavy-run-report ",
       "fail": "\"result\":\"fail\"",
-      "enter": "node scripts/heavy-runs/enter.js /dev/stdin"
+      "enter": "node scripts/heavy-runs/enter.js --into-file /dev/stdin"
     },
     "response-times": {
       "file": "docs/response-times.csv",
@@ -14,7 +14,7 @@
       "line": "response-time \\S+ [0-9.]+ms [23]\\d\\d [^ ]+ \\S+$",
       "milliseconds": " ([0-9.]+)ms ",
       "over": 100,
-      "enter": "node scripts/response-times/update.js --keep-production -"
+      "enter": "node scripts/response-times/update.js --into-file --keep-production -"
     }
   }
 }

@@ -15,7 +15,12 @@ apt-get install -y -qq nodejs
 ln -sf /usr/bin/node /usr/bin/npm /usr/bin/npx /usr/local/bin/
 hash -r
 node --version | grep "^v$major\."
-if [ "$KIND" = enter ]; then exit 0; fi
+if [ "$KIND" = enter ]; then
+  # The run takes over the lines that change in the CSV files, so each row an entry alone has gets its line first.
+  node scripts/heavy-runs/enter.js --new
+  node scripts/response-times/update.js --new
+  exit 0
+fi
 
 npm ci --no-audit --no-fund
 if [ "$KIND" = time ]; then

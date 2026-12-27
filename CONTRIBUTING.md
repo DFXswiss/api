@@ -8,7 +8,11 @@ The rule is defined once, in DFXswiss/agent:
 [What a pull request tests and measures](https://github.com/DFXswiss/agent/blob/develop/images/harness/RULES.md#what-a-pull-request-tests-and-measures).
 Here it means:
 
-- The list of the endpoints is `docs/response-times.csv`.
+- The list of the endpoints is `docs/response-times.csv` with the entries in
+  `docs/response-times/`. A renewed row is a new file there, so two pull
+  requests that renew one row do not conflict
+  ([README](docs/response-times/README.md));
+  `node scripts/response-times/update.js --show` prints the list.
   `node scripts/response-times/check.js` names the rows that are due for a
   release, with `--base origin/develop` those of a change. The light check
   `test` runs the latter on a pull request into `develop` and the former on
@@ -27,7 +31,8 @@ Here it means:
 - `.agent/measuring.json` tells the nightly measuring run of agent.dfx.swiss how
   to renew this list and `docs/test-results.csv`. It names only the commands of
   this file; a change of their output or of what they need changes it and
-  `scripts/measuring-setup.sh` as well.
+  `scripts/measuring-setup.sh` as well. That run alone writes the two CSV files
+  (`--into-file`, `--new`).
 - A value over 100 ms from the log of Production goes into
   `docs/production-values.csv` too: that run then keeps its row when a test VM
   was faster (`node scripts/response-times/update.js --keep-production`).
@@ -120,7 +125,11 @@ For the heavy test runs the rule stands in
 [DFXswiss/agent](https://github.com/DFXswiss/agent/blob/develop/images/harness/RULES.md#what-a-pull-request-tests-and-measures).
 Only here:
 
-- List: `docs/test-results.csv`. Definition of the runs: `test/heavy-runs.json`;
+- List: `docs/test-results.csv` with the entries in `docs/test-results/`, which
+  work like those of the response times ([README](docs/test-results/README.md));
+  `node scripts/heavy-runs/enter.js --show` prints it. Definition of the runs:
+  `test/heavy-runs.json`; after a run is added or removed there,
+  `node scripts/heavy-runs/enter.js --rows` gives the list its rows;
   the arm `heavy_runs` of `test/test-a38-guard.sh` fails when a heavy test
   belongs to no run or a file of `src/` to no topic and is not `central`.
 - Start: `node scripts/heavy-runs/run.js 'db routes pg'`. It needs
@@ -580,8 +589,8 @@ Third-party actions carry their tag as a comment. Arm `ci_workflows` of
   check also rejects forks even if the branch has the expected name, and a
   release into `main` whose `staging` head carries a non-merge commit that is
   neither on `main` nor on `develop`.
-- The same check judges `docs/response-times.csv` and `docs/test-results.csv`
-  for a release into `main` ("Affected tests and response times"). It judges the moment it runs, so
+- The same check judges `docs/response-times.csv` and `docs/test-results.csv`,
+  each with its entries, for a release into `main` ("Affected tests and response times"). It judges the moment it runs, so
   whoever merges re-runs an old run.
 - The same check runs `scripts/release-ancestry.sh` on both release pull
   requests: head and base must have exactly one merge base, and a release into
@@ -636,7 +645,7 @@ hold exactly as written.
 
 | Repository | Branches | Light checks of a feature pull request and their touched-test selector | Heavy suites (by hand; mandatory in stage 3) | Stage 3 heavy suites enforced by |
 | --- | --- | --- | --- | --- |
-| `DFXswiss/front-api` | develop, staging, main | `test` (the whole suite; its steps also require an entered result of every heavy test run and a response time of every endpoint the change touches) | the heavy test runs of `test/heavy-runs.json` (today `db routes pg`), and `Full-stack E2E` of the app at this head | `Release source branch` for a current result of every heavy test run in `docs/test-results.csv`; the check run `release gate` (with one check run `release gate / <item>` per item) for `Full-stack E2E` and the records, once it is a required check of `main` (admin setting below); until then the person who merges |
+| `DFXswiss/front-api` | develop, staging, main | `test` (the whole suite; its steps also require an entered result of every heavy test run and a response time of every endpoint the change touches) | the heavy test runs of `test/heavy-runs.json` (today `db routes pg`), and `Full-stack E2E` of the app at this head | `Release source branch` for a current result of every heavy test run in the list of `docs/test-results.csv` and its entries; the check run `release gate` (with one check run `release gate / <item>` per item) for `Full-stack E2E` and the records, once it is a required check of `main` (admin setting below); until then the person who merges |
 
 **Stage 1, feature pull request into `develop`.** After the Review 1 record
 of the head the Hub dispatches `test`, which runs the whole light suite
@@ -645,7 +654,7 @@ selection, so every light test the change touches runs, whatever the change:
 fail closed by construction. The heavy tests of this repository are the runs
 of `test/heavy-runs.json` (today `db routes pg`, against a real Postgres):
 the change's author starts a touched run locally and enters its result in
-`docs/test-results.csv` (see "For the heavy test runs" above), and the step
+the list of `docs/test-results.csv` and its entries (see "For the heavy test runs" above), and the step
 `Results of the heavy test runs` of `test`
 (`node scripts/heavy-runs/check.js --base origin/develop`) fails while a run
 the change touches has no current result. The heavy test that a change of an
@@ -665,7 +674,7 @@ exactly its head:
 1. the light checks `test` and `Release source branch` (required checks of
    `main`, as before); on a release into `main`, `Release source branch` also
    fails while a heavy test run of `test/heavy-runs.json` has no current
-   result in `docs/test-results.csv` (`node scripts/heavy-runs/check.js`), so
+   result in the list of `docs/test-results.csv` and its entries (`node scripts/heavy-runs/check.js`), so
    those runs are enforced by it, not by `release gate`;
 2. the heavy suite: a person starts `Full-stack E2E` of the public app
    repository for this head, for example

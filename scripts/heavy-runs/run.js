@@ -15,8 +15,8 @@
  * with the longest path that holds it. The command gets the files of its run appended. A file of src/ belongs to the
  * runs with the longest code entry that holds it; `central` names the rest of src/, which belongs to no topic.
  *
- * docs/test-results.csv holds the last result of every run, one row per run. A row of zeros with an empty result is a
- * run without a result yet. The duration is that of the test, without what the start makes and removes.
+ * docs/test-results.csv with the entries beside it (entries.js) holds the last result of every run, one row per run. A
+ * row of zeros with an empty result is a run without a result yet. The duration is that of the test, without what the start makes and removes.
  *
  * The last column of this list and of docs/response-times.csv, `ignored_until`, is empty or a time at most 30 days ahead.
  * Until then the row holds nothing back; its result stays as it is. It is set and removed only by enter.js here and by
@@ -28,6 +28,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { runCommand } = require('./command');
+const { csvLineOf, folderOf, listAt } = require('./entries');
 const { cleanUp, prepare } = require('./prepare');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -191,7 +192,7 @@ function ignoreOf([option, name, until, ...more], now) {
   return { name, until };
 }
 
-// What is wrong with the text of docs/test-results.csv: it has exactly one readable row per run, in their order.
+// What is wrong with the text of the list of test runs: it has exactly one readable row per run.
 function rowProblems(text, names) {
   const [header, ...lines] = text.split('\n');
   if (!isHeader(header, HEADER) || lines.pop() !== '')
@@ -204,7 +205,7 @@ function rowProblems(text, names) {
     })
     .map((line) => `unreadable row: ${line}`);
   const rows = lines.map((line) => line.split(',')[0]);
-  if (rows.join('\n') !== names.join('\n')) problems.push(`the rows are not the runs: ${rows.join(', ')}`);
+  if (rows.sort().join('\n') !== [...names].sort().join('\n')) problems.push(`the rows are not the runs: ${rows.join(', ')}`);
   return problems;
 }
 
@@ -270,15 +271,17 @@ async function main(args, options = {}) {
 }
 
 // The newest result of each name the branch itself entered into the list `file` since it left `base`: a row that no
-// parent of its commit holds, and none the base ever had. A list may hold a name twice, so every row is judged by
-// itself. Rows are compared without `ignored_until`: two results of the same time are two, and of those the worse one
-// counts, a red run or the slower measurement. `renewal` is the newest of them, with the commit that entered it first,
-// that is newer than the row the base had when the branch left it last: a merge of the base keeps the newer row of the
-// two, so a branch that renewed a row before it took a newer one in has renewed it all the same. A result that is no
-// newer renews nothing, but it still counts as what the branch found, above all a red run or a slow measurement.
+// parent of its commit holds, and none the base ever had. The entries beside the file count with it, and `form` says
+// which list it is. A list may hold a name twice, so every row is judged by itself. Rows are compared without
+// `ignored_until`: two results of the same time are two, and of those the worse one counts, a red run or the slower
+// measurement. `renewal` is the newest of them, with the commit that entered it first, that is newer than the row the
+// base had when the branch left it last: a merge of the base keeps the newer row of the two, so a branch that renewed a
+// row before it took a newer one in has renewed it all the same. A result that is no newer renews nothing, but it still
+// counts as what the branch found, above all a red run or a slow measurement. A result of the future is none: it
+// neither renews a row nor clears an earlier result.
 // `isRow` tells a readable result, `timeAt` is the column of the time, `columns` the number of columns before
 // `ignored_until`, and `git` runs a command of git in the repository.
-function ownRows(git, { base, head = 'HEAD', file, timeAt, columns, isRow }) {
+function ownRows(git, { form, base, head = 'HEAD', file, timeAt, columns, isRow, now = Date.now() }) {
   // The commits of a log, each as a list of the parts of `format`, the newest first.
   const commits = (format, ...args) =>
     git('log', `--format=${format}`, ...args)
@@ -296,17 +299,17 @@ function ownRows(git, { base, head = 'HEAD', file, timeAt, columns, isRow }) {
   const byTime = (a, b) => timeOf(a).localeCompare(timeOf(b));
 
   // The first commit of a shallow clone hides its parents, so nothing tells which rows the base had before it. Only a
-  // branch that is younger than every such commit cannot have copied one of them.
+  // branch that is younger than every such commit cannot have copied one of them; any other cannot be judged.
   const isCut = (commit) => /^tree .*\nparent /.test(git('cat-file', 'commit', commit));
   const start = Math.min(...commits('%ct', `${base}..${head}`).map(([time]) => Number(time)));
   const roots = commits('%H %ct', '--max-parents=0', head);
-  if (roots.some(([commit, time]) => Number(time) >= start && isCut(commit))) return new Map();
+  if (roots.some(([commit, time]) => Number(time) >= start && isCut(commit)))
+    throw new Error('the history is cut after the first commit of the branch: run git fetch --unshallow');
 
   const tables = new Map();
   const rowsAt = (commit) => {
     if (!tables.has(commit)) {
-      const text = git('ls-tree', commit, '--', file) ? git('show', `${commit}:${file}`) : '';
-      tables.set(commit, text.split('\n').filter(isRow));
+      tables.set(commit, listAt(form, git, commit, file).split('\n').filter(isRow));
     }
     return tables.get(commit);
   };
@@ -320,11 +323,12 @@ function ownRows(git, { base, head = 'HEAD', file, timeAt, columns, isRow }) {
   };
 
   const entered = [];
-  for (const [commit, ...parents] of commits('%H %P', '--full-history', `${base}..${head}`, '--', file)) {
+  const lists = [file, folderOf(file)];
+  for (const [commit, ...parents] of commits('%H %P', '--full-history', `${base}..${head}`, '--', ...lists)) {
     const left = leftWith(commit);
     const olds = new Set(parents.flatMap(rowsAt).map(resultOf));
     for (const row of left ? rowsAt(commit) : []) {
-      if (olds.has(resultOf(row))) continue;
+      if (olds.has(resultOf(row)) || Date.parse(timeOf(row)) > now) continue;
       const isNewer = left.every((old) => nameOf(old) !== nameOf(row) || byTime(row, old) > 0);
       entered.push({ row, commit, isNewer });
     }
@@ -332,11 +336,11 @@ function ownRows(git, { base, head = 'HEAD', file, timeAt, columns, isRow }) {
   if (!entered.length) return new Map();
   // The last one stands. The log names the newest commit first, so of equal rows that is the oldest commit.
   entered.sort((a, b) => byTime(a.row, b.row) || badness(a.row) - badness(b.row));
-  // Every line a commit of the base ever added to the list, whatever the dates of the commits say.
-  const diff = ['-m', '-p', '--unified=0', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '--format='];
-  const patches = git('log', '--full-history', ...diff, base, '--', file);
+  // Every line a commit of the base ever added to the list or in an entry, whatever the dates of the commits say.
+  const diff = ['-m', '-p', '--unified=0', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames'];
+  const patches = git('log', '--full-history', ...diff, '--format=', base, '--', ...lists);
   const lines = patches.split('\n').filter((line) => line.startsWith('+'));
-  const ofBase = new Set(lines.map((line) => resultOf(line.slice(1))));
+  const ofBase = new Set(lines.map((line) => resultOf(csvLineOf(form, line.slice(1)))));
   const own = new Map();
   for (const { row, commit, isNewer } of entered.filter((entry) => !ofBase.has(resultOf(entry.row)))) {
     own.set(nameOf(row), { row, renewal: isNewer ? { row, commit } : own.get(nameOf(row))?.renewal });

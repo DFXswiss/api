@@ -14,6 +14,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const ts = require('typescript');
+const { TIMES, folderOf, readList } = require('../heavy-runs/entries');
 const { ownRows } = require('../heavy-runs/run');
 const { listEndpoints } = require('./routes');
 
@@ -123,7 +124,7 @@ function mergedTree(git, ours, theirs) {
 // What the working tree of `root` changed since it left `base`: the touched endpoints, the shared files it changes, the
 // list as the base has it, the rows the branch measured itself, and the touched endpoints that have the row of the base in
 // `text`, the list as it is now, and whose code is still what the branch measured, apart from what the base brought.
-function changeSince(root, base, { text, isRow }) {
+function changeSince(root, base, { text, isRow, now }) {
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   const start = git('merge-base', base, 'HEAD').trim();
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'response-times-'));
@@ -134,19 +135,21 @@ function changeSince(root, base, { text, isRow }) {
       if (fs.existsSync(target)) return target;
       fs.mkdirSync(target);
       const archive = path.join(directory, `${tree}.tar`);
-      git('archive', '--output', archive, tree, 'src', CSV, ROUTES);
+      const entries = git('ls-tree', '--name-only', tree, '--', folderOf(CSV)).trim();
+      git('archive', '--output', archive, tree, 'src', CSV, ...(entries ? [entries] : []), ROUTES);
       execFileSync('tar', ['-xf', archive, '-C', target]);
       return target;
     };
     const before = extract(start);
     const changed = git('diff', '--name-only', '--no-renames', '-z', start).split('\0');
     const touched = touchedBetween(before, root);
-    const own = ownRows(git, { base: start, file: CSV, timeAt: 2, columns: 3, isRow });
+    const own = ownRows(git, { form: TIMES, base: start, file: CSV, timeAt: 2, columns: 3, isRow, now });
 
     // The code at the own measurement with the base merged in: where the code now differs, an own change followed, also
     // one that resolved a conflict by hand. That tree is only read: its routes.js may hold a conflict, or code nobody
     // reviewed, so the endpoints are those of `root`.
-    const [rows, rowsBefore] = [rowsOf(text), rowsOf(fs.readFileSync(path.join(before, CSV), 'utf8'))];
+    const listBefore = readList(TIMES, path.join(before, CSV));
+    const [rows, rowsBefore] = [rowsOf(text), rowsOf(listBefore)];
     const kept = touched.filter((name) => own.get(name)?.renewal && rows.get(name) === rowsBefore.get(name));
     const changedSince = new Map();
     for (const { commit } of kept.map((name) => own.get(name).renewal)) {
@@ -159,7 +162,7 @@ function changeSince(root, base, { text, isRow }) {
     return {
       touched,
       central: changed.filter((file) => CENTRAL.test(file)),
-      before: fs.readFileSync(path.join(before, CSV), 'utf8'),
+      before: listBefore,
       own: new Map([...own].map(([name, { row }]) => [name, row])),
       held: new Map(kept.filter(isHeld).map((name) => [name, own.get(name).renewal.row])),
     };

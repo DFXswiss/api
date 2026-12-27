@@ -1,11 +1,16 @@
 'use strict';
 
 /*
- * Renews docs/response-times.csv: one row per endpoint with its last measured response time.
+ * Renews the list of docs/response-times.csv: one row per endpoint with its last measured response time. What changes
+ * is added as a new file beside it, so that two branches never conflict there (scripts/heavy-runs/entries.js).
  *
  *   node scripts/response-times/update.js [file ...]   renew the file from recorded requests ("-" reads stdin)
  *   node scripts/response-times/update.js --keep-production [file ...]   the same for records of a test VM (below)
- *   node scripts/response-times/update.js --check     fail when the file has not the rows this script writes
+ *   node scripts/response-times/update.js --check      fail when the list has not the rows this script writes
+ *   node scripts/response-times/update.js --show       print the list with its entries
+ *   node scripts/response-times/update.js --into-file ...   for the nightly measuring run alone (heavy-runs/fold.js):
+ *                                                      enter the records into the CSV file
+ *   node scripts/response-times/update.js --new        likewise: give it a row for each only an entry has
  *   node scripts/response-times/update.js --ignore '<endpoint>' <time>   ignores the row until then, at most 30 days ahead
  *   node scripts/response-times/update.js --unignore '<endpoint>'        ends that
  *
@@ -35,6 +40,8 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { TIMES, readList, write } = require('../heavy-runs/entries');
+const { fold, giveLines } = require('../heavy-runs/fold');
 const { ignoreOf, isHeader } = require('../heavy-runs/run');
 const { listEndpoints } = require('./routes');
 
@@ -205,39 +212,44 @@ function locked(file, work) {
   }
 }
 
-// In one step, so that a run that reads the file meanwhile never sees half of it.
-function write(file, text) {
-  fs.writeFileSync(`${file}.new`, text);
-  fs.renameSync(`${file}.new`, file);
-}
+// The rows of the list `file` with its entries.
+const readRows = (file) => new Map([...parseCsv(readList(TIMES, file))].sort(([a], [b]) => byPath(a, b)));
 
 // Sets or empties the last column of one row and nothing else.
-function ignore(file, { name, until }, log) {
-  const rows = parseCsv(fs.readFileSync(file, 'utf8'));
+function ignore(file, { name, until }, { log, now }) {
+  const rows = readRows(file);
   if (!rows.has(name)) throw new Error(`no row for ${name}`);
   rows.set(name, { ...rows.get(name), until });
-  write(file, formatCsv(rows));
+  write(TIMES, file, formatCsv(rows), now);
   log(until ? `ignored until ${until}: ${name}` : `no longer ignored: ${name}`);
   return 0;
 }
 
 function main(args, { file = FILE, endpoints = listEndpoints(ROOT), log = console.log, now = Date.now() } = {}) {
   const change = ignoreOf(args, now);
-  if (change) return locked(file, () => ignore(file, change, log));
+  if (change) return locked(file, () => ignore(file, change, { log, now }));
+  if (args.length === 1 && args[0] === '--show') {
+    log(formatCsv(readRows(file)).trimEnd());
+    return 0;
+  }
+  if (args.length === 1 && args[0] === '--new') {
+    locked(file, () => giveLines(TIMES, file));
+    return 0;
+  }
   const isCheck = args.includes('--check');
   const isKept = args.includes('--keep-production');
-  const sources = args.filter((arg) => !['--check', '--keep-production'].includes(arg));
+  const isIntoFile = args.includes('--into-file');
+  const sources = args.filter((arg) => !['--check', '--keep-production', '--into-file'].includes(arg));
   const option = sources.find((source) => source.startsWith('-') && source !== '-');
   if (option)
     throw new Error(
-      `unknown option ${option}: update.js [--keep-production] [file ...], update.js --check, --ignore or --unignore`,
+      `unknown option ${option}: update.js [--keep-production] [--into-file] [file ...], update.js --check, --show, --new, --ignore or --unignore`,
     );
-  if (isCheck && (sources.length || isKept)) throw new Error('--check takes no file and no other option');
+  if (isCheck && (sources.length || isKept || isIntoFile)) throw new Error('--check takes no file and no other option');
 
   const records = sources.flatMap((source) => parseRecords(fs.readFileSync(source === '-' ? 0 : source, 'utf8')));
   const run = () => {
-    const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : `${HEADER}\n`;
-    const old = parseCsv(before);
+    const old = readRows(file);
     // A missing list is an error here, never no value.
     const list = path.join(path.dirname(file), PRODUCTION);
     const production = isKept ? parseCsv(fs.readFileSync(list, 'utf8')) : new Map();
@@ -262,13 +274,15 @@ function main(args, { file = FILE, endpoints = listEndpoints(ROOT), log = consol
       if (skipped.slow)
         log(`${skipped.slow} of those not taken took longer than ${BOUND_MS} ms, open streams not counted`);
     }
-    write(file, after);
+    if (isIntoFile) fold(TIMES, file, after);
+    // The time after the reading: a record more than five minutes ahead of its entry would count as none.
+    else write(TIMES, file, after, read);
     return 0;
   };
   return isCheck ? run() : locked(file, run);
 }
 
-module.exports = { BOUND_MS, FILE, HEADER, ROOT, byPath, formatCsv, formatDuration, main, parseCsv, parseRecords, renew, summarize };
+module.exports = { BOUND_MS, FILE, HEADER, ROOT, byPath, formatCsv, formatDuration, main, parseCsv, parseRecords, readRows, renew, summarize };
 
 if (require.main === module) {
   try {
