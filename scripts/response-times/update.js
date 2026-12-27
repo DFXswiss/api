@@ -4,7 +4,8 @@
  * Renews docs/response-times.csv: one row per endpoint with its last measured response time.
  *
  *   node scripts/response-times/update.js [file ...]   renew the file from recorded requests ("-" reads stdin)
- *   node scripts/response-times/update.js --check      fail when the file has not the rows this script writes
+ *   node scripts/response-times/update.js --keep-production [file ...]   the same for records of a test VM (below)
+ *   node scripts/response-times/update.js --check     fail when the file has not the rows this script writes
  *   node scripts/response-times/update.js --ignore '<endpoint>' <time>   ignores the row until then, at most 30 days ahead
  *   node scripts/response-times/update.js --unignore '<endpoint>'        ends that
  *
@@ -24,6 +25,12 @@
  * `<method> unmatched`, a removed endpoint) and a time that does not exist or is still to come (the clock of the server
  * ahead of this one). How many of them took longer than the bound is a line of its own, so the file never hides them
  * silently; an open stream is not among those, its time is no answer time.
+ *
+ * With --keep-production, as the nightly measuring run enters its records (.agent/measuring.json), a value over the bound
+ * that Production gave stays: a test VM answers from stand-ins, so a faster value there says nothing against it.
+ * docs/production-values.csv holds these values in the form of the first three columns, entered by hand from the log of
+ * Production. Such a row stays as it is, also its `ignored_until`, unless the record was slower than Production, and the
+ * output names it with both values. A record entered without this option replaces it as before.
  */
 
 const fs = require('node:fs');
@@ -34,6 +41,7 @@ const { listEndpoints } = require('./routes');
 const ROOT = path.resolve(__dirname, '../..');
 const FILE = path.join(ROOT, 'docs', 'response-times.csv');
 const HEADER = 'endpoint,duration_ms,measured_at,ignored_until';
+const PRODUCTION = 'production-values.csv'; // beside the file
 const BOUND_MS = 100;
 const LOCK_WAIT_MS = 10_000;
 
@@ -96,9 +104,9 @@ function textOf(line) {
 
 // A day that does not exist (30 February) is moved by Date instead of refused; a time in the future could never be
 // replaced by a later record.
-function isPastTime(time) {
+function isPastTime(time, now = Date.now()) {
   const date = new Date(time);
-  return !Number.isNaN(date.getTime()) && date.toISOString() === time && date.getTime() <= Date.now();
+  return !Number.isNaN(date.getTime()) && date.toISOString() === time && date.getTime() <= now;
 }
 
 function parseRecords(text) {
@@ -117,7 +125,28 @@ function parseRecords(text) {
   return records;
 }
 
-function renew(rows, endpoints, records) {
+// Whether the request did the work of its endpoint and ended.
+const isCounted = (record) => record.status >= 200 && record.status < 400 && !record.end;
+
+// The records without those that may not replace a value of Production over the bound: its row still holds that value, or
+// a slower one entered since, and the record is no slower than Production was, both as the file writes them. A record
+// that is not newer than its row, or whose time lies ahead of `now`, replaces nothing anyway, so it is not named either;
+// `renew` gets the same `now`, or a record that is ahead here and past there would replace the value.
+function withoutKept(records, rows, production, { now, log }) {
+  return records.filter((record) => {
+    const row = rows.get(record.endpoint);
+    const real = production.get(record.endpoint);
+    if (!row || !(Number(real?.duration) > BOUND_MS) || !isCounted(record) || !isPastTime(record.measuredAt, now))
+      return true;
+    const isHeld = row.measuredAt === real.measuredAt || Number(row.duration) > Number(real.duration);
+    const duration = formatDuration(record.ms);
+    if (!isHeld || record.measuredAt <= row.measuredAt || Number(duration) > Number(real.duration)) return true;
+    log(`production value kept: ${record.endpoint}: ${row.duration} ms, test VM ${duration} ms`);
+    return false;
+  });
+}
+
+function renew(rows, endpoints, records, now = Date.now()) {
   const next = new Map(
     [...endpoints].sort(byPath).map((e) => [e, rows.get(e) ?? { duration: '', measuredAt: '', until: '' }]),
   );
@@ -126,8 +155,8 @@ function renew(rows, endpoints, records) {
 
   for (const record of records) {
     const row = next.get(record.endpoint);
-    const isComplete = record.status >= 200 && record.status < 400 && !record.end;
-    const isPast = isPastTime(record.measuredAt);
+    const isComplete = isCounted(record);
+    const isPast = isPastTime(record.measuredAt, now);
     if (row && isComplete && isPast) {
       // Of two records of one millisecond the slower one counts, whatever the order of the lines.
       const isSameTime = record.measuredAt === row.measuredAt;
@@ -196,16 +225,25 @@ function main(args, { file = FILE, endpoints = listEndpoints(ROOT), log = consol
   const change = ignoreOf(args, now);
   if (change) return locked(file, () => ignore(file, change, log));
   const isCheck = args.includes('--check');
-  const sources = args.filter((arg) => arg !== '--check');
+  const isKept = args.includes('--keep-production');
+  const sources = args.filter((arg) => !['--check', '--keep-production'].includes(arg));
   const option = sources.find((source) => source.startsWith('-') && source !== '-');
-  if (option) throw new Error(`unknown option ${option}: update.js [file ...], update.js --check, --ignore or --unignore`);
-  if (isCheck && sources.length) throw new Error('--check takes no file');
+  if (option)
+    throw new Error(
+      `unknown option ${option}: update.js [--keep-production] [file ...], update.js --check, --ignore or --unignore`,
+    );
+  if (isCheck && (sources.length || isKept)) throw new Error('--check takes no file and no other option');
 
   const records = sources.flatMap((source) => parseRecords(fs.readFileSync(source === '-' ? 0 : source, 'utf8')));
   const run = () => {
     const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : `${HEADER}\n`;
     const old = parseCsv(before);
-    const { rows, skipped } = renew(old, endpoints, records);
+    // A missing list is an error here, never no value.
+    const list = path.join(path.dirname(file), PRODUCTION);
+    const production = isKept ? parseCsv(fs.readFileSync(list, 'utf8')) : new Map();
+    const read = Date.now();
+    const taken = withoutKept(records, old, production, { now: read, log });
+    const { rows, skipped } = renew(old, endpoints, taken, read);
     const after = formatCsv(rows);
     parseCsv(after); // an endpoint whose name the file cannot hold stops the run
     log(summarize(rows));

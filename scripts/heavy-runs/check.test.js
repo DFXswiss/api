@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { MAX_AGE_HOURS, judgeAge, main, touchedBy } = require('./check');
-const { HEADER } = require('./run');
+const { HEADER, ownRows } = require('./run');
 
 const NOW = Date.parse('2026-01-31T12:00:00Z');
 const ago = (ms) => `${new Date(NOW - ms).toISOString().slice(0, 19)}Z`;
@@ -87,7 +87,7 @@ function repository(t) {
     'src/common.ts': '1',
   });
   git('checkout', '-q', '-b', 'feature');
-  return { check, commit, git };
+  return { check, commit, env, git };
 }
 
 test('a pull request must renew exactly the touched runs, after its last change, and green', (t) => {
@@ -302,6 +302,9 @@ test('a copied result of the base is none of the branch, whatever the dates of t
     else process.env.GIT_COMMITTER_DATE = before;
   });
   const { check, commit, git } = repository(t);
+  // Also where git takes the list for a binary file.
+  const root = String(git('rev-parse', '--show-toplevel')).trim();
+  fs.writeFileSync(path.join(root, '.git', 'info', 'attributes'), '*.csv binary\n');
   const row = (ms) => ({ 'docs/test-results.csv': csv(`a,${ago(ms)},9.0,1,pass`, 'b,0,0,0,') });
   git('checkout', '-q', 'develop');
   commit(row(3000));
@@ -313,6 +316,89 @@ test('a copied result of the base is none of the branch, whatever the dates of t
   git('merge', '-q', '--no-commit', '-s', 'ours', 'develop');
   commit(row(2000));
   assert.equal(check('--base', 'develop').code, 1);
+});
+
+test('an own result older than the row taken in renews nothing, but a red one still counts', (t) => {
+  const row = (ms, result = 'pass') => ({ 'docs/test-results.csv': csv(`a,${ago(ms)},9.0,1,${result}`, 'b,0,0,0,') });
+  for (const [first, second, code] of [
+    ['pass', 'pass', 0],
+    ['pass', 'fail', 1],
+    ['fail', 'pass', 1],
+  ]) {
+    const { check, commit, git } = repository(t);
+    commit({ 'src/a/x.ts': '2', ...row(4000, first) });
+    git('checkout', '-q', 'develop');
+    commit(row(2000));
+    git('checkout', '-q', 'feature');
+    git('merge', '-q', '--no-commit', '-s', 'ours', 'develop');
+    commit(row(2000));
+    commit(row(3000, second));
+    commit(row(2000));
+    assert.equal(check('--base', 'develop').code, code, `${first}, ${second}`);
+    commit(row(1000));
+    assert.equal(check('--base', 'develop').code, 0);
+  }
+});
+
+test('a measurement that is no newer than the one of the base renews nothing, but a slow one is found', (t) => {
+  const { commit, git } = repository(t);
+  const [old, slower, mine, slow, newer] = ['5.0,01', '150.0,01', '6.0,10', '160.0,15', '7.0,20'].map((it) => {
+    const [duration, day] = it.split(',');
+    return `GET /a,${duration},2026-01-${day}T00:00:00.000Z`;
+  });
+  const own = () =>
+    ownRows((...args) => String(git(...args)), {
+      base: String(git('merge-base', 'develop', 'HEAD')).trim(),
+      file: 'times.csv',
+      timeAt: 2,
+      columns: 3,
+      isRow: Boolean,
+    }).get('GET /a');
+  git('checkout', '-q', 'develop');
+  commit({ 'times.csv': old });
+  git('checkout', '-q', '-B', 'feature');
+  commit({ 'times.csv': slower });
+  commit({ 'times.csv': old });
+  assert.deepEqual(own(), { row: slower, renewal: undefined });
+
+  commit({ 'times.csv': mine });
+  git('checkout', '-q', 'develop');
+  commit({ 'times.csv': newer });
+  git('checkout', '-q', 'feature');
+  git('merge', '-q', '--no-commit', '-s', 'ours', 'develop');
+  commit({ 'times.csv': newer });
+  commit({ 'times.csv': slow });
+  const { row, renewal } = own();
+  assert.deepEqual([row, renewal.row], [slow, mine]);
+});
+
+test('in a shallow clone an own result counts only when the branch is younger than the cut', (t) => {
+  for (const [cutAt, code] of [
+    ['2026-01-05T00:00:00Z', 0],
+    ['2026-01-10T00:00:00Z', 1],
+  ]) {
+    const { check, commit, env, git } = repository(t);
+    const row = (ms) => ({ 'docs/test-results.csv': csv(`a,${ago(ms)},9.0,1,pass`, 'b,0,0,0,') });
+    git('checkout', '-q', 'develop');
+    env.GIT_COMMITTER_DATE = cutAt;
+    commit({ 'README.md': '1' });
+    env.GIT_COMMITTER_DATE = '2026-01-08T00:00:00Z';
+    commit({ 'README.md': '2' });
+    git('checkout', '-q', '-B', 'feature');
+    commit({ 'src/a/x.ts': '2', ...row(3000) });
+    git('checkout', '-q', 'develop');
+    commit(row(2000));
+    git('checkout', '-q', 'feature');
+    git('merge', '-q', '--no-commit', '-s', 'ours', 'develop');
+    commit(row(2000));
+    assert.equal(check('--base', 'develop').code, 0);
+
+    // It holds three commits of develop, and the first of them hides its parent.
+    const root = String(git('rev-parse', '--show-toplevel')).trim();
+    git('clone', '-q', '--depth=3', '--no-single-branch', `file://${root}`, 'shallow');
+    const args = ['--root', path.join(root, 'shallow'), '--base', 'origin/develop'];
+    assert.equal(main(args, { log: () => undefined, now: NOW }), code, cutAt);
+  }
 });
 
 test('an older green result does not replace a newer red one', (t) => {

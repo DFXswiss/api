@@ -22,6 +22,14 @@ Here it means:
   `ignored_until`). Set and end it with
   `node scripts/response-times/update.js --ignore '<endpoint>' 2027-01-10T00:00:00Z`
   and `--unignore '<endpoint>'`.
+- `.agent/measuring.json` tells the nightly measuring run of agent.dfx.swiss how
+  to renew this list and `docs/test-results.csv`. It names only the commands of
+  this file; a change of their output or of what they need changes it and
+  `scripts/measuring-setup.sh` as well.
+- A value over 100 ms from the log of Production goes into
+  `docs/production-values.csv` too: that run then keeps its row when a test VM
+  was faster (`node scripts/response-times/update.js --keep-production`).
+  Whoever repairs the endpoint removes its line there.
 
 ## Deviating From These Rules
 
@@ -146,6 +154,10 @@ It applies to every workflow of this repository. Local facts:
 
 - The review process itself takes no runner of this repository: the Hub of agent.dfx.swiss reads the review records and the `local_ci` record of the head from the Agent database and reports its decision as the check run `agent/approval` (see "What still runs before Review 1").
    No comment starts a run, and no commit status either, also not a release record of stage 3 of the release (Test and review protocol, below): `release gate` reads the records when it runs, on the release pull request's own events or by hand.
+- The nightly measuring run of agent.dfx.swiss (ADR-2852 of DFXswiss/agent)
+  renews the rows of `docs/test-results.csv` for the head of `develop` in test
+  VMs of the platform, never on a runner of GitHub and never for a pull
+  request.
 
 Items 4 and 5 keep the numbers that workflows and tests name:
 
@@ -168,9 +180,8 @@ Items 4 and 5 keep the numbers that workflows and tests name:
      a head that is a case variant of `develop` or `staging` (for example `Develop` into `staging`) passes the job condition of `test`, because GitHub compares strings in expressions without case, and its first step, a case-sensitive bash check, fails it before any checkout. Such a pull request costs only the seconds of the failing first steps of `test` and `Release source branch`, and into `main` (a head `Staging`, or a base `Main`) also the seconds of `release gate`, whose verdict step fails it case-sensitively before it writes a check run, nothing else: no other run follows.
 
 Whether a review stays valid at a later head is decided only by
-[the central rule of DFXswiss/agent](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#review-records): the Hub
-proves it and carries the records over. The light checks must be green at every head, and what this file asks for beside
-the reviews stays.
+[the central rule of DFXswiss/agent](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#review-records).
+The light checks must be green at every head, and what this file asks for beside the reviews stays.
 A row of `docs/test-results.csv` or `docs/response-times.csv` the branch renewed before it took `develop` in stays
 renewed when the newer row of `develop` replaced it, until the branch touches the run or the endpoint again; its own red
 test result stays red.
@@ -190,9 +201,9 @@ than `develop` (the dispatched run's group is its head branch, and only the
 close of a pull request into `develop` uses that group) and for a back-merge
 whose head is `develop`, `staging` or `main` in any case (the run would join
 the push group of that branch). A dispatch is never skipped, because a skipped required check counts as passed.
-When the branch moved between the Hub's check and the dispatch (`inputs.head` is not `github.sha`), the first step of `test`, before any checkout, fails the run: "the branch moved after the gate's check; post Review 1 for the new head".
-This costs seconds of a runner only in that race; the newer commit needs its own Review 1 record.
-The failed run starts no further run: no workflow of this repository has a `workflow_run` trigger, so nothing listens to a light run. The accepted cost of the race is exactly one `test` job that takes a runner for a few seconds (its first step fails before any checkout) and a red `test` check on the newer commit until its own Review 1 record gives the real run.
+When the branch moved between the Hub's check and the dispatch (`inputs.head` is not `github.sha`), the first step of `test`, before any checkout, fails the run: "the branch moved after the gate's check; the new head needs its own dispatch".
+This costs seconds of a runner only in that race; the newer commit needs its own dispatch.
+The failed run starts no further run: no workflow of this repository has a `workflow_run` trigger, so nothing listens to a light run. The accepted cost of the race is exactly one `test` job that takes a runner for a few seconds (its first step fails before any checkout) and a red `test` check on the newer commit until its own dispatch gives the real run.
 
 Where each run takes its workflow file from: a dispatch runs the file of the ref it names, so the Hub's dispatch of `test` runs the `test.yml` of the head branch. The canceller runs the file of the event's commit: on `push` the pushed commit, on `pull_request` closed the pull request's commit as for every `pull_request` event. A branch whose files lack the canceller therefore cancels nothing.
 A pull request's own changes to workflow files take effect before Review 1: the `push` and `pull_request` runs of a commit use the workflow files of that commit, so a commit that adds or changes a workflow with `push` or `pull_request` triggers can start a run that takes a runner before any Review 1 record exists.
@@ -201,7 +212,7 @@ Changes to workflow files (`.github/workflows/`) therefore need the review of a 
 Skip instructions in commit messages (`[skip ci]` and the others listed in the canceller limits below) stop the cancellers; such markers must not be used in this repository.
 
 Old branches and required checks: a branch created from `develop` before the light workflow had the inputs `pr` and `head` cannot take a dispatch with them, so the intended required check `test` does not run on that branch. Its pull request events use the workflows of the merge with `develop` (no run before Review 1).
-For such a branch the owner's order is to take `develop` into it once (a merge of `develop`), then post Review 1 for the new head.
+For such a branch the owner's order is to take `develop` into it once (a merge of `develop`), then the new head needs its own dispatch.
 
 **How to start CI on a pull request:**
 
@@ -366,8 +377,8 @@ Hub dispatches for this repository, gets its own canceller and is listed in
 
 Fail closed on the race: when the Hub's dispatch reaches a branch that moved
 after its check, `test` on the newer commit is red (its first step fails),
-never skipped, so it never counts as passed. That commit gets its own Review 1
-record, whose dispatch gives the real run. A branch whose light workflow lacks
+never skipped, so it never counts as passed. That commit needs its own
+dispatch, which gives the real run. A branch whose light workflow lacks
 the inputs `pr` and `head` cannot take that dispatch (its old light workflow has
 neither the inputs nor this step); take `develop` into it once.
 
@@ -927,20 +938,30 @@ Where two rules meet (each kept):
 
 ## PR description form
 
-The visible summary is an EN/DE block, at most four sentences per language. The
-rest goes in `<details>`. Labels stand alone on their line; leave a blank line
-between the languages; leave a blank line after `</summary>` so GitHub renders
-Markdown inside the details. The same rule in the one line the pull request
-text checks read:
+Every pull request text starts with a short summary in English and the same
+summary in German, at most four sentences per language. Both blocks are
+required, also in a draft and in a pull request that changes only Markdown. The
+rest goes in `<details>`.
+
+- `EN:` comes first, then a blank line, then `DE:`. Each label starts its line,
+  once, in bold or plain, with its text behind it or on the next line.
+- The `DE:` block says the same as the `EN:` block in natural German with
+  correct umlauts, not word for word.
+- A pull request without both blocks is not ready. The task that owns the pull
+  request adds a missing block on the spot; it is no review finding, and it
+  alone holds no merge.
+- Leave a blank line after `</summary>` so GitHub renders Markdown inside the
+  details.
+
+The same rule in the two lines the pull request text checks read:
 
 Visible summary: at most four sentences of English, then at most four sentences of German, labeled `EN:` / `DE:` on their own lines.
+Required summary: both `EN:` and `DE:`, in every pull request, also a Markdown-only one and a draft.
 
 ```
-EN:
-English text
+**EN:** <what the change does, in plain sentences>
 
-DE:
-Deutscher Text
+**DE:** <the same in German>
 
 <details>
 <summary>Details</summary>
@@ -954,8 +975,8 @@ The text of a pull request, the language of everything in this repository and th
 method ([Pull request text and notes](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#pull-request-text-and-notes),
 [Language](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#language)). The reason and the date of a
 decision belong in the pull request that brings it, not in the rule text. The
-only exceptions are the `DE:` block of a pull request text, which is the German
-summary only (also in the release pull requests that
+only exceptions are the required `DE:` block of a pull request text, which is
+the German summary only (also in the release pull requests that
 `.github/workflows/auto-release-pr.yaml` opens), and the sentences that `test/test-a38-guard.sh` requires word for word (for example
 "the owner's order is to take `develop` into it once"), which change only
 together with that guard.

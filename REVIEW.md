@@ -13,7 +13,9 @@ Deviations are judged by rule 1 of the
 [pull request quality rules](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#pull-request-quality-rules)
 of the A38 method.
 
-This item includes the EN/DE PR-body form and GitHub-verified commits.
+This item includes the EN/DE PR-body form and GitHub-verified commits. A
+missing `EN:` or `DE:` block is no fail and no finding: the task that owns the
+pull request adds it on the spot, before the pull request is ready.
 
 ## 2. Required CI green on the head SHA
 
@@ -31,7 +33,7 @@ helper round-trip over 100ms is a red job, not a review note.
   newest `test` check, dispatched by the Hub of agent.dfx.swiss or started
   by a person for that head. A `test` that failed in its first step because
   its branch moved after the Hub's check is red, not a defect of the change:
-  that head needs its own Review 1 record. A pull request held Ready whose newest `test` check is skipped must not be merged.
+  that head needs its own dispatch. A pull request held Ready whose newest `test` check is skipped must not be merged.
   It first gets a Review 1 record for its head (or a person's dispatch of
   `test` for that head) and a real `success` run.
   A release pull request runs `test` on its head only after an event of a

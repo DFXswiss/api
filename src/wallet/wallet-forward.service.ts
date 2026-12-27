@@ -71,6 +71,8 @@ export class WalletForwardService {
   }
 
   proxyWallet(req: http.IncomingMessage, res: http.ServerResponse): void {
+    if (!canWrite(res)) return;
+    discardRestAfterAnswer(req, res);
     let target: URL;
     try {
       target = new URL(process.env.WALLET_API_URL as string);
@@ -78,7 +80,6 @@ export class WalletForwardService {
       answerWalletUnavailable(res);
       return;
     }
-    if (!canWrite(res)) return;
     const opts = {
       hostname: target.hostname,
       port: backendPortFor(target),
@@ -132,7 +133,6 @@ export class WalletForwardService {
     p.on('error', () => {
       answerWalletUnavailable(res);
     });
-    discardRestAfterAnswer(req, res);
     res.on('finish', () => p.destroy());
     res.on('close', () => p.destroy());
     req.on('aborted', () => p.destroy());

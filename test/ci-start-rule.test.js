@@ -419,7 +419,7 @@ const LIGHT_HEAD_CHECK = 'if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPU
 // compares case-sensitively (GitHub's expression == ignores case).
 const LIGHT_HEAD_RUN = [
   LIGHT_HEAD_CHECK,
-  `echo "::error::The branch moved after the gate's check (dispatched for '\${INPUT_HEAD}', branch head \${EVENT_SHA}); post Review 1 for the new head."`,
+  `echo "::error::The branch moved after the gate's check (dispatched for '\${INPUT_HEAD}', branch head \${EVENT_SHA}); the new head needs its own dispatch."`,
   'exit 1',
   'fi',
   'if [ "$EVENT_NAME" = "pull_request" ]; then',
@@ -1280,7 +1280,7 @@ const MUTATIONS = [
   { id: 'canceller-close-develop-only', file: 'cancel-light-test.yml', from: '    types: [closed]\n', to: '    branches: [develop]\n    types: [closed]\n', rule: 'g' },
   { id: 'canceller-more-types', file: 'cancel-light-test.yml', from: 'types: [closed]', to: 'types: [closed, opened]', rule: 'g' },
   // behaviour of the conditions and of the light group (evaluated)
-  { id: 'cond-light-head-step-no-exit', file: 'test.yml', from: "post Review 1 for the new head.\"\n            exit 1\n", to: "post Review 1 for the new head.\"\n", cond: true },
+  { id: 'cond-light-head-step-no-exit', file: 'test.yml', from: "the new head needs its own dispatch.\"\n            exit 1\n", to: "the new head needs its own dispatch.\"\n", cond: true },
   { id: 'cond-light-head-step-empty-only', file: 'test.yml', from: '[ "$INPUT_HEAD" != "$EVENT_SHA" ]', to: '[ -z "$INPUT_HEAD" ]', cond: true },
   { id: 'cond-light-head-step-skips-dispatch', file: 'test.yml', from: '[ "$EVENT_NAME" = "workflow_dispatch" ] &&', to: '[ "$EVENT_NAME" = "push" ] &&', cond: true },
   { id: 'cond-group-no-fork-key', both: true, from: "github.event.pull_request.head.repo.full_name != github.repository && format('fork-pr:{0}', github.event.pull_request.number) || ", to: '', cond: true },
@@ -1638,7 +1638,7 @@ function runConditionCases(dir) {
   // The first step of the light job, run with its env as GitHub sets it: a
   // dispatch of an older head fails (red, never skipped); the rest passes.
   // [name, context, exit, output of a failure]
-  const RACE = /post Review 1 for the new head/;
+  const RACE = /the new head needs its own dispatch/;
   const RELEASE_HEAD = /::error::Only the release pull requests develop -> staging and staging -> main run test on pull_request .*case-sensitive/;
   const RELEASE_REPO = /::error::A release pull request comes from DFXswiss\/front-api itself .*case-sensitive/;
   const HEAD_STEP_CASES = [

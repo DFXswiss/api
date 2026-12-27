@@ -64,10 +64,11 @@ export class FrontServerService {
 
   // Closes the idle connections (graceful shutdown). Unlike
   // http.Server.closeIdleConnections() it leaves a connection alone that has not
-  // sent its first request yet or has request bytes waiting.
+  // sent its first request yet or has request bytes waiting, and one whose end
+  // was sent already: it closes itself (discardRestAfterAnswer).
   closeIdleConnections(): void {
     for (const [socket, state] of this.connections) {
-      if (state.active === 0 && state.bytesAtIdle === socket.bytesRead) socket.destroy();
+      if (state.active === 0 && state.bytesAtIdle === socket.bytesRead && !socket.writableEnded) socket.destroy();
     }
   }
 

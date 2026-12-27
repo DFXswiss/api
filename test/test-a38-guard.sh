@@ -418,8 +418,8 @@ if grep -Eiq '\btrusted\b[^.]*\b(comment|comments|commenter|poster|posters|autho
 fi
 # Fail closed on the race: a dispatch of an older head is red, never skipped.
 grep -Fq 'A dispatch is never skipped, because a skipped required check counts as passed.' "$contrib" || fail "ci_start_rule: CONTRIBUTING must say a dispatch is never skipped"
-grep -Fq 'When the branch moved between the Hub'"'"'s check and the dispatch (`inputs.head` is not `github.sha`), the first step of `test`, before any checkout, fails the run: "the branch moved after the gate'"'"'s check; post Review 1 for the new head".' "$contrib" || fail "ci_start_rule: CONTRIBUTING must state how the race fails closed"
-grep -Fq 'This costs seconds of a runner only in that race; the newer commit needs its own Review 1 record.' "$contrib" || fail "ci_start_rule: CONTRIBUTING must state the cost of the race"
+grep -Fq 'When the branch moved between the Hub'"'"'s check and the dispatch (`inputs.head` is not `github.sha`), the first step of `test`, before any checkout, fails the run: "the branch moved after the gate'"'"'s check; the new head needs its own dispatch".' "$contrib" || fail "ci_start_rule: CONTRIBUTING must state how the race fails closed"
+grep -Fq 'This costs seconds of a runner only in that race; the newer commit needs its own dispatch.' "$contrib" || fail "ci_start_rule: CONTRIBUTING must state the cost of the race"
 grep -Fq 'The failed run starts no further run: no workflow of this repository has a `workflow_run` trigger, so nothing listens to a light run.' "$contrib" || fail "ci_start_rule: CONTRIBUTING must say the failed race run starts nothing further"
 grep -Fq 'The accepted cost of the race is exactly one `test` job that takes a runner for a few seconds' "$contrib" || fail "ci_start_rule: CONTRIBUTING must name the accepted race cost precisely"
 grep -Fq 'a dispatch runs the file of the ref it names, so the Hub'"'"'s dispatch of `test` runs the `test.yml` of the head branch.' "$contrib" || fail "ci_start_rule: CONTRIBUTING must say which file a dispatch runs"
@@ -609,7 +609,7 @@ for stale in 'The order on a draft' 'a draft also needs the label `ci`' 'on a dr
     fail "ci_start_rule: CONTRIBUTING must not make the label ci a condition on a draft: ${stale}"
   fi
 done
-grep -Fq "For such a branch the owner's order is to take \`develop\` into it once (a merge of \`develop\`), then post Review 1 for the new head" "$contrib" || fail "ci_start_rule: CONTRIBUTING must name the remedy for an old branch"
+grep -Fq "For such a branch the owner's order is to take \`develop\` into it once (a merge of \`develop\`), then the new head needs its own dispatch" "$contrib" || fail "ci_start_rule: CONTRIBUTING must name the remedy for an old branch"
 grep -Fq 'cannot take that dispatch (its old light workflow has neither the inputs nor this step); take `develop` into it once.' <<<"$contrib_flat" || fail "ci_start_rule: CONTRIBUTING must say a branch without the inputs cannot take the dispatch"
 if grep -Fq 'still runs its old light workflow' "$contrib"; then
   fail "ci_start_rule: CONTRIBUTING must not say an old branch still runs its old light workflow (the Hub never dispatches it)"
