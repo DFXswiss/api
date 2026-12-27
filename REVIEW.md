@@ -8,10 +8,10 @@ or fail. Any fail keeps the pull request as a draft or on changes requested.
 
 ## 1. CONTRIBUTING.md applied fully and correctly
 
-Every applicable rule in CONTRIBUTING.md is checked against the diff. A
-declared deviation names the rule and the reason; an undeclared deviation is
-fail. Declared is not granted — only the reviewer grants, in writing on the
-pull request.
+Every applicable rule in CONTRIBUTING.md is checked against the diff.
+Deviations are judged by rule 1 of the
+[pull request quality rules](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#pull-request-quality-rules)
+of the A38 method.
 
 This item includes the EN/DE PR-body form and GitHub-verified commits.
 
@@ -55,10 +55,9 @@ helper round-trip over 100ms is a red job, not a review note.
 
 ## 3. Target branch and release path
 
-Feature pull requests target `develop`. A pull request into `staging` is
-valid only when the head is this repository's `develop`, one into `main` only
-when the head is this repository's `staging`, and each only as the automatic
-release PR. A manually opened PR into `staging` or `main` is fail — that part
+The target branch and who opens a release pull request follow the A38 method
+([Branch flow](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#branch-flow)).
+A manually opened PR into `staging` or `main` is fail — that part
 is a reviewer check, not CI. Job `Release source branch` enforces only that
 the head is the previous branch of the release path in this repository (not a
 fork), for `main` that `staging` carries no non-merge commit outside
@@ -93,11 +92,8 @@ Green CI without a pin for a behaviour change is fail. Every production `*.ts` f
 in `src/` must report 100% statements, branches, functions and lines; a new
 file under the coverage include that is untested fails CI.
 Feature configuration changes (a switch added or removed, its selection) have
-a pin in `test/features.test.js`, and a new feature has tests for both
-positions of its switch. Switching an existing switch on or off needs no pin;
-tests check the mechanism of the switches and never the shipped value of a
-real switch per environment, so a test that copies such a value is fail
-(CONTRIBUTING.md, Switch changes).
+a pin in `test/features.test.js`. What else tests check of a switch follows the
+A38 method (CONTRIBUTING.md, Switch changes).
 
 ## 7. Secrets and boot config
 
@@ -128,13 +124,9 @@ keeps its `environment:` (`production` / `staging` / `development`) and its
 
 Only what the pull request claims. No drive-by cleanup that violates
 CONTRIBUTING.md or lands untested. A pull request that activates or
-deactivates a feature changes exactly the line of that switch in each
-`config/features/*.json` file the step needs and nothing else, and names the
-explicit order of a person (CONTRIBUTING.md, Switch changes). Review guards
-the value: check each changed line against that order. A switch pull request
-that also changes a test, fixture, contract, snapshot or document is fail; it
-shows a bug (a value pin, a position statement or a value copied elsewhere), which is fixed in a pull
-request of its own.
+deactivates a feature follows CONTRIBUTING.md, Switch changes. Review guards
+the value: check each changed line of `config/features/*.json` against the
+order of a person that the pull request names.
 
 ## 10. Outward behaviour of this layer
 
