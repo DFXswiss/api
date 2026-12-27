@@ -115,6 +115,83 @@ for (const kind of KINDS) {
       inBothOrders(t, prepare, (rows) => assert.deepEqual([rows.get('a'), rows.get('b')], [run(20), run(10)]));
     });
 
+    test('two branches that renew different rows merge, and both runs stay', (t) => {
+      const prepare = (list) => {
+        list.branch('one', () => list.enter(11, { a: run(10) }));
+        list.branch('two', () => list.enter(21, { b: run(20) }));
+      };
+      inBothOrders(t, prepare, (rows) =>
+        assert.deepEqual(
+          [...rows],
+          [
+            ['a', run(10)],
+            ['b', run(20)],
+            ['c', run(0)],
+          ],
+        ),
+      );
+    });
+
+    test('a reader during a call sees each row as it was or as it is after it', (t) => {
+      const list = repository(t, kind);
+      list.enter(5, { a: run(4) });
+      list.enter(6, { c: undefined });
+      const seen = [];
+      const look = () => seen.push(list.rows());
+      for (const name of ['writeFileSync', 'renameSync', 'rmSync']) {
+        const real = fs[name];
+        t.mock.method(fs, name, (...args) => {
+          if (name === 'writeFileSync') {
+            real(args[0], args[1].slice(0, 20));
+            look();
+          }
+          real(...args);
+          look();
+        });
+      }
+      // A newer run, an older one in its place, and a row that comes back.
+      for (const [index, values] of [
+        { a: run(20), b: run(20) },
+        { a: run(10) },
+        { a: run(30), c: run(30) },
+      ].entries()) {
+        const before = list.rows();
+        list.enter(40 + index * 10, values);
+        const after = list.rows();
+        assert.ok(seen.length >= 2);
+        for (const rows of seen.splice(0)) {
+          for (const name of ['a', 'b', 'c']) {
+            assert.ok([before, after].some((held) => String(held.get(name)) === String(rows.get(name))), name);
+          }
+        }
+      }
+      t.mock.restoreAll();
+    });
+
+    test('a reader reads again when a call replaces an entry before it has read it', (t) => {
+      const list = repository(t, kind);
+      list.enter(5, { a: run(4) });
+      const [old] = list.entries();
+      for (const name of ['readFileSync', 'readdirSync']) {
+        const real = fs[name];
+        let isReplaced = false;
+        t.mock.method(fs, name, (...args) => {
+          const found = name === 'readdirSync' ? real(...args) : undefined;
+          if (!isReplaced && String(args[0]).startsWith(folderOf(list.file))) {
+            isReplaced = true;
+            list.enter(name === 'readFileSync' ? 21 : 31, { a: run(name === 'readFileSync' ? 20 : 30) });
+          }
+          return found ?? real(...args);
+        });
+        assert.deepEqual(list.rows().get('a'), run(name === 'readFileSync' ? 20 : 30));
+        t.mock.restoreAll();
+      }
+      assert.ok(!list.entries().includes(old));
+      // One that never can be read is an error, no endless reading.
+      fs.symlinkSync('nowhere', path.join(folderOf(list.file), old));
+      assert.throws(() => list.rows(), /cannot be read/);
+    });
+
     test('a newer failure stays, and an ignored time with it', (t) => {
       const prepare = (list) => {
         list.branch('one', () => list.enter(21, { a: run(20, true, UNTIL) }));
@@ -211,6 +288,7 @@ for (const kind of KINDS) {
       list.enter(5, { a: run(4), d: run(3) });
       list.enter(6, { b: run(5) });
       list.commit();
+      for (const setting of ['grep.lineNumber', 'grep.column', 'grep.fullName']) list.git('config', setting, 'true');
       assert.equal(listAt(form, list.git, 'HEAD', LIST), readList(form, list.file));
       assert.equal(listAt(form, list.git, 'HEAD~1', LIST), first);
       list.git('rm', '-q', '-r', 'docs');

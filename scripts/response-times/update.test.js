@@ -37,12 +37,13 @@ function run({ before, input, args, endpoints = ENDPOINTS }) {
     if (before !== undefined) fs.writeFileSync(file, before);
     if (input !== undefined) fs.writeFileSync(log, input);
     const output = [];
-    const code = main(args ?? (input === undefined ? [] : [log]), {
+    const code = main([...(args ?? []), ...(input === undefined ? [] : [log])], {
       file,
       endpoints,
       log: (line) => output.push(line),
     });
-    return { code, output, text: fs.readdirSync(directory).some((name) => /^response-times/.test(name)) ? listOf(file) : undefined };
+    const text = fs.readdirSync(directory).some((name) => /^response-times/.test(name)) ? listOf(file) : undefined;
+    return { code, output, text, own: fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined };
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -215,6 +216,19 @@ describe('renewing the file', () => {
     assert.deepEqual(run({ before, args: ['--show'] }).output, [before.trimEnd()]);
   });
 
+  test('leaves the CSV file alone, but writes the records of the measuring run into it', () => {
+    const before = csv('GET /v1/a/{id},0,0', 'GET /v1/b,0,0', 'POST /v1/b,0,0');
+    const renewed = before.replace('GET /v1/b,0,0', `GET /v1/b,5.0,${T1}`);
+    const input = `response-time ${T1} 5.0ms 200 GET /v1/b`;
+    const entered = run({ before, input });
+
+    assert.deepEqual([entered.own, entered.text], [before, renewed]);
+    const folded = run({ before, input, args: ['--into-file'] });
+    assert.deepEqual([folded.own, folded.text], [renewed, renewed]);
+    assert.equal(run({ before, args: ['--new'] }).own, before);
+    assert.throws(() => run({ before, args: ['--check', '--into-file'] }), /no other option/);
+  });
+
   test('changes nothing when it runs again', () => {
     const input = `response-time ${T1} 100.04ms 200 GET /v1/b\n`;
     const first = run({ input });
@@ -232,6 +246,7 @@ describe('--check', () => {
       code: 0,
       output: ['3 endpoints, 0 measured, 0 over 100 ms'],
       text: before,
+      own: before,
     });
   });
 
@@ -412,5 +427,5 @@ test('runs from the command line', () => {
   const result = spawnSync(process.execPath, [path.join(__dirname, 'update.js'), '--check', 'x'], { encoding: 'utf8' });
 
   assert.equal(result.status, 1);
-  assert.equal(result.stderr, '--check takes no file\n');
+  assert.equal(result.stderr, '--check takes no file and no other option\n');
 });

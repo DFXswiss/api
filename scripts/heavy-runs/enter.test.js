@@ -109,6 +109,13 @@ test('writes the file only when every report counts', () => {
 
     assert.equal(fs.readFileSync(file, 'utf8'), empty);
     fs.rmSync(folderOf(file), { recursive: true });
+    main(['--into-file', log], { file, log: () => undefined });
+    assert.ok(fs.readFileSync(file, 'utf8').includes(`\n${runs[0].name},2026-01-31T08:58:08Z,61.5,4,pass,\n`));
+    assert.ok(!fs.existsSync(folderOf(file)));
+    fs.writeFileSync(file, empty);
+    main(['--new'], { file });
+    assert.equal(fs.readFileSync(file, 'utf8'), empty);
+
     const last = runs.at(-1).name;
     main(['--ignore', last, '2026-02-01T00:00:00Z'], { file, log: () => undefined, now: NOW });
     assert.ok(readList(TESTS, file).endsWith(`\n${last},0,0,0,,2026-02-01T00:00:00Z\n`));

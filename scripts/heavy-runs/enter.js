@@ -9,6 +9,9 @@
  *   node scripts/heavy-runs/enter.js --unignore '<name>'          ends that
  *   node scripts/heavy-runs/enter.js --rows                       gives every run of the definition its row, and no other
  *   node scripts/heavy-runs/enter.js --show                       prints the list with its entries
+ *   node scripts/heavy-runs/enter.js --into-file <log ...>        for the nightly measuring run alone (fold.js): enters
+ *                                                                 the results into the CSV file
+ *   node scripts/heavy-runs/enter.js --new                        likewise: gives it a row for each only an entry has
  *
  * It takes a row only from the report line scripts/heavy-runs/run.js prints when a test has ended, never from an
  * argument. A red run is entered red; a run without a report keeps its row. It refuses, and then writes nothing, a
@@ -21,6 +24,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { TESTS, readList, write } = require('./entries');
+const { fold, giveLines } = require('./fold');
 const {
   HEADER,
   REPORT,
@@ -90,12 +94,14 @@ function main(args, { file = FILE, log = console.log, now = Date.now() } = {}) {
   const list = () => readList(TESTS, file);
   if (args.length === 1 && args[0] === '--show') return log(list().trimEnd());
   if (args.length === 1 && args[0] === '--rows') return write(TESTS, file, withRuns(list(), names), now);
+  if (args.length === 1 && args[0] === '--new') return giveLines(TESTS, file);
   const change = ignoreOf(args, now);
   if (change) {
     write(TESTS, file, ignore(list(), change, names), now);
     return log(change.until ? `ignored until ${change.until}: ${change.name}` : `no longer ignored: ${change.name}`);
   }
-  const reports = args.flatMap((name) => reportsOf(fs.readFileSync(name, 'utf8')));
+  const isIntoFile = args[0] === '--into-file';
+  const reports = args.slice(Number(isIntoFile)).flatMap((name) => reportsOf(fs.readFileSync(name, 'utf8')));
   if (!reports.length) throw new Error('usage: enter.js <log ...>, with the report line of at least one run');
   const { assigned } = assign(runs, heavyFiles(heavy));
   const contentOfRun = (name) =>
@@ -104,7 +110,9 @@ function main(args, { file = FILE, log = console.log, now = Date.now() } = {}) {
       runs,
       assigned.get(name),
     );
-  write(TESTS, file, enter(list(), reports, { names, contentOfRun, now }), now);
+  const next = enter(list(), reports, { names, contentOfRun, now });
+  if (isIntoFile) fold(TESTS, file, next);
+  else write(TESTS, file, next, now);
   for (const report of reports) log(`entered: ${report.test} ${report.result} ${report.last_run}`);
   return undefined;
 }

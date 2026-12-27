@@ -26,6 +26,11 @@ Here it means:
   `ignored_until`). Set and end it with
   `node scripts/response-times/update.js --ignore '<endpoint>' 2027-01-10T00:00:00Z`
   and `--unignore '<endpoint>'`.
+- `.agent/measuring.json` tells the nightly measuring run of agent.dfx.swiss how
+  to renew this list and `docs/test-results.csv`. It names only the commands of
+  this file; a change of their output or of what they need changes it and
+  `scripts/measuring-setup.sh` as well. That run alone writes the two CSV files
+  (`--into-file`, `--new`).
 
 ## Deviating From These Rules
 
@@ -566,8 +571,8 @@ Third-party actions carry their tag as a comment. Arm `ci_workflows` of
   check also rejects forks even if the branch has the expected name, and a
   release into `main` whose `staging` head carries a non-merge commit that is
   neither on `main` nor on `develop`.
-- The same check judges `docs/response-times.csv` and `docs/test-results.csv`
-  for a release into `main` ("Affected tests and response times"). It judges the moment it runs, so
+- The same check judges `docs/response-times.csv` and `docs/test-results.csv`,
+  each with its entries, for a release into `main` ("Affected tests and response times"). It judges the moment it runs, so
   whoever merges re-runs an old run.
 - The same check runs `scripts/release-ancestry.sh` on both release pull
   requests: head and base must have exactly one merge base, and a release into
@@ -631,7 +636,7 @@ hold exactly as written.
 
 | Repository | Branches | Light checks of a feature pull request and their touched-test selector | Heavy suites (by hand; mandatory in stage 3) | Stage 3 heavy suites enforced by |
 | --- | --- | --- | --- | --- |
-| `DFXswiss/front-api` | develop, staging, main | `test` (the whole suite; its steps also require an entered result of every heavy test run and a response time of every endpoint the change touches) | the heavy test runs of `test/heavy-runs.json` (today `db routes pg`), and `Full-stack E2E` of the app at this head | `Release source branch` for a current result of every heavy test run in `docs/test-results.csv`; the check run `release gate` (with one check run `release gate / <item>` per item) for `Full-stack E2E` and the records, once it is a required check of `main` (admin setting below); until then the person who merges |
+| `DFXswiss/front-api` | develop, staging, main | `test` (the whole suite; its steps also require an entered result of every heavy test run and a response time of every endpoint the change touches) | the heavy test runs of `test/heavy-runs.json` (today `db routes pg`), and `Full-stack E2E` of the app at this head | `Release source branch` for a current result of every heavy test run in the list of `docs/test-results.csv` and its entries; the check run `release gate` (with one check run `release gate / <item>` per item) for `Full-stack E2E` and the records, once it is a required check of `main` (admin setting below); until then the person who merges |
 
 **Stage 1, feature pull request into `develop`.** After the Review 1 record
 of the head the Hub dispatches `test`, which runs the whole light suite
@@ -640,7 +645,7 @@ selection, so every light test the change touches runs, whatever the change:
 fail closed by construction. The heavy tests of this repository are the runs
 of `test/heavy-runs.json` (today `db routes pg`, against a real Postgres):
 the change's author starts a touched run locally and enters its result in
-`docs/test-results.csv` (see "For the heavy test runs" above), and the step
+the list of `docs/test-results.csv` and its entries (see "For the heavy test runs" above), and the step
 `Results of the touched heavy test runs` of `test`
 (`node scripts/heavy-runs/check.js --base origin/develop`) fails while a run
 the change touches has no current result. The heavy test that a change of an
@@ -658,7 +663,7 @@ exactly its head:
 1. the light checks `test` and `Release source branch` (required checks of
    `main`, as before); on a release into `main`, `Release source branch` also
    fails while a heavy test run of `test/heavy-runs.json` has no current
-   result in `docs/test-results.csv` (`node scripts/heavy-runs/check.js`), so
+   result in the list of `docs/test-results.csv` and its entries (`node scripts/heavy-runs/check.js`), so
    those runs are enforced by it, not by `release gate`;
 2. the heavy suite: a person starts `Full-stack E2E` of the public app
    repository for this head, for example
@@ -967,20 +972,30 @@ Where two rules meet (each kept):
 
 ## PR description form
 
-The visible summary is an EN/DE block, at most four sentences per language. The
-rest goes in `<details>`. Labels stand alone on their line; leave a blank line
-between the languages; leave a blank line after `</summary>` so GitHub renders
-Markdown inside the details. The same rule in the one line the pull request
-text checks read:
+Every pull request text starts with a short summary in English and the same
+summary in German, at most four sentences per language. Both blocks are
+required, also in a draft and in a pull request that changes only Markdown. The
+rest goes in `<details>`.
+
+- `EN:` comes first, then a blank line, then `DE:`. Each label starts its line,
+  once, in bold or plain, with its text behind it or on the next line.
+- The `DE:` block says the same as the `EN:` block in natural German with
+  correct umlauts, not word for word.
+- A pull request without both blocks is not ready. The task that owns the pull
+  request adds a missing block on the spot; it is no review finding, and it
+  alone holds no merge.
+- Leave a blank line after `</summary>` so GitHub renders Markdown inside the
+  details.
+
+The same rule in the two lines the pull request text checks read:
 
 Visible summary: at most four sentences of English, then at most four sentences of German, labeled `EN:` / `DE:` on their own lines.
+Required summary: both `EN:` and `DE:`, in every pull request, also a Markdown-only one and a draft.
 
 ```
-EN:
-English text
+**EN:** <what the change does, in plain sentences>
 
-DE:
-Deutscher Text
+**DE:** <the same in German>
 
 <details>
 <summary>Details</summary>
@@ -996,8 +1011,8 @@ and texts (the details body included). A rule is stated as a rule, in the
 present tense, with what applies and to whom. It never quotes a person, names
 no speaker and carries no verbatim sentence; the reason and the date of a
 decision belong in the pull request that brings it, not in the rule text. The
-only exceptions are the `DE:` block of a pull request text, which is the German
-summary only (also in the release pull requests that
+only exceptions are the required `DE:` block of a pull request text, which is
+the German summary only (also in the release pull requests that
 `.github/workflows/auto-release-pr.yaml` opens), and the sentences that `test/test-a38-guard.sh` requires word for word (for example
 "the owner's order is to take `develop` into it once"), which change only
 together with that guard. A pull request brings every line it adds or changes

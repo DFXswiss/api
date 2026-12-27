@@ -167,6 +167,56 @@ test('it counts only when the merge kept the row of the base', () => {
   assert.equal(takeIn({ mine: '10', kept: '01', isLinear: true }), 1);
 });
 
+test('a measurement in an entry counts like one in the list, also after a newer entry of the base came in', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'response-times-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (...args) =>
+    execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args], {
+      cwd: root,
+      stdio: 'pipe',
+    });
+  const commit = (files) => {
+    for (const [file, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      fs.writeFileSync(path.join(root, file), text);
+    }
+    git('add', '.');
+    git('commit', '-q', '-m', 'state');
+  };
+  const entry = (day, duration = '5.0') => ({
+    [`docs/response-times/202601${day}T000000Z-000000${day}.csv`]: `000000${day},2026-01-${day}T00:00:00.000Z,${duration},,GET /v1/status\n`,
+  });
+  const handler = (step) => ({ [HANDLER]: FILES[HANDLER].replace('this.cache.get()', `this.cache.get(${step})`) });
+  const check = () => {
+    const lines = [];
+    const code = main(['--root', root, '--base', 'base'], { log: (line) => lines.push(line) });
+    return { code, text: lines.join('\n') };
+  };
+
+  git('init', '-q', '-b', 'base');
+  commit({ ...FILES, ...entry('05') });
+  git('checkout', '-q', '-b', 'change');
+  commit(handler(2));
+  assert.match(check().text, /- GET \/v1\/status: not renewed/);
+  commit(entry('10', '150.0'));
+  assert.equal(check().code, 0);
+  assert.match(check().text, /- GET \/v1\/status: 150\.0 ms/);
+
+  git('checkout', '-q', 'base');
+  commit(entry('20'));
+  git('checkout', '-q', 'change');
+  git('merge', '-q', '--no-edit', 'base');
+  assert.equal(check().code, 0);
+  assert.match(check().text, /- GET \/v1\/status: 150\.0 ms/);
+  commit(handler(3));
+  assert.equal(check().code, 1);
+
+  // The entry of the base alone renews nothing.
+  git('checkout', '-q', '-b', 'other', 'base');
+  commit(handler(2));
+  assert.equal(check().code, 1);
+});
+
 test('a measurement nobody can read does not count', () => {
   for (const duration of ['0', 'x', '']) assert.equal(takeIn({ mine: '10', duration, kept: '20' }), 1, duration);
 });

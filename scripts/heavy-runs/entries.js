@@ -30,6 +30,7 @@ const [NEVER, NEW, GONE, TAKEN_BACK] = ['0', 'new', 'gone', '0'];
 const CLOCKS_MS = 5 * 60_000;
 const PIECES = 128;
 const TIDIED = 10;
+const READS = 100;
 const NAME = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z-[0-9a-f]{8}\.csv$/;
 const MARK = /^[0-9a-f]{8}$/;
 
@@ -222,16 +223,34 @@ const folderOf = (file) => file.replace(/\.csv$/, '');
 // Whether the changed file is the list `file` or an entry of it.
 const isPartOf = (file) => (changed) => changed === file || changed.startsWith(`${folderOf(file)}/`);
 
-function heldBeside(file) {
+// The text of the list `file`, a missing one as a file without a row, and those of its entries by their names. A reader
+// holds no lock, so it reads again when a call added or removed an entry meanwhile.
+function held(form, file) {
   const folder = folderOf(file);
-  const names = fs.existsSync(folder) ? fs.readdirSync(folder).filter((name) => name.endsWith('.csv')) : [];
-  return new Map(names.sort().map((name) => [name, fs.readFileSync(path.join(folder, name), 'utf8')]));
+  const listed = () =>
+    fs.existsSync(folder)
+      ? fs
+          .readdirSync(folder)
+          .filter((name) => name.endsWith('.csv'))
+          .sort()
+      : [];
+  for (let left = READS; left > 0; left -= 1) {
+    try {
+      const names = listed();
+      const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : `${form.header}\n`;
+      const files = new Map(names.map((name) => [name, fs.readFileSync(path.join(folder, name), 'utf8')]));
+      if (names.join() === listed().join()) return { text, files };
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  throw new Error(`${folder} changed during each of ${READS} readings, or a file in it cannot be read`);
 }
 
-// The text of the list `file` with its entries; a missing file is a file without a row.
+// The text of the list `file` with its entries.
 function readList(form, file) {
-  const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : `${form.header}\n`;
-  return mergedText(form, text, heldBeside(file));
+  const { text, files } = held(form, file);
+  return mergedText(form, text, files);
 }
 
 // The same at a commit, for `file` as its path in the repository; empty when the commit has no such list. `git` runs a
@@ -241,7 +260,9 @@ function listAt(form, git, commit, file) {
   const names = git('ls-tree', '-r', '-z', '--name-only', commit, '--', file, `${folder}/`).split('\0');
   const files = new Map();
   if (names.some((name) => name.startsWith(`${folder}/`) && name.endsWith('.csv'))) {
-    const found = git('grep', '--text', '--no-color', '-z', '-e', '', commit, '--', `:(glob)${folder}/*.csv`);
+    // Without what the settings of a person may add to a line.
+    const plain = ['--text', '--no-color', '--no-line-number', '--no-column'];
+    const found = git('grep', ...plain, '-z', '-e', '', commit, '--', `:(glob)${folder}/*.csv`);
     for (const entry of found.split('\n').filter(Boolean)) {
       const [place, line] = entry.split('\0');
       const name = place.slice(place.lastIndexOf('/') + 1);
@@ -290,8 +311,8 @@ function named(form, files, entries, now) {
 // Enters what turns the list `file` into the CSV text `text`, and removes entries no row needs any more. Nothing is
 // written when no row changes. The caller holds the list from its reading on.
 function write(form, file, text, now = Date.now()) {
-  const files = heldBeside(file);
-  const base = fs.existsSync(file) ? rowsIn(form, fs.readFileSync(file, 'utf8')) : new Map();
+  const { text: csv, files } = held(form, file);
+  const base = rowsIn(form, csv);
   const rows = rowsIn(form, text);
   const old = merge(form, base, files).rows;
   const lines = changes(form, old, rows);
@@ -324,8 +345,16 @@ function write(form, file, text, now = Date.now()) {
 
   const folder = folderOf(file);
   fs.mkdirSync(folder, { recursive: true });
-  for (const [name, entry] of added) fs.writeFileSync(path.join(folder, name), entry);
-  for (const name of superseded(form, base, new Map([...files, ...added]))) fs.rmSync(path.join(folder, name));
+  // A reader meanwhile sees each entry whole or not at all, and each row as it was or as it is now: the last entry comes
+  // first, so that the one with `gone` finds those after it.
+  for (const [name, entry] of [...added].reverse()) {
+    const place = path.join(folder, name);
+    fs.writeFileSync(`${place}.new`, entry);
+    fs.renameSync(`${place}.new`, place);
+  }
+  for (const name of superseded(form, base, new Map([...files, ...added]))) {
+    fs.rmSync(path.join(folder, name), { force: true });
+  }
 }
 
 module.exports = {

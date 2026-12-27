@@ -7,6 +7,9 @@
  *   node scripts/response-times/update.js [file ...]   renew the file from recorded requests ("-" reads stdin)
  *   node scripts/response-times/update.js --check      fail when the list has not the rows this script writes
  *   node scripts/response-times/update.js --show       print the list with its entries
+ *   node scripts/response-times/update.js --into-file ...   for the nightly measuring run alone (heavy-runs/fold.js):
+ *                                                      enter the records into the CSV file
+ *   node scripts/response-times/update.js --new        likewise: give it a row for each only an entry has
  *   node scripts/response-times/update.js --ignore '<endpoint>' <time>   ignores the row until then, at most 30 days ahead
  *   node scripts/response-times/update.js --unignore '<endpoint>'        ends that
  *
@@ -31,6 +34,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { TIMES, readList, write } = require('../heavy-runs/entries');
+const { fold, giveLines } = require('../heavy-runs/fold');
 const { ignoreOf, isHeader } = require('../heavy-runs/run');
 const { listEndpoints } = require('./routes');
 
@@ -199,11 +203,16 @@ function main(args, { file = FILE, endpoints = listEndpoints(ROOT), log = consol
     log(formatCsv(readRows(file)).trimEnd());
     return 0;
   }
+  if (args.length === 1 && args[0] === '--new') {
+    locked(file, () => giveLines(TIMES, file));
+    return 0;
+  }
   const isCheck = args.includes('--check');
-  const sources = args.filter((arg) => arg !== '--check');
+  const isIntoFile = args.includes('--into-file');
+  const sources = args.filter((arg) => !['--check', '--into-file'].includes(arg));
   const option = sources.find((source) => source.startsWith('-') && source !== '-');
-  if (option) throw new Error(`unknown option ${option}: update.js [file ...], update.js --check, --show, --ignore or --unignore`);
-  if (isCheck && sources.length) throw new Error('--check takes no file');
+  if (option) throw new Error(`unknown option ${option}: update.js [--into-file] [file ...], update.js --check, --show, --new, --ignore or --unignore`);
+  if (isCheck && (sources.length || isIntoFile)) throw new Error('--check takes no file and no other option');
 
   const records = sources.flatMap((source) => parseRecords(fs.readFileSync(source === '-' ? 0 : source, 'utf8')));
   const run = () => {
@@ -227,7 +236,8 @@ function main(args, { file = FILE, endpoints = listEndpoints(ROOT), log = consol
       if (skipped.slow)
         log(`${skipped.slow} of those not taken took longer than ${BOUND_MS} ms, open streams not counted`);
     }
-    write(TIMES, file, after, now);
+    if (isIntoFile) fold(TIMES, file, after);
+    else write(TIMES, file, after, now);
     return 0;
   };
   return isCheck ? run() : locked(file, run);

@@ -13,7 +13,9 @@ declared deviation names the rule and the reason; an undeclared deviation is
 fail. Declared is not granted — only the reviewer grants, in writing on the
 pull request.
 
-This item includes the EN/DE PR-body form and GitHub-verified commits.
+This item includes the EN/DE PR-body form and GitHub-verified commits. A
+missing `EN:` or `DE:` block is no fail and no finding: the task that owns the
+pull request adds it on the spot, before the pull request is ready.
 
 ## 2. Required CI green on the head SHA
 
