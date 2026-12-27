@@ -959,20 +959,30 @@ Where two rules meet (each kept):
 
 ## PR description form
 
-The visible summary is an EN/DE block, at most four sentences per language. The
-rest goes in `<details>`. Labels stand alone on their line; leave a blank line
-between the languages; leave a blank line after `</summary>` so GitHub renders
-Markdown inside the details. The same rule in the one line the pull request
-text checks read:
+Every pull request text starts with a short summary in English and the same
+summary in German, at most four sentences per language. Both blocks are
+required, also in a draft and in a pull request that changes only Markdown. The
+rest goes in `<details>`.
+
+- `EN:` comes first, then a blank line, then `DE:`. Each label starts its line,
+  once, in bold or plain, with its text behind it or on the next line.
+- The `DE:` block says the same as the `EN:` block in natural German with
+  correct umlauts, not word for word.
+- A pull request without both blocks is not ready. The task that owns the pull
+  request adds a missing block on the spot; it is no review finding, and it
+  alone holds no merge.
+- Leave a blank line after `</summary>` so GitHub renders Markdown inside the
+  details.
+
+The same rule in the two lines the pull request text checks read:
 
 Visible summary: at most four sentences of English, then at most four sentences of German, labeled `EN:` / `DE:` on their own lines.
+Required summary: both `EN:` and `DE:`, in every pull request, also a Markdown-only one and a draft.
 
 ```
-EN:
-English text
+**EN:** <what the change does, in plain sentences>
 
-DE:
-Deutscher Text
+**DE:** <the same in German>
 
 <details>
 <summary>Details</summary>
@@ -988,8 +998,8 @@ and texts (the details body included). A rule is stated as a rule, in the
 present tense, with what applies and to whom. It never quotes a person, names
 no speaker and carries no verbatim sentence; the reason and the date of a
 decision belong in the pull request that brings it, not in the rule text. The
-only exceptions are the `DE:` block of a pull request text, which is the German
-summary only (also in the release pull requests that
+only exceptions are the required `DE:` block of a pull request text, which is
+the German summary only (also in the release pull requests that
 `.github/workflows/auto-release-pr.yaml` opens), and the sentences that `test/test-a38-guard.sh` requires word for word (for example
 "the owner's order is to take `develop` into it once"), which change only
 together with that guard. A pull request brings every line it adds or changes
