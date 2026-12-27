@@ -305,6 +305,35 @@ async function inProcess() {
   flood.closeAllConnections();
   await new Promise((resolve) => flood.close(resolve));
 
+  // 5. A connection whose request body ended only after its answer is idle: it
+  //    is closed at once and does not hold the exit until the grace.
+  process.env.SHUTDOWN_GRACE_MS = '3000';
+  s = await loadFrontApi();
+  shutdown = s.app.get(ShutdownService);
+  exits.length = 0;
+  shutdown.exit = (code) => exits.push({ code, at: Date.now() });
+  const port5 = await listen(s.server);
+  const uploader = net.connect(port5, '127.0.0.1');
+  uploader.on('error', () => {});
+  let early = '';
+  uploader.on('data', (c) => (early += c));
+  uploader.write('POST /v1/early HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 300000\r\n\r\n' + 'x'.repeat(1000));
+  const t5 = Date.now();
+  while (!early.includes('{"slow":true}') && Date.now() - t5 < 2000) await sleep(5);
+  if (!early.startsWith('HTTP/1.1 200')) fail('the early answer must arrive: ' + JSON.stringify(early));
+  await sleep(50);
+  uploader.write('x'.repeat(299000));
+  await sleep(100);
+  if (uploader.destroyed) fail('the connection must stay open after the rest of the body');
+  const signal5 = Date.now();
+  shutdown.onSignal('SIGTERM');
+  while (exits.length === 0 && Date.now() - signal5 < 4000) await sleep(5);
+  if (exits.length !== 1 || exits[0].code !== 0 || exits[0].at - signal5 > 1000) {
+    fail('a body that ended after its answer must not hold the exit: ' + JSON.stringify(exits) + ' signal ' + signal5);
+  }
+  uploader.destroy();
+  await s.app.close();
+
   await new Promise((resolve) => slow.close(resolve));
   slow.closeAllConnections();
   await new Promise((resolve) => wallet.close(resolve));

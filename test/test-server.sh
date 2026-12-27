@@ -26,6 +26,8 @@
 #   method x Authorization x query x path x swagger table  routing_matrix
 #   unsafe path → 400; route on the forwarded path   path_canonical
 #   X-Forwarded-For from the socket, client copy off  forwarded_for
+#   headers of one connection and Trailer are not forwarded  forward_headers
+#   an exception in one forwarded request ends only that request  forward_contained
 #   c8 100% lines/functions/branches/statements      coverage_100
 #   c8 --all includes every new production source file  coverage_all
 #   versioned feature configuration selected at boot  feature_config
@@ -190,6 +192,22 @@ if grep -rFq '...req.headers, host: target.host' "$src"; then
   fail "forwarded_for: no forwarded request may copy the client headers past forwardHeaders"
 fi
 grep -q 'forwarded_for' "$test_js" || fail "forwarded_for: pin missing"
+forward_test_js="$repo_root/test/forward-headers.test.js"
+[ -f "$forward_test_js" ] || fail "forward_headers: missing $forward_test_js"
+connection_headers_ts="$src/http/connection-headers.ts"
+grep -Fq "const HOP_BY_HOP_HEADERS = ['connection', 'proxy-connection', 'keep-alive', 'te', 'trailer', 'upgrade'];" "$connection_headers_ts" || fail "forward_headers: headers of one connection and Trailer must be dropped"
+grep -Fq "const KEPT_CONNECTION_OPTIONS = ['content-length', 'transfer-encoding', 'cf-connecting-ip'];" "$connection_headers_ts" || fail "forward_headers: Connection must not drop the framing of the body or CF-Connecting-IP"
+grep -Fq 'dropConnectionHeaders(headers, req.headers.connection);' "$rt" || fail "forward_headers: forwardHeaders must drop the headers of the client's connection"
+grep -Fq 'dropConnectionHeaders(headers, up.headers.connection);' "$src/http/response.ts" || fail "forward_headers: answerHeaders must drop the headers of the upstream's connection"
+if grep -rFq '...up.headers' "$src" --include='*.service.ts'; then
+  fail "forward_headers: an answer must get its headers from answerHeaders"
+fi
+for forward_file in "$forward_ts" "$wallet_ts"; do
+  grep -Fq 'containSend(p);' "$forward_file" || fail "forward_contained: $forward_file must contain exceptions while sending"
+  grep -Fq 'answerHeaders(up)' "$forward_file" || fail "forward_headers: $forward_file must use answerHeaders"
+  grep -Fq 'discardRestAfterAnswer(req, res);' "$forward_file" || fail "forward_headers: $forward_file must read the rest of a request body after its answer"
+done
+[ "$(grep -Ec 'forward\([A-Za-z]*\)\.end\(\)' "$forward_ts")" -eq 1 ] || fail "forward_contained: a request is sent again only through sendAgain"
 response_ts="$src/http/response.ts"
 grep -Fq 'export function onUpstreamBreak(up: IncomingMessage, res: ServerResponse, answerUnavailable: () => void): void {' "$response_ts" || fail "upstream_break: the break handler is missing"
 grep -Fq 'if (up.complete) return;' "$response_ts" || fail "upstream_break: only an answer that did not end may count as broken"
@@ -539,6 +557,8 @@ grep -F -A1 'handleRequest(req: http.IncomingMessage, res: http.ServerResponse):
 npx c8 --clean=false --reporter=none node test/request-time.test.js || fail "request_time: node test/request-time.test.js failed"
 
 npx c8 --clean=false --reporter=none node "$retry_test_js" || fail "proxy_cancel_retry: node test/proxy-retry.test.js failed"
+
+npx c8 --clean=false --reporter=none node "$forward_test_js" || fail "forward_headers: node test/forward-headers.test.js failed"
 
 npx c8 --clean=false --reporter=none node "$shutdown_test" || fail "graceful_shutdown: node test/shutdown.test.js failed"
 metrics_dir="$src/wallet-login-metrics"

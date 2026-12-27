@@ -2,8 +2,9 @@ import { Injectable } from '@nestjs/common';
 import * as http from 'http';
 import { URL } from 'url';
 import { backendPortFor } from '../config/config';
+import { containSend, discardRestAfterAnswer } from '../http/forward-send';
 import { forwardHeaders } from '../http/request-target';
-import { canWrite, onUpstreamBreak, sendJson } from '../http/response';
+import { answerHeaders, canWrite, endFailedForward, onUpstreamBreak, sendJson } from '../http/response';
 import { requestPath } from '../listed-route/allowlist';
 import { markEventStream } from '../request-time/request-time';
 
@@ -25,11 +26,10 @@ export function isEventStream(headers: http.IncomingHttpHeaders): boolean {
 // logged with its duration when it closes.
 export function streamWallet(req: http.IncomingMessage, res: http.ServerResponse, up: http.IncomingMessage): void {
   const started = Date.now();
-  markEventStream(res);
-  const headers = { ...up.headers };
-  delete headers['transfer-encoding'];
+  const headers = answerHeaders(up);
   delete headers['content-length'];
   res.writeHead(up.statusCode as number, headers);
+  markEventStream(res);
   res.flushHeaders();
   up.pipe(res);
   // An upstream that breaks off its stream must not leave the client waiting.
@@ -87,11 +87,21 @@ export class WalletForwardService {
       method: req.method,
       headers: forwardHeaders(req, target.host),
     };
-    const p = http.request(opts, (up) => {
+    // An exception while one request is built, sent or answered ends that
+    // request only.
+    const failed = (err: unknown): void => {
+      console.error('wallet error', req.method, requestPath(req.url as string), (err as Error).message);
+      endFailedForward(res, () => answerWalletUnavailable(res));
+    };
+    const onAnswer = (up: http.IncomingMessage): void => {
       if (isEventStream(up.headers)) {
         this.streams.set(res, up);
         res.on('close', () => this.streams.delete(res));
-        streamWallet(req, res, up);
+        try {
+          streamWallet(req, res, up);
+        } catch (err) {
+          failed(err);
+        }
         return;
       }
       const chunks: Buffer[] = [];
@@ -99,19 +109,30 @@ export class WalletForwardService {
       up.on('end', () => {
         if (!canWrite(res)) return;
         const body = Buffer.concat(chunks);
-        const headers = { ...up.headers };
-        delete headers['transfer-encoding'];
-        res.writeHead(up.statusCode as number, headers);
-        res.end(body);
+        try {
+          res.writeHead(up.statusCode as number, answerHeaders(up));
+          res.end(body);
+        } catch (err) {
+          failed(err);
+        }
       });
       onUpstreamBreak(up, res, () => {
         console.error('wallet error', req.method, requestPath(req.url as string), 'upstream closed before the end of its answer');
         answerWalletUnavailable(res);
       });
-    });
+    };
+    let p: http.ClientRequest;
+    try {
+      p = http.request(opts, onAnswer);
+    } catch (err) {
+      failed(err);
+      return;
+    }
+    containSend(p);
     p.on('error', () => {
       answerWalletUnavailable(res);
     });
+    discardRestAfterAnswer(req, res);
     res.on('finish', () => p.destroy());
     res.on('close', () => p.destroy());
     req.on('aborted', () => p.destroy());

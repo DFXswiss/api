@@ -143,6 +143,7 @@ function fakeRes() {
       this.body = body;
     },
     on() {},
+    prependListener() {},
     emit() {},
   };
 }
@@ -301,6 +302,7 @@ async function expectUpstreamDestroyed(label, forward, urlPath, held, trigger) {
   req.method = 'GET';
   req.url = urlPath;
   req.headers = { host: '127.0.0.1' };
+  req.complete = true;
   const before = held.length;
   forward(req, res);
   const t0 = Date.now();

@@ -99,6 +99,10 @@ Upgrade requests (for example WebSocket) go through the same check. An upgrade w
 
 On every forwarded HTTP request (to `BACKEND_URL` and to `WALLET_API_URL`, streamed `text/event-stream` answers included), including upgrades tunnelled to `BACKEND_URL`, the client's `X-Forwarded-For`, `X-Real-IP` and `Forwarded` headers are removed, and `X-Forwarded-For` is set to the socket address of the connection. `CF-Connecting-IP` is forwarded unchanged.
 
+Headers of one connection only are not forwarded (RFC 9110, section 7.6.1): `Connection` and every header it names, `Proxy-Connection`, `Keep-Alive`, `TE`, `Upgrade`, and also `Trailer`, because trailer fields are not passed on. `Content-Length`, `Transfer-Encoding` and `CF-Connecting-IP` stay also when `Connection` names them. A tunnelled upgrade carries `Connection: Upgrade` (`close, Upgrade` when the client's `Connection` names `close`) and the client's `Upgrade` header. The same headers of an upstream answer, and its `Transfer-Encoding`, do not reach the client: the client's own request decides whether its connection stays open. When an answer ends before the request body arrived completely and the connection stays open, the rest of the body is read and discarded, so the connection can serve the next request. When the client's own request asks to close the connection, the client gets the end of the answer at once, and the connection closes when the rest of the body arrived, or after 2 seconds. A tunnelled upgrade passes the bytes of the upstream unchanged, also when the upstream declines the upgrade.
+
+An error while a forwarded request is built, sent or answered ends that request only: the client gets the `503` of that upstream (`backend-api unavailable` or `wallet-api unavailable`), or its connection is closed when the answer had already started.
+
 ## Database routes
 
 `GET`/`HEAD /v1/country` and `/v1/language` can be answered from the

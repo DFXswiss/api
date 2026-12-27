@@ -1,4 +1,5 @@
 import { IncomingHttpHeaders, OutgoingHttpHeaders, ServerResponse } from 'http';
+import { dropConnectionHeaders } from './connection-headers';
 import { sendJson } from './response';
 
 // The check of every request target before routing (README, "Request paths")
@@ -102,8 +103,10 @@ export interface ForwardedRequest {
 }
 
 export function forwardHeaders(req: ForwardedRequest, host: string): OutgoingHttpHeaders {
-  const headers: OutgoingHttpHeaders = { ...req.headers, host };
+  const headers: OutgoingHttpHeaders = { ...req.headers };
   for (const name of CLIENT_FORWARDING_HEADERS) delete headers[name];
+  dropConnectionHeaders(headers, req.headers.connection);
+  headers.host = host;
   const remoteAddress = req.socket?.remoteAddress;
   if (remoteAddress !== undefined) headers['x-forwarded-for'] = remoteAddress;
   return headers;

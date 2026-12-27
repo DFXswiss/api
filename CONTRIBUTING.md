@@ -1150,7 +1150,14 @@ Missing any applicable item = changes requested.
   tunnelled upgrades (`BackendForwardService.tunnel`) get their headers from
   `forwardHeaders`: client `X-Forwarded-For`, `X-Real-IP` and `Forwarded` are
   dropped and `X-Forwarded-For` is the socket address. `CF-Connecting-IP` is
-  passed unchanged.
+  passed unchanged. Headers of one connection only and `Trailer` are dropped in
+  both directions (`dropConnectionHeaders`; README.md, Forwarding headers); an
+  answer gets its headers from `answerHeaders`. The tunnel passes the bytes of
+  its upstream unchanged.
+- An exception while a forwarded request is built, sent or answered ends that
+  request only (`containSend`, `endFailedForward`), never the process. Code
+  that builds, sends or answers a forwarded request inside an event handler or
+  a timer catches there: nothing above it does.
 - Do not expose internals in responses (SQL credentials, backend hosts, or
   other secrets).
 - Database routes (`src/db-read/`, README.md Database routes) keep the
