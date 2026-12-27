@@ -159,11 +159,13 @@ function judgeTouched(definition, text, base, root, now) {
   };
 
   // A merge of the base keeps the newer row of the two. When that is the one of the base, the branch has renewed its row
-  // all the same: with its own newest result, which is green and no newer and holds every own change.
+  // all the same: with a green result of its own that is no newer and holds every own change, and no red one after it.
   const isKept = (name, row) => {
     if (row !== rowAt(from, name) || row !== rowAt('HEAD', name) || open.some(isOf(name))) return false;
-    const mine = own.has(name) && partsOf(own.get(name).row).row;
-    return Boolean(mine) && !redOf(mine) && timeOf(mine) <= timeOf(row) && isHeld(name, mine);
+    const mine = own.get(name);
+    if (!mine?.renewal || [mine, mine.renewal].some((it) => redOf(partsOf(it.row).row))) return false;
+    const renewal = partsOf(mine.renewal.row).row;
+    return timeOf(renewal) <= timeOf(row) && isHeld(name, renewal);
   };
 
   const due = [...touched.keys()].flatMap((name) => {
