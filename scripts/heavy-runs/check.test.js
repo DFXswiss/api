@@ -147,6 +147,13 @@ test('a result in an entry counts like one in the list, and one of the base does
   assert.equal(check('--base', 'develop').code, 1);
   commit(entry(3000, '0000000a'));
   assert.equal(check('--base', 'develop').code, 0);
+  // One nobody can read stops the check only while it is there.
+  const broken = 'docs/test-results/20260131T110000Z-0000000d.csv';
+  commit({ [broken]: 'x\n' });
+  assert.match(check('--base', 'develop').text, /^not judged: [^]*20260131T110000Z-0000000d\.csv is no entry/);
+  git('rm', '-q', broken);
+  git('commit', '-q', '-m', 'x');
+  assert.equal(check('--base', 'develop').code, 0);
   // A newer one of the base leaves the own one renewed, until the run is touched again.
   git('checkout', '-q', 'develop');
   commit(entry(2000, '0000000b'));
@@ -162,6 +169,27 @@ test('a result in an entry counts like one in the list, and one of the base does
   commit({ 'src/a/x.ts': '2' });
   git('merge', '-q', '--no-edit', 'develop');
   assert.equal(check('--base', 'develop').code, 1);
+});
+
+test('a row of a broken entry is not renewed when the entry is repaired or named anew', (t) => {
+  const line = (ms) => `0000000a,${ago(ms)},9.0,1,pass,,a\n`;
+  const file = `docs/test-results/${ago(3000).replace(/[-:]/g, '')}-0000000a.csv`;
+  for (const broken of [
+    { [file]: `${line(3000)}x\n` },
+    { [file]: `${line(4000)}${line(3000)}` },
+    { 'docs/test-results/other.csv': line(3000) },
+  ]) {
+    for (const isOfBase of [true, false]) {
+      const { check, commit, git } = repository(t);
+      if (isOfBase) git('checkout', '-q', 'develop');
+      commit(broken);
+      if (isOfBase) git('checkout', '-q', '-B', 'feature');
+      commit({ 'src/a/x.ts': '2' });
+      git('rm', '-q', ...Object.keys(broken));
+      commit({ [file]: line(3000) });
+      assert.match(check('--base', 'develop').text, /- a: not renewed after the last change/);
+    }
+  }
 });
 
 test('a red result ignored before its commit stays the one of the branch after a newer green one of the base', (t) => {

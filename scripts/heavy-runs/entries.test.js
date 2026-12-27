@@ -243,6 +243,30 @@ for (const kind of KINDS) {
       inBothOrders(t, prepare, (rows) => assert.deepEqual(rows.get('a'), run(1, true, UNTIL)));
     });
 
+    test('the ignored time of the CSV file holds when it is taken back and set again', (t) => {
+      const list = repository(t, kind);
+      const text = fs.readFileSync(list.file, 'utf8');
+      fs.writeFileSync(list.file, text.replace(`a,${run(0)}`, `a,${run(0, true, UNTIL)}`));
+      list.enter(5, { a: run(0, true), d: run(4) });
+      assert.deepEqual(list.rows().get('a'), run(0, true));
+      list.enter(6, { a: run(0, true, UNTIL) });
+      assert.deepEqual(list.rows().get('a'), run(0, true, UNTIL));
+      assert.equal(list.entries().length, 2);
+      // Once no entry says something else, the one that repeats the CSV file goes.
+      list.enter(8, { d: run(7) });
+      list.enter(10, { d: run(9) });
+      assert.deepEqual([list.rows().get('a'), list.entries().length], [run(0, true, UNTIL), 1]);
+    });
+
+    test('a newer run of the CSV file counts once its row was removed and added anew', (t) => {
+      const list = repository(t, kind);
+      list.enter(5, { a: undefined });
+      list.enter(6, { a: form.never });
+      const text = fs.readFileSync(list.file, 'utf8');
+      fs.writeFileSync(list.file, text.replace(`a,${run(0)}`, `a,${run(40)}`));
+      assert.deepEqual(list.rows().get('a'), run(40));
+    });
+
     test('a row one branch removes stays gone when another one renews it, until it is added anew', (t) => {
       const prepare = (list) => {
         list.branch('one', () => list.enter(5, { a: undefined }));
@@ -307,6 +331,49 @@ for (const kind of KINDS) {
       list.git('rm', '-q', '-r', 'docs');
       list.commit();
       assert.equal(listAt(form, list.git, 'HEAD', LIST), '');
+    });
+
+    test('an entry nobody can read is an error, and of a list of the past only its rows count', (t) => {
+      const list = repository(t, kind);
+      list.enter(5, { a: run(4) });
+      const name = '20260124T080600Z-00000000.csv';
+      const [five, six] = [5, 6].map((minutes) => lineOf(form, '00000000', 'b', run(minutes)));
+      const gone = lineOf(form, '00000000', 'b', [...form.never.slice(0, -1), 'gone']);
+      for (const [file, lines, held] of [
+        ['other.csv', [five], run(5)],
+        // Its time is no time.
+        ['20260132T080600Z-00000000.csv', [five], run(5)],
+        [name, ['x'], run(0)],
+        [name, ['x', five], run(5)],
+        [name, [five, six], run(6)],
+        [name, [six, five], run(6)],
+        [name, ['x', gone], run(0)],
+      ]) {
+        const place = path.join(folderOf(list.file), file);
+        fs.writeFileSync(place, `${lines.join('\n')}\n`);
+        list.commit();
+        assert.throws(() => readList(form, list.file), new RegExp(file));
+        assert.throws(() => listAt(form, list.git, 'HEAD', LIST), new RegExp(file));
+        const past = rowsIn(form, listAt(form, list.git, 'HEAD', LIST, { isPast: true }));
+        fs.rmSync(place);
+        assert.deepEqual(past, new Map([...list.rows(), ['b', held]]), lines.join());
+      }
+      // The first second of the time is a time.
+      fs.writeFileSync(path.join(folderOf(list.file), '19700101T000000Z-00000000.csv'), `${five}\n`);
+      list.commit();
+      assert.equal(listAt(form, list.git, 'HEAD', LIST, { isPast: true }), readList(form, list.file));
+    });
+
+    test('an empty entry changes nothing, and another error of git stays one', (t) => {
+      const list = repository(t, kind);
+      const text = readList(form, list.file);
+      fs.mkdirSync(folderOf(list.file));
+      fs.writeFileSync(path.join(folderOf(list.file), '20260124T080600Z-00000000.csv'), '');
+      list.commit();
+      assert.equal(readList(form, list.file), text);
+      for (const isPast of [false, true]) assert.equal(listAt(form, list.git, 'HEAD', LIST, { isPast }), text);
+      const git = (...args) => list.git(...args, ...(args[0] === 'grep' ? ['/outside'] : []));
+      assert.throws(() => listAt(form, git, 'HEAD', LIST), { status: 128 });
     });
   });
 }
