@@ -14,7 +14,8 @@ const { lists, setup } = JSON.parse(fs.readFileSync(path.join(ROOT, '.agent', 'm
 
 // Runs the setup for entering results in a VM that has Node.js 99 first on PATH, where the package gives `installed`:
 // the stand-in of `ln` puts that version where the script puts its links. Gives the exit code and the version the
-// commands after the setup find.
+// commands after the setup find. PATH holds the stand-ins and the helpers named here alone, so a stand-in that cannot be
+// run ends the setup with an error and never reaches a command of the system.
 function setUp(installed) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'measuring-setup-'));
   try {
@@ -31,7 +32,11 @@ function setUp(installed) {
       fs.mkdirSync(path.dirname(path.join(directory, name)), { recursive: true });
       fs.writeFileSync(path.join(directory, name), text, { mode: 0o755 });
     }
-    const env = { PATH: `${path.join(directory, 'bin')}:${local}:/usr/bin:/bin`, KIND: 'enter' };
+    for (const helper of ['bash', 'cp', 'grep', 'sed']) {
+      const system = ['/usr/bin', '/bin'].map((place) => path.join(place, helper)).find((file) => fs.existsSync(file));
+      fs.symlinkSync(system, path.join(directory, 'bin', helper));
+    }
+    const env = { PATH: `${path.join(directory, 'bin')}:${local}`, KIND: 'enter' };
     const [shell, script] = setup.split(' ');
     const { status } = spawnSync(shell, [script], { cwd: ROOT, env });
     return { status, version: spawnSync('node', ['--version'], { env, encoding: 'utf8' }).stdout.trim() };
