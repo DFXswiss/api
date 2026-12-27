@@ -225,6 +225,27 @@ test('a red result of the branch counts also beside a copied newer row of the ba
   }
 });
 
+test('a result that stood beside another row before the last change does not hold that change, in either order', (t) => {
+  const list = (...rows) => ({ 'docs/test-results.csv': csv(...rows, 'b,0,0,0,') });
+  const row = (ms) => `a,${ago(ms)},9.0,1,pass`;
+  const [older, green, newer] = [row(4000), row(3000), row(2000)];
+  for (const rows of [
+    [green, older],
+    [older, green],
+  ]) {
+    const { check, commit, git } = repository(t);
+    commit(list(...rows));
+    commit({ 'src/a/x.ts': '2', ...list(green) });
+    assert.equal(check('--base', 'develop').code, 1);
+    git('checkout', '-q', 'develop');
+    commit(list(newer));
+    git('checkout', '-q', 'feature');
+    git('merge', '-q', '--no-commit', '-s', 'ours', 'develop');
+    commit(list(newer));
+    assert.equal(check('--base', 'develop').code, 1);
+  }
+});
+
 test('a row nobody ran or nobody can read is no own result', (t) => {
   const row = (values) => ({ 'docs/test-results.csv': csv(`a,${values}`, 'b,0,0,0,') });
   const newer = row(`${ago(2000)},9.0,1,pass`);
