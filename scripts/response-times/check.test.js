@@ -194,6 +194,12 @@ test('reads the file and the routes below --root, and says so when it cannot', (
     write('docs/response-times.csv', list(...names.map((name) => `${name},${value},soon`)));
     assert.equal(run('--root', root).code, 1);
 
+    // An entry beside the list renews its row.
+    write('docs/response-times.csv', csv(...names.map((name) => `${name},18.0,${ago(LIMIT + 1)}`)));
+    const entry = names.slice(1).map((name) => `0000000a,${ago(0)},18.0,,${name}\n`);
+    write('docs/response-times/20260131T120000Z-0000000a.csv', entry.join(''));
+    assert.deepEqual(run('--root', root, '--due'), { code: 0, text: names[0] });
+
     for (const args of [['--root'], ['--base'], ['--base', '', '--root', root], ['--all'], ['--due', 'x']]) assert.equal(run(...args).code, 2, args.join(' '));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

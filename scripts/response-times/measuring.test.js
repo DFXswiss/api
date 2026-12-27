@@ -96,6 +96,10 @@ describe('.agent/measuring.json', () => {
     }
   });
 
+  test('enters its results into the CSV files, the only place the run reads them from', () => {
+    for (const { enter } of Object.values(lists)) assert.match(enter, / --into-file /);
+  });
+
   test('keeps the values of Production', () => {
     assert.match(lists['response-times'].enter, / --keep-production -$/);
   });

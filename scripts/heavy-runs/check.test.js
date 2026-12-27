@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { MAX_AGE_HOURS, judgeAge, main, touchedBy } = require('./check');
+const { TIMES } = require('./entries');
 const { HEADER, ownRows } = require('./run');
 
 const NOW = Date.parse('2026-01-31T12:00:00Z');
@@ -132,6 +133,47 @@ test('a result of the base is no result of the pull request', (t) => {
   commit({ 'docs/test-results.csv': csv(`a,${ago(0)},9.0,1,pass`, 'b,0,0,0,') });
   git('checkout', '-q', 'copy');
   assert.equal(check('--base', 'develop').code, 1);
+  git('checkout', '-q', 'feature');
+  git('merge', '-q', '--no-edit', 'develop');
+  assert.equal(check('--base', 'develop').code, 1);
+});
+
+test('a result in an entry counts like one in the list, and one of the base does not', (t) => {
+  const entry = (ms, mark, result = 'pass') => ({
+    [`docs/test-results/${ago(ms).replace(/[-:]/g, '')}-${mark}.csv`]: `${mark},${ago(ms)},9.0,1,${result},,a\n`,
+  });
+  const { check, commit, git } = repository(t);
+  commit({ 'src/a/x.ts': '2' });
+  assert.equal(check('--base', 'develop').code, 1);
+  commit(entry(3000, '0000000a'));
+  assert.equal(check('--base', 'develop').code, 0);
+  // A newer one of the base leaves the own one renewed, until the run is touched again.
+  git('checkout', '-q', 'develop');
+  commit(entry(2000, '0000000b'));
+  git('checkout', '-q', 'feature');
+  git('merge', '-q', '--no-edit', 'develop');
+  assert.equal(check('--base', 'develop').code, 0);
+  commit({ 'src/a/x.ts': '3' });
+  assert.match(check('--base', 'develop').text, /- a: not renewed after the last change/);
+  commit(entry(1000, '0000000c', 'fail'));
+  assert.match(check('--base', 'develop').text, /- a: red/);
+
+  git('checkout', '-q', '-b', 'other', 'develop~1');
+  commit({ 'src/a/x.ts': '2' });
+  git('merge', '-q', '--no-edit', 'develop');
+  assert.equal(check('--base', 'develop').code, 1);
+});
+
+test('a red result ignored before its commit stays the one of the branch after a newer green one of the base', (t) => {
+  const entry = (ms, mark, result, until = '') => ({
+    [`docs/test-results/${ago(ms).replace(/[-:]/g, '')}-${mark}.csv`]: `${mark},${ago(ms)},9.0,1,${result},${until},a\n`,
+  });
+  const { check, commit, git } = repository(t);
+  commit({ 'src/a/x.ts': '2', ...entry(4000, '0000000a', 'pass') });
+  assert.equal(check('--base', 'develop').code, 0);
+  commit(entry(3000, '0000000b', 'fail', ago(-LIMIT)));
+  git('checkout', '-q', 'develop');
+  commit(entry(2000, '0000000c', 'pass'));
   git('checkout', '-q', 'feature');
   git('merge', '-q', '--no-edit', 'develop');
   assert.equal(check('--base', 'develop').code, 1);
@@ -368,6 +410,7 @@ test('a measurement that is no newer than the one of the base renews nothing, bu
   });
   const own = () =>
     ownRows((...args) => String(git(...args)), {
+      form: TIMES,
       base: String(git('merge-base', 'develop', 'HEAD')).trim(),
       file: 'times.csv',
       timeAt: 2,

@@ -26,7 +26,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { judgeChange, judgeRoot } = require('./check');
 const { listEndpoints } = require('./routes');
-const { FILE, ROOT, main: update, parseCsv } = require('./update');
+const { FILE, ROOT, main: update, readRows } = require('./update');
 
 const WAIT_MS = 2000;
 const SEND = '--send'; // the run of one endpoint: prints its record and enters nothing
@@ -125,7 +125,7 @@ function main(args, { file = FILE, endpoints = listEndpoints(ROOT), log = consol
     return 0;
   }
 
-  const timesOf = () => (fs.existsSync(file) ? parseCsv(fs.readFileSync(file, 'utf8')) : new Map());
+  const timesOf = () => readRows(file);
   const before = timesOf();
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'response-times-'));
   try {
