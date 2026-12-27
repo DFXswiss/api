@@ -11,6 +11,10 @@ apt-get install -y -qq --no-install-recommends ca-certificates curl
 major=$(sed -n 's/.*"node": ">=\([0-9]*\).*/\1/p' package.json)
 curl -fsSL "https://deb.nodesource.com/setup_$major.x" | bash - >/dev/null
 apt-get install -y -qq nodejs
+# The VM may bring another version in /usr/local/bin, which comes first on PATH.
+ln -sf /usr/bin/node /usr/bin/npm /usr/bin/npx /usr/local/bin/
+hash -r
+node --version | grep "^v$major\."
 if [ "$KIND" = enter ]; then
   # The run takes over the lines that change in the CSV files, so each row an entry alone has gets its line first.
   node scripts/heavy-runs/enter.js --new

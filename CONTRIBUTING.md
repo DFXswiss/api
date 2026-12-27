@@ -34,6 +34,7 @@ Here it means:
 - A value over 100 ms from the log of Production goes into
   `docs/production-values.csv` too: that run then keeps its row when a test VM
   was faster (`node scripts/response-times/update.js --keep-production`).
+  Whoever repairs the endpoint removes its line there.
 
 ## Deviating From These Rules
 
@@ -175,6 +176,10 @@ workflow of this repository:
    not; the label `ci` is no condition.
 3. A heavy suite starts only by hand (`workflow_dispatch` by a person or on a
    person's explicit order). No suite is deleted; each stays runnable by hand.
+   The one exception is the nightly measuring run of agent.dfx.swiss (ADR-2852
+   of DFXswiss/agent): it renews the rows of `docs/test-results.csv` for the
+   head of `develop` in test VMs of the platform, never on a runner of GitHub
+   and never for a pull request.
 4. A newer commit cancels everything of the older one at once (the light
    group below). No deploy run in progress is cancelled: `front-api DEV`, `front-api PRD` and `core publish` have no group, so every run goes to its end; `front-api STG` queues in its group `front-api-stg`, where GitHub keeps one waiting run and a newer run (push or dispatch) replaces a still waiting one, and the last run of the group publishes its commit; a dispatch from a ref other than `staging` can replace the waiting push run and then fails its branch check, so the workflow is then run again on `staging`.
    No workflow trigger has a `paths` or `paths-ignore` filter: on a release pull request or a pushed branch, a newer commit that drops every matching change would start no newer run, and the run of the older commit would not be cancelled.
