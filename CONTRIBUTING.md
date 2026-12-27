@@ -31,6 +31,9 @@ Here it means:
   this file; a change of their output or of what they need changes it and
   `scripts/measuring-setup.sh` as well. That run alone writes the two CSV files
   (`--into-file`, `--new`).
+- A value over 100 ms from the log of Production goes into
+  `docs/production-values.csv` too: that run then keeps its row when a test VM
+  was faster (`node scripts/response-times/update.js --keep-production`).
 
 ## Deviating From These Rules
 
