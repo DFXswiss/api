@@ -56,6 +56,9 @@ function reasonOf(lines, now, before) {
   return now - time > MAX_AGE_HOURS * 3_600_000 ? 'old' : undefined;
 }
 
+// Whether the line is a row with a value, whatever its age.
+const isMeasured = (line) => !reasonOf([line.split(',')], Infinity, -Infinity);
+
 function judge(text, endpoints, now, before) {
   const [header, ...lines] = text.split('\n');
   const isWhole = isHeader(header, HEADER) && lines.pop() === '';
@@ -142,10 +145,24 @@ function readCsv(root) {
 function judgeChange(root, base, now = Date.now()) {
   // Loaded only here: it needs the TypeScript package, and the release check runs without an install.
   const { changeSince } = require('./touched');
-  const { touched, central, before } = changeSince(root, base);
-  const times = new Map(before.split('\n').map((line) => [line.split(',')[0], timeOf(line.split(',')[2])]));
-  const timeBefore = (endpoint) => times.get(endpoint) || 0; // NaN: the base has no time
-  return { ...judge(readCsv(root), touched, now, timeBefore), central };
+  const text = readCsv(root);
+  const { touched, central, before, own, held } = changeSince(root, base, { text, isRow: isMeasured });
+  const rowsOf = (list) => new Map(list.split('\n').map((line) => [line.split(',')[0], line]));
+  const rowsBefore = rowsOf(before);
+  const timeIn = (row = '') => timeOf(row.split(',')[2]);
+  // A merge of the base keeps the newer row of the two. When that is the one of the base, the branch has renewed its row
+  // all the same: with its own measurement, which is no newer and after which it changed the endpoint no more.
+  const isKept = (endpoint) => held.has(endpoint) && timeIn(own.get(endpoint)) <= timeIn(rowsBefore.get(endpoint));
+  // NaN: the base has no time.
+  const timeBefore = (endpoint) => (timeIn(rowsBefore.get(endpoint)) || 0) - Number(isKept(endpoint));
+  const result = judge(text, touched, now, timeBefore);
+  // A slow measurement of the branch is named also when a row of the base replaced it.
+  for (const endpoint of touched.filter((name) => own.has(name))) {
+    const [, duration, measuredAt] = own.get(endpoint).split(',');
+    const isNamed = result.over.some((it) => it.endpoint === endpoint && it.measuredAt === measuredAt && it.duration === duration);
+    if (Number(duration) > BOUND_MS && !isNamed) result.over.push({ endpoint, duration, measuredAt });
+  }
+  return { ...result, central };
 }
 
 function main(args, { log = console.log, now } = {}) {
