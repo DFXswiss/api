@@ -147,25 +147,25 @@ function changeSince(root, base, { text, isRow }) {
     // one that resolved a conflict by hand. That tree is only read: its routes.js may hold a conflict, or code nobody
     // reviewed, so the endpoints are those of `root`.
     const [rows, rowsBefore] = [rowsOf(text), rowsOf(fs.readFileSync(path.join(before, CSV), 'utf8'))];
-    const kept = touched.filter((name) => own.has(name) && rows.get(name) === rowsBefore.get(name));
+    const kept = touched.filter((name) => own.get(name)?.renewal && rows.get(name) === rowsBefore.get(name));
     const changedSince = new Map();
-    for (const { commit } of kept.map((name) => own.get(name))) {
+    for (const { commit } of kept.map((name) => own.get(name).renewal)) {
       if (!changedSince.has(commit)) {
         const merged = extract(mergedTree(git, commit, start));
         changedSince.set(commit, new Set(touchedBetween(merged, root, listEndpoints(root))));
       }
     }
-    const isHeld = (name) => !changedSince.get(own.get(name).commit).has(name);
+    const isHeld = (name) => !changedSince.get(own.get(name).renewal.commit).has(name);
     return {
       touched,
       central: changed.filter((file) => CENTRAL.test(file)),
       before: fs.readFileSync(path.join(before, CSV), 'utf8'),
       own: new Map([...own].map(([name, { row }]) => [name, row])),
-      held: new Set(kept.filter(isHeld)),
+      held: new Map(kept.filter(isHeld).map((name) => [name, own.get(name).renewal.row])),
     };
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
 }
 
-module.exports = { changeSince, codeByEndpoint, touchedBetween };
+module.exports = { changeSince, codeByEndpoint, mergedTree, touchedBetween };
