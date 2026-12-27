@@ -15,9 +15,10 @@ const supportJs = path.join(__dirname, 'support', 'front-api.js');
 const TEST_COMMIT = '0123456789abcdef0123456789abcdef01234567';
 
 // Not console.error: some checks replace it to read the log, and the reason of
-// a failure must reach the output there as well.
+// a failure must reach the output there as well. Written before the exit, also
+// to a pipe.
 function fail(msg) {
-  process.stderr.write('FAIL: ' + msg + '\n');
+  fs.writeSync(2, 'FAIL: ' + msg + '\n');
   process.exit(1);
 }
 
@@ -198,18 +199,20 @@ async function walletStreamChecks(frontPort) {
   console.error = (...args) => {
     out.push(args.join(' '));
   };
+  let t0;
+  const elapsed = () => (performance.now() - t0).toFixed(1) + 'ms';
   const open = (mode, headers) =>
     new Promise((resolve, reject) => {
-      const t0 = Date.now();
+      t0 = performance.now();
       const r = http.get({ hostname: '127.0.0.1', port: frontPort, path: '/v1/wallet/events?mode=' + mode, headers }, (res) => {
-        resolve({ req: r, res, t0, headersAt: Date.now() - t0 });
+        resolve({ req: r, res, headersAt: elapsed() });
       });
       r.on('error', reject);
     });
-  // A forward that holds something back would leave this check waiting forever.
+  // Ends a wait that would last forever and names what was missing and since when.
   const arrives = async (what, promise) => {
     const watchdog = setTimeout(
-      () => fail('wallet_stream: ' + what + ' must not wait for what the upstream sends later'),
+      () => fail('wallet_stream: ' + what + ' did not arrive, ' + elapsed() + ' after the request started'),
       2000,
     );
     try {
@@ -256,9 +259,11 @@ async function walletStreamChecks(frontPort) {
       if (event !== text) fail('wallet_stream: ' + what + ' is ' + JSON.stringify(event));
     };
     await expectEvent('the first event', ': heartbeat\n\n');
-    const firstAt = Date.now() - got.t0;
+    const firstAt = performance.now() - t0;
     if (firstAt > WALLET_STREAM_MAX_MS) {
-      fail('wallet_stream: head after ' + got.headersAt + 'ms and first event after ' + firstAt + 'ms, at most ' + WALLET_STREAM_MAX_MS + 'ms');
+      fail(
+        'wallet_stream: head after ' + got.headersAt + ' and first event after ' + firstAt.toFixed(1) + 'ms, at most ' + WALLET_STREAM_MAX_MS + 'ms',
+      );
     }
     state.upstream.write('data: {"n":1}\n\n');
     await expectEvent('the second event', 'data: {"n":1}\n\n');
