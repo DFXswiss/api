@@ -133,7 +133,6 @@ export class WalletForwardService {
     p.on('error', () => {
       answerWalletUnavailable(res);
     });
-    discardRestAfterAnswer(req, res);
     res.on('finish', () => p.destroy());
     res.on('close', () => p.destroy());
     req.on('aborted', () => p.destroy());

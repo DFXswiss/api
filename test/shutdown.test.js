@@ -336,14 +336,18 @@ async function inProcess() {
 
   // 6. An early answer during the shutdown closes its connection: the client
   //    gets it completely and can still send the rest of its body, also after a
-  //    pause of several ticks, and the exit follows.
+  //    pause of several ticks; the connection closes when the rest arrived,
+  //    although the client keeps its own side open, and the exit follows.
   s = await loadFrontApi();
   shutdown = s.app.get(ShutdownService);
   exits.length = 0;
   shutdown.exit = (code) => exits.push({ code, at: Date.now() });
   const port6 = await listen(s.server);
+  const accepted6 = new Promise((resolve) => s.server.once('connection', resolve));
   const sender = net.connect({ port: port6, host: '127.0.0.1', allowHalfOpen: true });
   await new Promise((resolve) => sender.once('connect', resolve));
+  const receiver = await accepted6;
+  const receiverClosed = new Promise((resolve) => receiver.once('close', resolve));
   await sleep(20);
   let answered = '';
   let senderError = null;
@@ -357,8 +361,11 @@ async function inProcess() {
   await sleep(100);
   sender.write('x'.repeat(1000));
   await sleep(50);
-  sender.end('x'.repeat(298000));
-  await senderClosed;
+  if (receiver.destroyed) fail('the rest of the body must be read during the shutdown: ' + JSON.stringify(answered));
+  const rest6 = Date.now();
+  sender.write('x'.repeat(298000));
+  await receiverClosed;
+  if (Date.now() - rest6 > 1000) fail('closed only ' + (Date.now() - rest6) + 'ms after the rest of the body during the shutdown');
   if (senderError !== null) fail('the rest of the body must be read during the shutdown: ' + senderError.message);
   if (!answered.startsWith('HTTP/1.1 200') || !/\r\nconnection: close\r\n/i.test(answered) || !answered.includes('{"slow":true}')) {
     fail('an early answer during the shutdown must arrive: ' + JSON.stringify(answered));
@@ -366,6 +373,7 @@ async function inProcess() {
   const closed6 = Date.now();
   while (exits.length === 0 && Date.now() - closed6 < 1000) await sleep(5);
   if (exits.length !== 1 || exits[0].code !== 0) fail('the exit must follow the last connection: ' + JSON.stringify(exits));
+  sender.destroy();
   await s.app.close();
 
   await new Promise((resolve) => slow.close(resolve));
