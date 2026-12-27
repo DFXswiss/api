@@ -1,10 +1,11 @@
 name: test
 
-# Light CI (CONTRIBUTING.md, CI start rule): the unit and pin tests of this
-# process, no service container, database, browser or Docker build. No
-# ordinary pull request starts it: the Hub of agent.dfx.swiss dispatches it
-# with the inputs pr and head once a Review 1 record names the current head,
-# draft or not, without the label `ci`. It starts by itself only on
+# Light CI (CONTRIBUTING.md, CI start rule), as the A38 method defines it
+# (https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#start-and-budget-of-the-checks):
+# the unit and pin tests of this process, no service container, database,
+# browser or Docker build. No ordinary pull request starts it: the Hub of
+# agent.dfx.swiss dispatches it with the inputs pr and head when that rule
+# allows it, draft or not, without the label `ci`. It starts by itself only on
 # a push to develop, staging or main and on the release pull requests
 # develop -> staging and staging -> main of this repository, which get no review
 # records. No label starts it. The one heavy suite of this repository,

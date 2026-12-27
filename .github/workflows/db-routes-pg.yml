@@ -1,9 +1,11 @@
 name: db routes pg
 
-# Heavy suite (CONTRIBUTING.md, CI start rule): the database routes against a
-# real Postgres (test/db-routes.pg.test.js, arm db_routes_pg of
-# test/test-server.sh). It needs a service container, so it is no light check
-# and starts only by hand: `gh workflow run db-routes-pg.yml --ref <branch>`
+# Heavy suite (CONTRIBUTING.md, CI start rule), as the A38 method defines it
+# (https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#start-and-budget-of-the-checks):
+# the database routes against a real Postgres (test/db-routes.pg.test.js, arm
+# db_routes_pg of test/test-server.sh). It needs a service container, so it is no
+# light check. This workflow has only the manual start:
+# `gh workflow run db-routes-pg.yml --ref <branch>`
 # or Actions -> db routes pg -> Run workflow.
 on:
   workflow_dispatch:

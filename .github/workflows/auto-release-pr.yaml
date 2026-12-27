@@ -1,8 +1,9 @@
 name: Auto Release PR
 
-# The release automation of this repository: it keeps one release pull request
-# open per pair of PAIRS while the head branch has commits its base lacks.
-# Nobody else opens them; release-source-branch.yml fails every pull request
+# The release automation of this repository, as the A38 method defines it
+# (https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#branch-flow):
+# it keeps one release pull request open per pair of PAIRS while the head branch
+# has commits its base lacks. release-source-branch.yml fails every pull request
 # into staging or main whose head is not the previous branch of the path.
 # Before it looks at a pair, it runs the ancestry check of that gate
 # (scripts/release-ancestry.sh): exactly one merge base, and into main no main
