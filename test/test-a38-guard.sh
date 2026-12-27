@@ -227,6 +227,8 @@ node "$repo_root/test/ci-workflows.test.js" || fail "ci_workflow_table: node tes
 node --test "$repo_root"/scripts/heavy-runs/*.test.js || fail "heavy_runs: the tests of scripts/heavy-runs failed"
 # The CI job test compares what a pull request touches.
 grep -qE '^ +node scripts/heavy-runs/check\.js --base origin/develop$' "$repo_root/.github/workflows/test.yml" || fail "heavy_runs: test.yml must run check.js --base"
+grep -Fq 'the commit status `test / test (workflow_dispatch)`' "$contrib" || fail "ci_start_rule: CONTRIBUTING must name the commit status of a dispatched run"
+grep -Fq '**The result of the current head of `develop`.**' "$contrib" || fail "ci_start_rule: CONTRIBUTING must say how the current head of develop gets its result"
 # release_gate_main: stage 3 of the A38 test and review protocol
 # (CONTRIBUTING.md, Test and review protocol). The gate's step runs against a
 # fake gh in every case, and each of its conditions removed alone makes the
@@ -626,7 +628,7 @@ fi
 # chain sums below; a limit above it fails.
 expected_limits=(
   "cancel-light-test.yml|1"
-  "test.yml|3"
+  "test.yml|3;1;1"
   "release-source-branch.yml|5"
   "front-api-stg.yaml|2"
   "front-api-dev.yaml|4"
@@ -666,7 +668,8 @@ job_limit() {
 stg_wf="$repo_root/.github/workflows/front-api-stg.yaml"
 arp_wf="$repo_root/.github/workflows/auto-release-pr.yaml"
 rsb_wf="$repo_root/.github/workflows/release-source-branch.yml"
-test_limit=$(job_limit "$test_wf")
+# test and the two jobs that post its commit status, all one after another
+test_limit=$(job_limit "$test_wf" | awk '{ sum += $1 } END { print sum }')
 rsb_limit=$(job_limit "$rsb_wf")
 stg_limit=$(job_limit "$stg_wf")
 arp_limit=$(job_limit "$arp_wf")

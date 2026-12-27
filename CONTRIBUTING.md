@@ -10,8 +10,10 @@ Here it means:
 
 - The list of the endpoints is `docs/response-times.csv`.
   `node scripts/response-times/check.js` names the rows that are due for a
-  release, with `--base origin/develop` those of a change; the light check
-  `test` runs the latter and `Release source branch` the former.
+  release, with `--base origin/develop` those of a change. The light check
+  `test` runs the latter on a pull request into `develop` and the former on
+  `develop` and on the release pull request into `staging`; `Release source
+  branch` runs the former on the release pull request into `main`.
 - `node scripts/response-times/measure.js ['<endpoint>' ... | --base <commit>]`
   measures them after `npm run build`. The rows `ANY ...` go to a local
   upstream that answers at once, so their time holds only the route and the
@@ -70,13 +72,13 @@ The required suite is the GitHub Actions job `test`. It runs `npm ci`, then
 `bash test/test-server.sh` (behaviour pins **and** the 100% coverage gate),
 `bash test/test-offered-routes.sh` (usage catalog vs the served-path
 allowlist, and the tests of `scripts/response-times/`, which also fail when
-`docs/response-times.csv` lacks an endpoint of the code), the checks of the
-response times and the heavy test runs a pull request touches ("Affected tests
-and response times"), `bash test/test-release-source-branch.sh`,
+`docs/response-times.csv` lacks an endpoint of the code),
+`bash test/test-release-source-branch.sh`,
 `bash test/test-release-ancestry.sh` (the cases of
 `scripts/release-ancestry.sh` on synthetic histories),
-`bash test/test-auto-release-pr.sh`, `bash test/test-a38-guard.sh`, and
-`bash test/test-release-environments.sh`.
+`bash test/test-auto-release-pr.sh`, `bash test/test-a38-guard.sh`,
+`bash test/test-release-environments.sh`, and last the checks of the response
+times and of the heavy test runs ("Affected tests and response times").
 The job has `timeout-minutes: 3` (see "CI runs" for the chain limits), and
 every other job that starts by itself has a limit under 10 minutes. This repository's only heavy suite is `db routes pg` (by hand, see "CI start rule"); the full-stack E2E of
 the product runs on demand in the public app repository (its CONTRIBUTING.md,
@@ -125,8 +127,11 @@ Only here:
   `npm ci` and Docker. Enter the result:
   `node scripts/heavy-runs/enter.js <log>`.
 - Check: `node scripts/heavy-runs/check.js` names the runs that are due for a
-  release, with `--base origin/develop` those of a change; the light check
-  `test` runs the latter and `Release source branch` the former.
+  release, with `--base origin/develop` those of a change. They run in the same
+  places as those of the response times ("Affected tests and response times").
+- On `develop` a row that is red, missing or too old turns `test` red until it
+  is renewed or ignored. That holds the release into `staging`, not a pull
+  request into `develop`, so the repair can be merged.
 - Ignore a row until a time:
   `node scripts/heavy-runs/enter.js --ignore '<name>' 2027-01-10T00:00:00Z`,
   and end it with `--unignore '<name>'`.
@@ -274,9 +279,32 @@ Each workflow and its decision:
 Light checks of this repository:
 
 - `test` (`.github/workflows/test.yml`): `npm ci`, the seven bash commands
-  and the checks of the touched response times and heavy test runs above, the unit and pin tests of `server.js` with its c8 coverage gate, no
+  and the checks of the response times and heavy test runs above, the unit and pin tests of `server.js` with its c8 coverage gate, no
   service container, database, browser or Docker build. It has a limit of 3
   minutes and takes about 1 to 1.5 minutes.
+  GitHub does not count the check runs of a dispatched run on a pull request.
+  So the jobs `report-pending` and `report-result` of the same file post the
+  result of a dispatched run on its commit as
+  the commit status `test / test (workflow_dispatch)`: `pending` first, the
+  result last, `error` when the run was cancelled. A run of a push or of a
+  release pull request has the check run `test`, which counts, and posts no
+  status.
+
+**The result of the current head of `develop`.** Every push to `develop`
+starts `test`, and a newer push cancels the run of the older one. The older
+commit then has no result, which holds nothing: only the current head counts,
+and it has a push run of its own. When that run was cancelled, or is red
+because a row of a list was too old and is ignored or renewed by now, a person
+gets a result for the head like this:
+
+- Re-run the push run: `gh run list --workflow test.yml --branch develop --event push --limit 1`
+  names it, `gh run rerun <run id>` starts it again. It gives the check run
+  `test` on the same commit. A renewed row is a new commit with a push run of
+  its own and needs no re-run.
+- When the head has no push run, dispatch one:
+  `gh workflow run test.yml --ref develop -f head=<head sha>`. It gives the
+  commit status above. Do not dispatch while the push run is in progress: both
+  are in one group, so the dispatch cancels it.
 
 Heavy suites of this repository: `db routes pg`
 (`.github/workflows/db-routes-pg.yml`), the Postgres integration test of the
@@ -345,6 +373,7 @@ runs before any checkout and fails a dispatch whose `inputs.head` is not
 `github.sha`. That step has exactly the keys `name`, `env` and `run` (no `continue-on-error`, `shell`, `timeout-minutes` or `working-directory`), and neither the job nor the workflow sets `continue-on-error` or `defaults`, so nothing turns its failure into a pass.
 On a `pull_request` event the first step repeats the release check of the job condition in bash, which compares case-sensitively: GitHub compares strings in expressions without case, so a head branch `Develop` or a base `Staging` passes the job condition; the step fails the run before any checkout unless base and head are exactly `staging` and `develop` or `main` and `staging` and the head repository is exactly this repository. The cost of such a case variant is stated in item 5.
 A light job has no `needs`: a dependency that fails or is skipped would skip it, and a skipped required check counts as passed.
+The two report jobs of `test.yml` are no light jobs: `test/ci-start-rule.test.js` pins each as a whole (only on a dispatch, one step, no checkout, only `statuses: write`), and no other job may write commit statuses.
 Every job and step condition of every workflow is checked as written, before any normalising: a value with `${{` counts only when it is exactly `${{ … }}`, because a padded or block-scalar template (`"${{ … }} "`, `" ${{ … }}"`, `|` with a template) becomes `format(…)`, which is always true.
 The stable control workflow files are pinned as whole files in `test/ci-start-rule.test.js`: `cancel-light-test.yml` and `release-source-branch.yml`, each by the SHA-256 of its content with whitespace normalised, so any change to them, also of a comment, needs a visible update of that pin in the same pull request; `test.yml` keeps its structural checks.
 The control workflow `release-gate-main.yml` is pinned the same way, and its step's behaviour runs against a fake `gh` in `test/release-gate-main.test.js` with a mutation matrix of its own (`RELEASE_GATE_MATRIX=1 node test/release-gate-main.test.js` prints it).
@@ -436,7 +465,8 @@ Every run that a pull request, a comment or a push starts
 ends within ten minutes, together with the runs it starts and the waiting in
 concurrency groups. Each job has a `timeout-minutes` that keeps it there:
 
-- After a Review 1 record the Hub dispatches `test` (3): 3 minutes.
+- After a Review 1 record the Hub dispatches `test` (3), beside it
+  `report-pending` (1) and after both `report-result` (1): 4 minutes.
 - A release pull request starts `test` (3) and `Release source branch` (5),
   in parallel: 5 minutes.
 - A push to `staging` starts `test` (3; a newer push to the same branch
@@ -509,7 +539,8 @@ job and these groups.
 
 The job that runs pull request code (`test`) reads no secret, gets a
 read-only token (`contents: read`) and checks out without persisted
-credentials; `Release source branch` also has a read-only token, reads no
+credentials. The two jobs that post its commit status may write statuses and
+run no code of the repository; `Release source branch` also has a read-only token, reads no
 secret and checks out without persisted credentials. No workflow starts on
 a comment or on another workflow's run; the Hub of agent.dfx.swiss dispatches
 the light workflows with its own credentials, outside this repository.
@@ -612,7 +643,7 @@ fail closed by construction. The heavy tests of this repository are the runs
 of `test/heavy-runs.json` (today `db routes pg`, against a real Postgres):
 the change's author starts a touched run locally and enters its result in
 `docs/test-results.csv` (see "For the heavy test runs" above), and the step
-`Results of the touched heavy test runs` of `test`
+`Results of the heavy test runs` of `test`
 (`node scripts/heavy-runs/check.js --base origin/develop`) fails while a run
 the change touches has no current result. The heavy test that a change of an
 offered route touches is the frontend E2E of `offered-routes.json`, which
@@ -621,7 +652,9 @@ runs at the latest in stage 3.
 
 **Stage 2, release pull request `develop` -> `staging`.** Only the light
 checks of the release pull request's own run (`test`, `Release source
-branch`), as before. No review records and no heavy suite.
+branch`). `test` judges both lists as a whole here, as it did on the push to
+`develop`, so the release into `main` is not the first to see an old or red
+row. No review records and no heavy suite.
 
 **Stage 3, release pull request `staging` -> `main`.** Before every merge, on
 exactly its head:

@@ -101,27 +101,111 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: bash test/test-server.sh
       - run: bash test/test-offered-routes.sh
-      # Compares code and rows of the head with develop
-      # (CONTRIBUTING.md, "Affected tests and response times").
-      - name: Response times of the touched endpoints
-        run: |
-          if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]; then
-            echo "Only the run of a pull request is checked."
-            exit 0
-          fi
-          git fetch --quiet --no-tags --unshallow origin "$GITHUB_REF" "+refs/heads/develop:refs/remotes/origin/develop"
-          node scripts/response-times/check.js --base origin/develop
-      # Reads files and starts no test; the step above fetched develop
-      # (CONTRIBUTING.md, "Affected tests and response times").
-      - name: Results of the touched heavy test runs
-        run: |
-          if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]; then
-            echo "Only the run of a pull request is checked."
-            exit 0
-          fi
-          node scripts/heavy-runs/check.js --base origin/develop
       - run: bash test/test-release-source-branch.sh
       - run: bash test/test-release-ancestry.sh
       - run: bash test/test-auto-release-pr.sh
       - run: bash test/test-a38-guard.sh
       - run: bash test/test-release-environments.sh
+      # The two lists (CONTRIBUTING.md, "Affected tests and response times")
+      # come last, so an old row hides no failing test. Both steps read files
+      # and start no test. On develop and on the release pull request into
+      # staging they judge the whole list, as the release into main does; a
+      # dispatch on another branch judges what the change touches.
+      - name: Response times
+        run: |
+          case "${GITHUB_EVENT_NAME}:${GITHUB_BASE_REF:-$GITHUB_REF}" in
+            push:refs/heads/develop | workflow_dispatch:refs/heads/develop | pull_request:staging)
+              node scripts/response-times/check.js
+              ;;
+            workflow_dispatch:*)
+              git fetch --quiet --no-tags --unshallow origin "$GITHUB_REF" "+refs/heads/develop:refs/remotes/origin/develop"
+              node scripts/response-times/check.js --base origin/develop
+              ;;
+            *) echo "Release source branch judges the list for the release into main." ;;
+          esac
+      # The step above fetched develop.
+      - name: Results of the heavy test runs
+        run: |
+          case "${GITHUB_EVENT_NAME}:${GITHUB_BASE_REF:-$GITHUB_REF}" in
+            push:refs/heads/develop | workflow_dispatch:refs/heads/develop | pull_request:staging)
+              node scripts/heavy-runs/check.js
+              ;;
+            workflow_dispatch:*)
+              node scripts/heavy-runs/check.js --base origin/develop
+              ;;
+            *) echo "Release source branch judges the list for the release into main." ;;
+          esac
+
+  # A dispatched run reports itself as the commit status
+  # `test / test (workflow_dispatch)`, because GitHub does not count the check
+  # runs of a workflow_dispatch run on a pull request. Jobs of their own, so the
+  # job that runs the code of the pull request keeps its read-only token. They
+  # check out nothing. The result job needs the pending one, so the result is
+  # always posted last; it also runs when `test` failed or was cancelled.
+  report-pending:
+    name: report test as pending
+    if: github.event_name == 'workflow_dispatch'
+    permissions:
+      statuses: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Post the commit status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: pending
+        run: |
+          case "$RESULT" in
+            pending) state=pending text=running ;;
+            success) state=success text=passed ;;
+            failure) state=failure text=failed ;;
+            cancelled) state=error text=cancelled ;;
+            *) state=error text="no result" ;;
+          esac
+          for try in 1 2 3; do
+            if gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" -f state="$state" -f context="test / test (workflow_dispatch)" -f description="$text" -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null; then
+              exit 0
+            fi
+            if [ "$try" -lt 3 ]; then sleep 2; fi
+          done
+          if [ "$state" = "pending" ]; then
+            echo "::warning::The pending commit status was not posted; the result follows."
+            exit 0
+          fi
+          echo "::error::The commit status of the result (${state}) was not posted; re-run this job."
+          exit 1
+
+  report-result:
+    name: report the result of test
+    needs: [report-pending, test]
+    if: always() && github.event_name == 'workflow_dispatch'
+    permissions:
+      statuses: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Post the commit status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.test.result }}
+        # The script of report-pending, byte for byte (no YAML alias).
+        run: |
+          case "$RESULT" in
+            pending) state=pending text=running ;;
+            success) state=success text=passed ;;
+            failure) state=failure text=failed ;;
+            cancelled) state=error text=cancelled ;;
+            *) state=error text="no result" ;;
+          esac
+          for try in 1 2 3; do
+            if gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" -f state="$state" -f context="test / test (workflow_dispatch)" -f description="$text" -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null; then
+              exit 0
+            fi
+            if [ "$try" -lt 3 ]; then sleep 2; fi
+          done
+          if [ "$state" = "pending" ]; then
+            echo "::warning::The pending commit status was not posted; the result follows."
+            exit 0
+          fi
+          echo "::error::The commit status of the result (${state}) was not posted; re-run this job."
+          exit 1
