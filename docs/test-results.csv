@@ -1,2 +1,2 @@
 test,last_run,duration_seconds,cpu_cores,result,ignored_until
-db routes pg,2026-12-24T20:40:40Z,0.4,1,pass,
+db routes pg,2026-12-26T23:44:59Z,0.4,1,pass,
