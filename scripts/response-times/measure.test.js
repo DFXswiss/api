@@ -7,7 +7,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 const { main, runOne } = require('./measure');
 const { listEndpoints } = require('./routes');
-const { ROOT, parseRecords } = require('./update');
+const { ROOT, formatCsv, parseRecords, readRows } = require('./update');
 
 const ENDPOINTS = ['GET /a', 'GET /b', 'ANY /*'];
 const TIME = '2026-01-31T08:58:08.537Z';
@@ -26,7 +26,7 @@ async function measure(args, records) {
       return records.map((record) => `response-time ${record}\n`).join('');
     };
     const code = main(args, { file, endpoints: ENDPOINTS, log: (line) => lines.push(line), measure: stub });
-    return { asked, code, csv: fs.readFileSync(file, 'utf8'), output: lines.join('\n') };
+    return { asked, code, csv: formatCsv(readRows(file)), output: lines.join('\n') };
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

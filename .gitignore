@@ -6,4 +6,3 @@ dist/
 packages/core/dist/
 packages/core/build-test/
 docs/response-times.csv.lock
-docs/response-times.csv.new

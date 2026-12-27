@@ -137,6 +137,47 @@ test('a result of the base is no result of the pull request', (t) => {
   assert.equal(check('--base', 'develop').code, 1);
 });
 
+test('a result in an entry counts like one in the list, and one of the base does not', (t) => {
+  const entry = (ms, mark, result = 'pass') => ({
+    [`docs/test-results/${ago(ms).replace(/[-:]/g, '')}-${mark}.csv`]: `${mark},${ago(ms)},9.0,1,${result},,a\n`,
+  });
+  const { check, commit, git } = repository(t);
+  commit({ 'src/a/x.ts': '2' });
+  assert.equal(check('--base', 'develop').code, 1);
+  commit(entry(3000, '0000000a'));
+  assert.equal(check('--base', 'develop').code, 0);
+  // A newer one of the base leaves the own one renewed, until the run is touched again.
+  git('checkout', '-q', 'develop');
+  commit(entry(2000, '0000000b'));
+  git('checkout', '-q', 'feature');
+  git('merge', '-q', '--no-edit', 'develop');
+  assert.equal(check('--base', 'develop').code, 0);
+  commit({ 'src/a/x.ts': '3' });
+  assert.match(check('--base', 'develop').text, /- a: not renewed after the last change/);
+  commit(entry(1000, '0000000c', 'fail'));
+  assert.match(check('--base', 'develop').text, /- a: red/);
+
+  git('checkout', '-q', '-b', 'other', 'develop~1');
+  commit({ 'src/a/x.ts': '2' });
+  git('merge', '-q', '--no-edit', 'develop');
+  assert.equal(check('--base', 'develop').code, 1);
+});
+
+test('a red result ignored before its commit stays the one of the branch after a newer green one of the base', (t) => {
+  const entry = (ms, mark, result, until = '') => ({
+    [`docs/test-results/${ago(ms).replace(/[-:]/g, '')}-${mark}.csv`]: `${mark},${ago(ms)},9.0,1,${result},${until},a\n`,
+  });
+  const { check, commit, git } = repository(t);
+  commit({ 'src/a/x.ts': '2', ...entry(4000, '0000000a', 'pass') });
+  assert.equal(check('--base', 'develop').code, 0);
+  commit(entry(3000, '0000000b', 'fail', ago(-LIMIT)));
+  git('checkout', '-q', 'develop');
+  commit(entry(2000, '0000000c', 'pass'));
+  git('checkout', '-q', 'feature');
+  git('merge', '-q', '--no-edit', 'develop');
+  assert.equal(check('--base', 'develop').code, 1);
+});
+
 test('a result of the pull request counts after it took a newer one of the base in, but a red one does not', (t) => {
   const row = (ms, result = 'pass') => ({ 'docs/test-results.csv': csv(`a,${ago(ms)},9.0,1,${result}`, 'b,0,0,0,') });
   for (const [mine, code] of [

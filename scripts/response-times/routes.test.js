@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { listEndpoints } = require('./routes');
-const { FILE, ROOT, formatCsv, parseCsv, renew } = require('./update');
+const { FILE, ROOT, formatCsv, readRows, renew } = require('./update');
 
 const ALLOWLIST = `
 export const CACHE_PREFIXES = [
@@ -77,11 +77,11 @@ test('takes no path from a comment', () => {
 });
 
 test('has a row in docs/response-times.csv for every endpoint of the code and no other', () => {
-  const text = fs.readFileSync(FILE, 'utf8');
+  const rows = readRows(FILE);
 
   assert.equal(
-    formatCsv(renew(parseCsv(text), listEndpoints(ROOT), []).rows),
-    text,
+    formatCsv(renew(rows, listEndpoints(ROOT), []).rows),
+    formatCsv(rows),
     'run node scripts/response-times/update.js',
   );
 });

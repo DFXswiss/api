@@ -1,7 +1,8 @@
 'use strict';
 
 /*
- * Judges docs/response-times.csv against the routes of the code. It reads files only and measures nothing.
+ * Judges docs/response-times.csv, with the entries beside it (scripts/heavy-runs/entries.js), against the routes of the
+ * code. It reads files only and measures nothing.
  *
  *   node scripts/response-times/check.js [--root <directory>]         the report; exit 0 passed, 1 red, 2 not judged
  *   node scripts/response-times/check.js --base <commit>              the endpoints the change since <commit> touches
@@ -17,8 +18,8 @@
  * the light check `test` runs it with --base for a pull request.
  */
 
-const fs = require('node:fs');
 const path = require('node:path');
+const { TIMES, readList } = require('../heavy-runs/entries');
 const { ignoreText, ignoresOf, isHeader } = require('../heavy-runs/run');
 const { listEndpoints } = require('./routes');
 const { BOUND_MS, HEADER, ROOT, byPath } = require('./update');
@@ -136,10 +137,7 @@ function judgeRoot(root, now = Date.now()) {
   return judge(readCsv(root), listEndpoints(root), now);
 }
 
-function readCsv(root) {
-  const file = path.join(root, 'docs', 'response-times.csv');
-  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : `${HEADER}\n`;
-}
+const readCsv = (root) => readList(TIMES, path.join(root, 'docs', 'response-times.csv'));
 
 // The endpoints the working tree of `root` touches since it left `base`, and what of them it has not renewed.
 function judgeChange(root, base, now = Date.now()) {

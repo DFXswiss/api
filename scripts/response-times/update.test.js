@@ -11,10 +11,12 @@ const {
   FILE,
   ROOT,
   byPath,
+  formatCsv,
   formatDuration,
   main,
   parseCsv,
   parseRecords,
+  readRows,
   renew,
   summarize,
 } = require('./update');
@@ -23,6 +25,8 @@ const HEADER = 'endpoint,duration_ms,measured_at,ignored_until';
 const ENDPOINTS = ['POST /v1/b', 'GET /v1/b', 'GET /v1/a/{id}'];
 const T1 = '2026-01-01T00:00:00.001Z';
 const T2 = '2026-01-01T00:00:00.002Z';
+
+const listOf = (file) => formatCsv(readRows(file));
 
 // Runs the script on a file of its own and gives its content, output and exit code.
 function run({ before, input, args, endpoints = ENDPOINTS }) {
@@ -38,7 +42,7 @@ function run({ before, input, args, endpoints = ENDPOINTS }) {
       endpoints,
       log: (line) => output.push(line),
     });
-    return { code, output, text: fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined };
+    return { code, output, text: fs.readdirSync(directory).some((name) => /^response-times/.test(name)) ? listOf(file) : undefined };
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -204,6 +208,11 @@ describe('renewing the file', () => {
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }
+  });
+
+  test('prints the list with its entries', () => {
+    const before = csv('GET /v1/a/{id},0,0', 'GET /v1/b,0,0', 'POST /v1/b,0,0');
+    assert.deepEqual(run({ before, args: ['--show'] }).output, [before.trimEnd()]);
   });
 
   test('changes nothing when it runs again', () => {
@@ -372,7 +381,7 @@ test('reads records from stdin', () => {
     const result = spawnSync(process.execPath, ['-e', code, file], { cwd: __dirname, input, encoding: 'utf8' });
 
     assert.equal(result.stderr, '');
-    assert.equal(fs.readFileSync(file, 'utf8'), csv(`GET /v1/b,5.0,${T1}`));
+    assert.equal(listOf(file), csv(`GET /v1/b,5.0,${T1}`));
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -392,8 +401,8 @@ test('two runs at once each renew their own row', async () => {
       }),
     );
 
-    assert.equal(fs.readFileSync(file, 'utf8'), csv(...endpoints.map((endpoint) => `${endpoint},5.0,${T1}`)));
-    assert.deepEqual(fs.readdirSync(directory), ['response-times.csv']);
+    assert.equal(listOf(file), csv(...endpoints.map((endpoint) => `${endpoint},5.0,${T1}`)));
+    assert.deepEqual(fs.readdirSync(directory), ['response-times']);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

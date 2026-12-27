@@ -8,7 +8,11 @@ The rule is defined once, in DFXswiss/agent:
 [What a pull request tests and measures](https://github.com/DFXswiss/agent/blob/develop/images/harness/RULES.md#what-a-pull-request-tests-and-measures).
 Here it means:
 
-- The list of the endpoints is `docs/response-times.csv`.
+- The list of the endpoints is `docs/response-times.csv` with the entries in
+  `docs/response-times/`. A renewed row is a new file there, so two pull
+  requests that renew one row do not conflict
+  ([README](docs/response-times/README.md));
+  `node scripts/response-times/update.js --show` prints the list.
   `node scripts/response-times/check.js` names the rows that are due for a
   release, with `--base origin/develop` those of a change; the light check
   `test` runs the latter and `Release source branch` the former.
@@ -114,7 +118,11 @@ For the heavy test runs the rule stands in
 [DFXswiss/agent](https://github.com/DFXswiss/agent/blob/develop/images/harness/RULES.md#what-a-pull-request-tests-and-measures).
 Only here:
 
-- List: `docs/test-results.csv`. Definition of the runs: `test/heavy-runs.json`;
+- List: `docs/test-results.csv` with the entries in `docs/test-results/`, which
+  work like those of the response times ([README](docs/test-results/README.md));
+  `node scripts/heavy-runs/enter.js --show` prints it. Definition of the runs:
+  `test/heavy-runs.json`; after a run is added or removed there,
+  `node scripts/heavy-runs/enter.js --rows` gives the list its rows;
   the arm `heavy_runs` of `test/test-a38-guard.sh` fails when a heavy test
   belongs to no run or a file of `src/` to no topic and is not `central`.
 - Start: `node scripts/heavy-runs/run.js 'db routes pg'`. It needs
