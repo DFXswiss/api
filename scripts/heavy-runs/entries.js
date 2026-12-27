@@ -123,8 +123,10 @@ function decide(form, held, entries) {
     Number(!a.file) - Number(!b.file) ||
     compare(a.file, b.file);
   const run =
-    maxBy(timed.filter(({ at }) => at !== -Infinity), byRun) ??
-    (own ? { file: '', values: own } : { file: live.at(-1).file, values: form.never });
+    maxBy(
+      timed.filter(({ at }) => at !== -Infinity),
+      byRun,
+    ) ?? (own ? { file: '', values: own } : { file: live.at(-1).file, values: form.never });
   used.push(run.file);
 
   const says = timed.filter(
@@ -163,7 +165,11 @@ function merge(form, base, files) {
 // The rows of a CSV text. One with another number of columns and a name that stands twice are left out.
 function rowsIn(form, text) {
   const width = widthOf(form);
-  const lines = text.split('\n').slice(1).filter(Boolean).map((line) => line.split(','));
+  const lines = text
+    .split('\n')
+    .slice(1)
+    .filter(Boolean)
+    .map((line) => line.split(','));
   const count = new Map();
   for (const [name] of lines) count.set(name, (count.get(name) ?? 0) + 1);
   return new Map(
@@ -254,8 +260,15 @@ function csvLineOf(form, line) {
 
 const superseded = (form, base, files) => {
   const { used } = merge(form, base, files);
-  const isShort = (file) => files.get(file).split('\n').every((line) => Buffer.byteLength(line) + 1 < PIECES);
-  return [...files.keys()].sort().filter((file) => !used.has(file) && isShort(file)).slice(0, TIDIED);
+  const isShort = (file) =>
+    files
+      .get(file)
+      .split('\n')
+      .every((line) => Buffer.byteLength(line) + 1 < PIECES);
+  return [...files.keys()]
+    .sort()
+    .filter((file) => !used.has(file) && isShort(file))
+    .slice(0, TIDIED);
 };
 
 // The texts of new entries by their names, each later than every one before it, so that of two calls in one second the
@@ -315,4 +328,18 @@ function write(form, file, text, now = Date.now()) {
   for (const name of superseded(form, base, new Map([...files, ...added]))) fs.rmSync(path.join(folder, name));
 }
 
-module.exports = { PIECES, TESTS, TIDIED, TIMES, csvLineOf, folderOf, isPartOf, lineOf, listAt, mergedText, readList, rowsIn, write };
+module.exports = {
+  PIECES,
+  TESTS,
+  TIDIED,
+  TIMES,
+  csvLineOf,
+  folderOf,
+  isPartOf,
+  lineOf,
+  listAt,
+  mergedText,
+  readList,
+  rowsIn,
+  write,
+};

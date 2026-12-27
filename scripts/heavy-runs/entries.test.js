@@ -6,7 +6,20 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { describe, test } = require('node:test');
-const { PIECES, TESTS, TIDIED, TIMES, csvLineOf, folderOf, lineOf, listAt, mergedText, readList, rowsIn, write } = require('./entries');
+const {
+  PIECES,
+  TESTS,
+  TIDIED,
+  TIMES,
+  csvLineOf,
+  folderOf,
+  lineOf,
+  listAt,
+  mergedText,
+  readList,
+  rowsIn,
+  write,
+} = require('./entries');
 
 const ROOT = path.join(__dirname, '..', '..');
 const START = Date.parse('2026-01-24T08:00:00Z');
@@ -66,7 +79,10 @@ function repository(t, { form, run }) {
     },
   };
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${[form.header, ...['a', 'b', 'c'].map((name) => [name, ...run(0)].join(','))].join('\n')}\n`);
+  fs.writeFileSync(
+    file,
+    `${[form.header, ...['a', 'b', 'c'].map((name) => [name, ...run(0)].join(','))].join('\n')}\n`,
+  );
   git('init', '-q', '-b', 'develop');
   commit();
   return list;
@@ -123,8 +139,15 @@ for (const kind of KINDS) {
       const prepare = (list) => {
         list.enter(2, { a: run(1, true, UNTIL) });
         list.commit();
-        for (const [name, minutes] of [['one', 10], ['two', 20]]) {
-          list.branch(name, () => list.enter(minutes, { a: run(1, true) }), () => list.enter(minutes + 1, { a: run(1, true, UNTIL) }));
+        for (const [name, minutes] of [
+          ['one', 10],
+          ['two', 20],
+        ]) {
+          list.branch(
+            name,
+            () => list.enter(minutes, { a: run(1, true) }),
+            () => list.enter(minutes + 1, { a: run(1, true, UNTIL) }),
+          );
         }
       };
       inBothOrders(t, prepare, (rows) => assert.deepEqual(rows.get('a'), run(1, true, UNTIL)));
@@ -199,7 +222,12 @@ for (const kind of KINDS) {
 
 const entry = (minutes, form, rows, mark = '00000000') => {
   const name = `${iso(minutes).slice(0, 19).replace(/[-:]/g, '')}Z-${mark}.csv`;
-  return [name, `${Object.entries(rows).map(([row, values]) => lineOf(form, mark, row, values)).join('\n')}\n`];
+  return [
+    name,
+    `${Object.entries(rows)
+      .map(([row, values]) => lineOf(form, mark, row, values))
+      .join('\n')}\n`,
+  ];
 };
 const [{ run: ran }, { run: timed }] = KINDS;
 
@@ -217,7 +245,10 @@ test('of two runs of one time the worse one stays, and one of a clock that is ah
   assert.equal(mergedText(TESTS, text, new Map([good, bad])), `${text}a,${ran(1, true)}\n`);
   const slow = [90, 8].map((ms, index) => entry(2, TIMES, { a: [`${ms}.0`, iso(1), ''] }, `0000000${index}`));
   assert.equal(mergedText(TIMES, `${TIMES.header}\n`, new Map(slow)), `${TIMES.header}\na,90.0,${iso(1)},\n`);
-  assert.equal(mergedText(TESTS, `${text}a,${ran(0)}\n`, new Map([entry(1, TESTS, { a: ran(60) })])), `${text}a,${ran(0)}\n`);
+  assert.equal(
+    mergedText(TESTS, `${text}a,${ran(0)}\n`, new Map([entry(1, TESTS, { a: ran(60) })])),
+    `${text}a,${ran(0)}\n`,
+  );
 });
 
 test('refuses an entry of another form or name and a row twice in one', () => {
@@ -241,14 +272,18 @@ test('leaves every line no entry names as it is, and at its place', () => {
   assert.equal(mergedText(TESTS, text, files), `${TESTS.header}\n\nx,1\na,${run}\n\nb,${run}\nc,${run}\n`);
 });
 
-test('git ignores no entry, and every name of the two lists keeps its line short', () => {
+test('git ignores no entry, and every name of the two lists keeps its line short', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'entries-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  fs.copyFileSync(path.join(ROOT, '.gitignore'), path.join(root, '.gitignore'));
   for (const [form, list] of [
     [TESTS, 'docs/test-results.csv'],
     [TIMES, 'docs/response-times.csv'],
   ]) {
     const file = `${folderOf(list)}/20260124T080000Z-00000000.csv`;
-    const ignored = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8').split('\n');
-    assert.ok(!ignored.some((line) => line && path.matchesGlob(file, line.replace(/\/$/, '/**'))), file);
+    // Exit code 1: no rule ignores it.
+    assert.throws(() => execFileSync('git', ['check-ignore', '-q', file], { cwd: root }), { status: 1 }, file);
     for (const [name, values] of rowsIn(form, readList(form, path.join(ROOT, list)))) {
       assert.ok(Buffer.byteLength(lineOf(form, '00000000', name, values.with(-1, ''))) + 1 < PIECES, name);
     }
