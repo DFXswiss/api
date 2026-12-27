@@ -1,7 +1,9 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { describe, test } = require('node:test');
 const { REPORT } = require('../heavy-runs/run');
@@ -9,6 +11,46 @@ const { listEndpoints } = require('./routes');
 const { BOUND_MS, FILE, ROOT, parseRecords } = require('./update');
 
 const { lists, setup } = JSON.parse(fs.readFileSync(path.join(ROOT, '.agent', 'measuring.json'), 'utf8'));
+
+// Runs the setup for entering results in a VM that has Node.js 99 first on PATH, where the package gives `installed`:
+// the stand-in of `ln` puts that version where the script puts its links. Gives the exit code and the version the
+// commands after the setup find.
+function setUp(installed) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'measuring-setup-'));
+  try {
+    const local = path.join(directory, 'local');
+    const node = (version) => `#!/bin/sh\necho ${version}\n`;
+    const files = {
+      'bin/apt-get': '#!/bin/sh\n',
+      'bin/curl': '#!/bin/sh\n',
+      'bin/ln': `#!/bin/sh\n[ "$*" = "-sf /usr/bin/node /usr/bin/npm /usr/bin/npx /usr/local/bin/" ] && cp "${directory}/package/node" "${local}/node"\n`,
+      'local/node': node('v99.0.0'),
+      'package/node': node(installed),
+    };
+    for (const [name, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(directory, name)), { recursive: true });
+      fs.writeFileSync(path.join(directory, name), text, { mode: 0o755 });
+    }
+    const env = { PATH: `${path.join(directory, 'bin')}:${local}:/usr/bin:/bin`, KIND: 'enter' };
+    const [shell, script] = setup.split(' ');
+    const { status } = spawnSync(shell, [script], { cwd: ROOT, env });
+    return { status, version: spawnSync('node', ['--version'], { env, encoding: 'utf8' }).stdout.trim() };
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+describe('the setup of the VM', () => {
+  const major = Number(/^>=(\d+) /.exec(require('../../package.json').engines.node)[1]);
+
+  test('gives every later command the version of package.json, whatever the VM has', () => {
+    assert.deepEqual(setUp(`v${major}.1.0`), { status: 0, version: `v${major}.1.0` });
+  });
+
+  test('refuses another version', () => {
+    for (const version of [`v${major + 1}.0.0`, `v${major}0.0.0`]) assert.notEqual(setUp(version).status, 0, version);
+  });
+});
 
 describe('.agent/measuring.json', () => {
   test('names the two lists and scripts of this repository', () => {
