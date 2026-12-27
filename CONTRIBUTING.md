@@ -22,6 +22,10 @@ Here it means:
   `ignored_until`). Set and end it with
   `node scripts/response-times/update.js --ignore '<endpoint>' 2027-01-10T00:00:00Z`
   and `--unignore '<endpoint>'`.
+- `.agent/measuring.json` tells the nightly measuring run of agent.dfx.swiss how
+  to renew this list and `docs/test-results.csv`. It names only the commands of
+  this file; a change of their output or of what they need changes it and
+  `scripts/measuring-setup.sh` as well.
 
 ## Deviating From These Rules
 
