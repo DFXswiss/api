@@ -257,32 +257,57 @@ function readList(form, file) {
   return mergedText(form, text, files);
 }
 
-function isEntry(form, file, text) {
+function isNamed(file) {
   try {
-    enteredAt(file);
-    return Boolean(read(form, file, text));
+    return Boolean(enteredAt(file));
   } catch {
     return false;
   }
 }
 
+// The lines of an entry that can be read, each name once.
+function readableIn(form, text) {
+  const names = new Set();
+  const isNew = (name) => !names.has(name) && names.add(name);
+  return text
+    .split('\n')
+    .filter((line) => rowOf(form, line) && isNew(rowOf(form, line).name))
+    .join('\n');
+}
+
+// The lines of all entries at a commit, each with the name of its file.
+function linesAt(git, commit, folder) {
+  // Without what the settings of a person may add to a line.
+  const plain = ['--text', '--no-color', '--no-line-number', '--no-column'];
+  try {
+    const found = git('grep', ...plain, '-z', '-e', '', commit, '--', `:(glob)${folder}/*.csv`);
+    return found
+      .split('\n')
+      .filter(Boolean)
+      .map((entry) => entry.split('\0'))
+      .map(([place, line]) => [path.posix.basename(place), line]);
+  } catch (error) {
+    // Every entry is empty.
+    if (error.status === 1) return [];
+    throw error;
+  }
+}
+
 // The same at a commit, for `file` as its path in the repository; empty when the commit has no such list. `git` runs a
-// command of git in the repository. With `isPast` an entry nobody can read is left out, because a later commit may have
-// removed it; else it is an error as in `readList`.
+// command of git in the repository. With `isPast` a line of an entry nobody can read, and an entry with a wrong name, is
+// left out, because a later commit may have repaired or removed it; else it is an error as in `readList`.
 function listAt(form, git, commit, file, { isPast = false } = {}) {
   const folder = folderOf(file);
   const names = git('ls-tree', '-r', '-z', '--name-only', commit, '--', file, `${folder}/`).split('\0');
-  const files = new Map();
-  if (names.some((name) => name.startsWith(`${folder}/`) && name.endsWith('.csv'))) {
-    // Without what the settings of a person may add to a line.
-    const plain = ['--text', '--no-color', '--no-line-number', '--no-column'];
-    const found = git('grep', ...plain, '-z', '-e', '', commit, '--', `:(glob)${folder}/*.csv`);
-    for (const entry of found.split('\n').filter(Boolean)) {
-      const [place, line] = entry.split('\0');
-      const name = place.slice(place.lastIndexOf('/') + 1);
-      files.set(name, `${files.get(name) ?? ''}${line}\n`);
+  const direct = names.filter((name) => path.posix.dirname(name) === folder && name.endsWith('.csv'));
+  const files = new Map(direct.map((name) => [path.posix.basename(name), '']));
+  const lines = files.size ? linesAt(git, commit, folder) : [];
+  for (const [name, line] of lines) files.set(name, `${files.get(name)}${line}\n`);
+  if (isPast) {
+    for (const [name, entry] of files) {
+      if (isNamed(name)) files.set(name, readableIn(form, entry));
+      else files.delete(name);
     }
-    for (const [name, entry] of files) if (isPast && !isEntry(form, name, entry)) files.delete(name);
   }
   const text = names.includes(file) ? git('show', `${commit}:${file}`) : '';
   return text || files.size ? mergedText(form, text || `${form.header}\n`, files) : '';

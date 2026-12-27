@@ -333,13 +333,15 @@ for (const kind of KINDS) {
       assert.equal(listAt(form, list.git, 'HEAD', LIST), '');
     });
 
-    test('an entry nobody can read is an error, and left out only of a list of the past', (t) => {
+    test('a line nobody can read is an error, and only it is left out of a list of the past', (t) => {
       const list = repository(t, kind);
       list.enter(5, { a: run(4) });
       const text = readList(form, list.file);
       const line = `${lineOf(form, '00000000', 'b', run(5))}\n`;
       for (const [name, entry] of [
         ['other.csv', line],
+        // Its time is no time.
+        ['20260132T080600Z-00000000.csv', line],
         ['20260124T080600Z-00000000.csv', 'x\n'],
       ]) {
         const place = path.join(folderOf(list.file), name);
@@ -350,6 +352,26 @@ for (const kind of KINDS) {
         assert.equal(listAt(form, list.git, 'HEAD', LIST, { isPast: true }), text);
         fs.rmSync(place);
       }
+      // Its other lines stay, of a name that stands twice the first one.
+      const place = path.join(folderOf(list.file), '20260124T080600Z-00000000.csv');
+      fs.writeFileSync(place, `${line}x\n${lineOf(form, '00000000', 'b', run(6))}\n`);
+      list.commit();
+      assert.throws(() => listAt(form, list.git, 'HEAD', LIST), /is no entry/);
+      const past = rowsIn(form, listAt(form, list.git, 'HEAD', LIST, { isPast: true }));
+      fs.writeFileSync(place, line);
+      assert.deepEqual(past, list.rows());
+    });
+
+    test('an empty entry changes nothing, and another error of git stays one', (t) => {
+      const list = repository(t, kind);
+      const text = readList(form, list.file);
+      fs.mkdirSync(folderOf(list.file));
+      fs.writeFileSync(path.join(folderOf(list.file), '20260124T080600Z-00000000.csv'), '');
+      list.commit();
+      assert.equal(readList(form, list.file), text);
+      for (const isPast of [false, true]) assert.equal(listAt(form, list.git, 'HEAD', LIST, { isPast }), text);
+      const git = (...args) => list.git(...args, ...(args[0] === 'grep' ? ['/outside'] : []));
+      assert.throws(() => listAt(form, git, 'HEAD', LIST), { status: 128 });
     });
   });
 }

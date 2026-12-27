@@ -171,6 +171,20 @@ test('a result in an entry counts like one in the list, and one of the base does
   assert.equal(check('--base', 'develop').code, 1);
 });
 
+test('a row of a broken entry is not renewed when the entry is repaired', (t) => {
+  const line = `0000000a,${ago(3000)},9.0,1,pass,,a\n`;
+  const entry = (text) => ({ [`docs/test-results/${ago(3000).replace(/[-:]/g, '')}-0000000a.csv`]: text });
+  for (const isOfBase of [true, false]) {
+    const { check, commit, git } = repository(t);
+    if (isOfBase) git('checkout', '-q', 'develop');
+    commit(entry(`${line}x\n`));
+    if (isOfBase) git('checkout', '-q', '-B', 'feature');
+    commit({ 'src/a/x.ts': '2' });
+    commit(entry(line));
+    assert.match(check('--base', 'develop').text, /- a: not renewed after the last change/);
+  }
+});
+
 test('a red result ignored before its commit stays the one of the branch after a newer green one of the base', (t) => {
   const entry = (ms, mark, result, until = '') => ({
     [`docs/test-results/${ago(ms).replace(/[-:]/g, '')}-${mark}.csv`]: `${mark},${ago(ms)},9.0,1,${result},${until},a\n`,
