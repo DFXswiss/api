@@ -3,7 +3,6 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { describe, test } = require('node:test');
 const { REPORT } = require('../heavy-runs/run');
@@ -15,9 +14,10 @@ const { lists, setup } = JSON.parse(fs.readFileSync(path.join(ROOT, '.agent', 'm
 // Runs the setup for entering results in a VM that has Node.js 99 first on PATH, where the package gives `installed`:
 // the stand-in of `ln` puts that version where the script puts its links. Gives the exit code and the version the
 // commands after the setup find. PATH holds the stand-ins and the helpers named here alone, so a stand-in that cannot be
-// run ends the setup with an error and never reaches a command of the system.
+// run ends the setup with an error and never reaches a command of the system. The directory lies in /tmp and not where
+// TMPDIR says: a colon there would add places to PATH, and other characters would be read by the shell of a stand-in.
 function setUp(installed) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'measuring-setup-'));
+  const directory = fs.mkdtempSync('/tmp/measuring-setup-');
   try {
     const local = path.join(directory, 'local');
     const node = (version) => `#!/bin/sh\necho ${version}\n`;
