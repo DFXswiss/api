@@ -548,7 +548,9 @@ scope excludes `staging` and `main`, `a38.exclude` in
 `.github/pr-guard.json`), and marking it Ready starts no run. The order is: a person
 closes and reopens the release pull request after the bot's last head; a real
 `success` run of `test` on the head is awaited, the pull request is marked
-Ready and merged under the merge conditions below (`staging` → `main` only
+Ready and merged under the merge conditions of the A38 method
+([Ready and who merges](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#ready-and-who-merges))
+(`staging` → `main` only
 by a person).
 
 A slow job is made faster, not given a higher limit. Each pushed branch has
@@ -647,9 +649,10 @@ This repository follows the A38 test and review protocol: the standard's
 section "Test and review protocol" ([docs/a38.md](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#test-and-review-protocol))
 and its ADR-1065 in `DFXswiss/agent`. This section is a pointer to that
 protocol with this repository's row, not a copy of it. The protocol
-complements the rules of this file and replaces none: "No CI before
-Review 1" and "a heavy suite starts only by hand" (CI start rule, above)
-hold exactly as written.
+complements the rules of this file and replaces none: when the light checks
+and the heavy suites start stays as the A38 method defines it
+([Start and budget of the checks](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#start-and-budget-of-the-checks))
+and the CI start rule above applies it.
 
 | Repository | Branches | Light checks of a feature pull request and their touched-test selector | Heavy suites (by hand; mandatory in stage 3) | Stage 3 heavy suites enforced by |
 | --- | --- | --- | --- | --- |
@@ -991,42 +994,20 @@ Where two rules meet (each kept):
 
 ## PR description form
 
-Every pull request text starts with a short summary in English and the same
-summary in German, at most four sentences per language. Both blocks are
-required, also in a draft and in a pull request that changes only Markdown. The
-rest goes in `<details>`.
+The text of a pull request is defined in the A38 method:
+[Pull request text and notes](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#pull-request-text-and-notes).
+Local facts:
 
-- `EN:` comes first, then a blank line, then `DE:`. Each label starts its line,
-  once, in bold or plain, with its text behind it or on the next line.
-- The `DE:` block says the same as the `EN:` block in natural German with
-  correct umlauts, not word for word.
-- A pull request without both blocks is not ready. The task that owns the pull
-  request adds a missing block on the spot; it is no review finding, and it
-  alone holds no merge.
 - Leave a blank line after `</summary>` so GitHub renders Markdown inside the
   details.
-
-The same rule in the two lines the pull request text checks read:
+- The platform reads the next two lines from this file, so they stay word for
+  word:
 
 Visible summary: at most four sentences of English, then at most four sentences of German, labeled `EN:` / `DE:` on their own lines.
 Required summary: both `EN:` and `DE:`, in every pull request, also a Markdown-only one and a draft.
 
-```
-**EN:** <what the change does, in plain sentences>
-
-**DE:** <the same in German>
-
-<details>
-<summary>Details</summary>
-
-Full explanation.
-
-</details>
-```
-
-The text of a pull request, the language of everything in this repository and the wording of its rules follow the A38
-method ([Pull request text and notes](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#pull-request-text-and-notes),
-[Language](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#language)). The
+The language of everything in this repository and the wording of its rules follow the A38
+method ([Language](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#language)). The
 only exceptions to the language and the wording are the required `DE:` block of a pull request text, which is
 the German summary only (also in the release pull requests that
 `.github/workflows/auto-release-pr.yaml` opens), and the sentences that `test/test-a38-guard.sh` requires word for word (for example
@@ -1589,7 +1570,9 @@ Deviations of today's state from this flow, outside this repository's files:
 
 - The workflows run only while GitHub Actions are enabled for this repository.
   While they are disabled, no check runs, so no pull request meets the merge
-  conditions above, no release pull request is opened, and no image tag is
+  conditions of the A38 method
+  ([Ready and who merges](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#ready-and-who-merges)),
+  no release pull request is opened, and no image tag is
   published, so no test on Develop or Staging is possible.
 - Each image workflow notifies the deployment environment only while
   `DISPATCH_TOKEN` and `DISPATCH_REPO` are set; otherwise it ends green with a
