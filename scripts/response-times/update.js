@@ -275,7 +275,8 @@ function main(args, { file = FILE, endpoints = listEndpoints(ROOT), log = consol
         log(`${skipped.slow} of those not taken took longer than ${BOUND_MS} ms, open streams not counted`);
     }
     if (isIntoFile) fold(TIMES, file, after);
-    else write(TIMES, file, after, now);
+    // The time after the reading: a record more than five minutes ahead of its entry would count as none.
+    else write(TIMES, file, after, read);
     return 0;
   };
   return isCheck ? run() : locked(file, run);

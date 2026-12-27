@@ -224,11 +224,12 @@ const folderOf = (file) => file.replace(/\.csv$/, '');
 const isPartOf = (file) => (changed) => changed === file || changed.startsWith(`${folderOf(file)}/`);
 
 // The text of the list `file`, a missing one as a file without a row, and those of its entries by their names. A reader
-// holds no lock, so it reads again when a call added or removed an entry meanwhile.
+// holds no lock, so it reads again when a call added or removed an entry meanwhile. A file in place of the folder holds
+// no entries.
 function held(form, file) {
   const folder = folderOf(file);
   const listed = () =>
-    fs.existsSync(folder)
+    fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory()
       ? fs
           .readdirSync(folder)
           .filter((name) => name.endsWith('.csv'))

@@ -192,6 +192,19 @@ for (const kind of KINDS) {
       assert.throws(() => list.rows(), /cannot be read/);
     });
 
+    test('a file in place of the folder holds no entries, and another read error is named at once', (t) => {
+      const list = repository(t, kind);
+      const folder = folderOf(list.file);
+      fs.writeFileSync(folder, 'x\n');
+      assert.equal(readList(form, list.file), fs.readFileSync(list.file, 'utf8'));
+      fs.rmSync(folder);
+      fs.mkdirSync(path.join(folder, '20260124T080000Z-00000000.csv'), { recursive: true });
+      const { mock } = t.mock.method(fs, 'readdirSync');
+      assert.throws(() => list.rows(), { code: 'EISDIR' });
+      assert.equal(mock.callCount(), 1);
+      t.mock.restoreAll();
+    });
+
     test('a newer failure stays, and an ignored time with it', (t) => {
       const prepare = (list) => {
         list.branch('one', () => list.enter(21, { a: run(20, true, UNTIL) }));

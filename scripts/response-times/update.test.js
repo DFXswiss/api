@@ -231,6 +231,19 @@ describe('renewing the file', () => {
     assert.throws(() => run({ before, args: ['--check', '--into-file'] }), /no other option/);
   });
 
+  test('enters a record of a request long after the start, while the input was still open', (t) => {
+    let calls = 0;
+    t.mock.method(Date, 'now', () => Date.parse(calls++ ? '2026-01-01T00:20:00Z' : '2026-01-01T00:00:00Z'));
+    const measuredAt = '2026-01-01T00:10:00.000Z';
+    const { text } = run({
+      before: csv(`GET /v1/b,7.0,${T1}`),
+      input: `response-time ${measuredAt} 250.0ms 200 GET /v1/b`,
+      endpoints: ['GET /v1/b'],
+    });
+
+    assert.equal(text, csv(`GET /v1/b,250.0,${measuredAt}`));
+  });
+
   test('changes nothing when it runs again', () => {
     const input = `response-time ${T1} 100.04ms 200 GET /v1/b\n`;
     const first = run({ input });
