@@ -77,6 +77,7 @@ export class BackendForwardService {
     const startedAt = Date.now();
     let attempt = 0;
     let isRetry = false;
+    let isLastAttempt = false;
     let retryTimer: NodeJS.Timeout | undefined;
     // Set before p.destroy() cuts the upstream request for a client that went
     // away, so the "socket hang up" it then reports is not logged as an error.
@@ -122,9 +123,13 @@ export class BackendForwardService {
         }
         // ECONNREFUSED means no byte reached the backend, so a bodyless
         // GET/HEAD/OPTIONS is sent again while the backend restarts.
+        // The attempt at the end of the window is the last one, also when its
+        // timer fires a moment early.
         const remainingMs = this.config.backendRetryWindowMs - (Date.now() - startedAt);
-        if (isRetryable && err.code === 'ECONNREFUSED' && canWrite(res) && remainingMs > 0) {
-          retryTimer = setTimeout(() => sendAgain(false), Math.min(retryDelayMs(attempt), remainingMs));
+        if (isRetryable && err.code === 'ECONNREFUSED' && canWrite(res) && remainingMs > 0 && !isLastAttempt) {
+          const waitMs = Math.min(retryDelayMs(attempt), remainingMs);
+          isLastAttempt = waitMs === remainingMs;
+          retryTimer = setTimeout(() => sendAgain(false), waitMs);
           retryTimer.unref();
           attempt += 1;
           isRetry = true;
