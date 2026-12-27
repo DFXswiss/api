@@ -182,7 +182,7 @@ Items 4 and 5 keep the numbers that workflows and tests name:
      `Release source branch` is a required check of `staging` and `main`,
      and a skipped job would then count as passed and let it through. No
      runner-free way keeps it blocked, so the check runs there fail closed. Nothing else runs on it, with one bounded case:
-     a head that is a case variant of `develop` or `staging` (for example `Develop` into `staging`) passes the job condition of `test`, because GitHub compares strings in expressions without case, and its first step, a case-sensitive bash check, fails it before any checkout. Such a pull request costs only the seconds of the failing first steps of `test` and `Release source branch`, and into `main` (a head `Staging`, or a base `Main`) also the seconds of `release gate`, whose verdict step fails it case-sensitively before it writes a check run, nothing else: no other run follows.
+     a head that is a case variant of `develop` or `staging` (for example `Develop` into `staging`) passes the job condition of `test`, because GitHub compares strings in expressions without case, and its first step, a case-sensitive bash check, fails it before any checkout. Such a pull request costs only the seconds of the failing first steps of `test` and `Release source branch` and of the two report jobs of `test`, and into `main` (a head `Staging`, or a base `Main`) also the seconds of `release gate`, whose verdict step fails it case-sensitively before it writes a check run, nothing else: no other run follows.
 
 Whether a review stays valid at a later head is decided only by
 [the central rule of DFXswiss/agent](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#review-records).
@@ -208,7 +208,7 @@ whose head is `develop`, `staging` or `main` in any case (the run would join
 the push group of that branch). A dispatch is never skipped, because a skipped required check counts as passed.
 When the branch moved between the Hub's check and the dispatch (`inputs.head` is not `github.sha`), the first step of `test`, before any checkout, fails the run: "the branch moved after the gate's check; the new head needs its own dispatch".
 This costs seconds of a runner only in that race; the newer commit needs its own dispatch.
-The failed run starts no further run: no workflow of this repository has a `workflow_run` trigger, so nothing listens to a light run. The accepted cost of the race is exactly one `test` job that takes a runner for a few seconds (its first step fails before any checkout) and a red `test` check on the newer commit until its own dispatch gives the real run.
+The failed run starts no further run: no workflow of this repository has a `workflow_run` trigger, so nothing listens to a light run. The accepted cost of the race is exactly one `test` job that takes a runner for a few seconds (its first step fails before any checkout), its two short report jobs, and a red `test` check on the newer commit until its own dispatch gives the real run.
 
 Where each run takes its workflow file from: a dispatch runs the file of the ref it names, so the Hub's dispatch of `test` runs the `test.yml` of the head branch. The canceller runs the file of the event's commit: on `push` the pushed commit, on `pull_request` closed the pull request's commit as for every `pull_request` event. A branch whose files lack the canceller therefore cancels nothing.
 A pull request's own changes to workflow files take effect before Review 1: the `push` and `pull_request` runs of a commit use the workflow files of that commit, so a commit that adds or changes a workflow with `push` or `pull_request` triggers can start a run that takes a runner before any Review 1 record exists.
@@ -285,22 +285,24 @@ Light checks of this repository:
   GitHub does not count the check runs of a dispatched run on a pull request.
   So the jobs `report-pending` and `report-result` of the same file post the
   result of a dispatched run on its commit as
-  the commit status `test / test (workflow_dispatch)`: `pending` first, the
+  the commit status `test (workflow_dispatch)`: `pending` first, the
   result last, `error` when the run was cancelled. A run of a push or of a
   release pull request has the check run `test`, which counts, and posts no
-  status.
+  status. There the two jobs run for a few seconds and do nothing: skipped,
+  they would leave skipped check runs, and the Hub merges a release only when
+  every check run of its head is a `success`.
 
 **The result of the current head of `develop`.** Every push to `develop`
 starts `test`, and a newer push cancels the run of the older one. The older
 commit then has no result, which holds nothing: only the current head counts,
-and it has a push run of its own. When that run was cancelled, or is red
-because a row of a list was too old and is ignored or renewed by now, a person
-gets a result for the head like this:
+and it has a push run of its own. A head that is red because of a row of a list
+gets green only by the commit that renews or ignores the row, which has a push
+run of its own; a re-run judges the same row again. When the push run of the
+head was cancelled or is missing, a person gets a result like this:
 
-- Re-run the push run: `gh run list --workflow test.yml --branch develop --event push --limit 1`
+- Re-run the cancelled push run: `gh run list --workflow test.yml --branch develop --event push --limit 1`
   names it, `gh run rerun <run id>` starts it again. It gives the check run
-  `test` on the same commit. A renewed row is a new commit with a push run of
-  its own and needs no re-run.
+  `test` on the same commit.
 - When the head has no push run, dispatch one:
   `gh workflow run test.yml --ref develop -f head=<head sha>`. It gives the
   commit status above. Do not dispatch while the push run is in progress: both
@@ -373,7 +375,7 @@ runs before any checkout and fails a dispatch whose `inputs.head` is not
 `github.sha`. That step has exactly the keys `name`, `env` and `run` (no `continue-on-error`, `shell`, `timeout-minutes` or `working-directory`), and neither the job nor the workflow sets `continue-on-error` or `defaults`, so nothing turns its failure into a pass.
 On a `pull_request` event the first step repeats the release check of the job condition in bash, which compares case-sensitively: GitHub compares strings in expressions without case, so a head branch `Develop` or a base `Staging` passes the job condition; the step fails the run before any checkout unless base and head are exactly `staging` and `develop` or `main` and `staging` and the head repository is exactly this repository. The cost of such a case variant is stated in item 5.
 A light job has no `needs`: a dependency that fails or is skipped would skip it, and a skipped required check counts as passed.
-The two report jobs of `test.yml` are no light jobs: `test/ci-start-rule.test.js` pins each as a whole (only on a dispatch, one step, no checkout, only `statuses: write`), and no other job may write commit statuses.
+The two report jobs of `test.yml` are no light jobs: `test/ci-start-rule.test.js` pins each as a whole (the condition of `test`, one step that posts only on a dispatch, no checkout, only `statuses: write`), and no other job may write commit statuses.
 Every job and step condition of every workflow is checked as written, before any normalising: a value with `${{` counts only when it is exactly `${{ … }}`, because a padded or block-scalar template (`"${{ … }} "`, `" ${{ … }}"`, `|` with a template) becomes `format(…)`, which is always true.
 The stable control workflow files are pinned as whole files in `test/ci-start-rule.test.js`: `cancel-light-test.yml` and `release-source-branch.yml`, each by the SHA-256 of its content with whitespace normalised, so any change to them, also of a comment, needs a visible update of that pin in the same pull request; `test.yml` keeps its structural checks.
 The control workflow `release-gate-main.yml` is pinned the same way, and its step's behaviour runs against a fake `gh` in `test/release-gate-main.test.js` with a mutation matrix of its own (`RELEASE_GATE_MATRIX=1 node test/release-gate-main.test.js` prints it).
@@ -466,7 +468,8 @@ ends within ten minutes, together with the runs it starts and the waiting in
 concurrency groups. Each job has a `timeout-minutes` that keeps it there:
 
 - After a Review 1 record the Hub dispatches `test` (3), beside it
-  `report-pending` (1) and after both `report-result` (1): 4 minutes.
+  `report-pending` (1) and after both `report-result` (1): 4 minutes. The two
+  belong to every run of `test` below as well.
 - A release pull request starts `test` (3) and `Release source branch` (5),
   in parallel: 5 minutes.
 - A push to `staging` starts `test` (3; a newer push to the same branch

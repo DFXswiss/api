@@ -17,12 +17,12 @@
     {
       "workflow": ".github/workflows/test.yml",
       "job": "report-pending",
-      "reason": "Posts the commit status test / test (workflow_dispatch) as pending when a dispatched run of test starts. It checks out and tests nothing; it is not an author test."
+      "reason": "Posts the commit status test (workflow_dispatch) as pending when a dispatched run of test starts. It checks out and tests nothing; it is not an author test."
     },
     {
       "workflow": ".github/workflows/test.yml",
       "job": "report-result",
-      "reason": "Posts the result of the job test of a dispatched run as the commit status test / test (workflow_dispatch). It checks out and tests nothing; it is not an author test."
+      "reason": "Posts the result of the job test of a dispatched run as the commit status test (workflow_dispatch). It checks out and tests nothing; it is not an author test."
     },
     {
       "workflow": ".github/workflows/core-publish.yaml",

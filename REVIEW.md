@@ -32,7 +32,7 @@ helper round-trip over 100ms is a red job, not a review note.
   `test` check of another run of the same commit; that does not count. Green means a real `success` run of `test` on the head as its
   newest `test` check, dispatched by the Hub of agent.dfx.swiss or started
   by a person for that head. The pull request shows it as the commit status
-  `test / test (workflow_dispatch)`. A `test` that failed in its first step because
+  `test (workflow_dispatch)`. A `test` that failed in its first step because
   its branch moved after the Hub's check is red, not a defect of the change:
   that head needs its own dispatch. A pull request held Ready whose newest `test` check is skipped must not be merged.
   It first gets a Review 1 record for its head (or a person's dispatch of

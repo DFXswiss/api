@@ -14,7 +14,8 @@
  *
  * The first line of the report is a message of at most 140 characters that holds only fixed words, counts and a time; the rest
  * is Markdown. The job `Release source branch` runs this check for the release pull request into main, on its head;
- * the light check `test` runs it with --base for a pull request.
+ * the light check `test` runs it on develop and for the release pull request into staging, and with --base for a pull
+ * request into develop.
  */
 
 const fs = require('node:fs');

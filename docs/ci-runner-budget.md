@@ -19,7 +19,10 @@ has no run yet: it checks out nothing and judges in well under a minute; while t
 run, and its job fails after at most 300 more seconds if that cancel does not land (job limit 6 minutes). Measure the
 staging push again with its first run. Main is unknown until `core publish` runs on its first push to `main`. A pull request
 into `develop` runs `test` only after Review 1 (131 and 156 s for the two dispatches on
-[#82](https://github.com/DFXswiss/front-api/pull/82); since then two short jobs post its commit status, which a push skips). A head that meets the CI start rule but has no `test` run since
+[#82](https://github.com/DFXswiss/front-api/pull/82)). Since these
+measurements every run of `test` has two more jobs of a few seconds, `report-pending` and `report-result`, with a limit
+of 1 minute each. They are not measured yet; at their limit the develop push above, with two runs of `test`, stays at
+455 s. A head that meets the CI start rule but has no `test` run since
 its Review 1 record is a blocker, not evidence (open for [#98](https://github.com/DFXswiss/front-api/pull/98)).
 The push run tests the pushed commit and the release pull request tests its merge, so both stay.
 

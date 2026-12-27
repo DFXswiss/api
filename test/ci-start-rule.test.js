@@ -442,11 +442,14 @@ const LIGHT_HEAD_RUN = [
 // The jobs that report a dispatched light run as a commit status, because
 // GitHub does not count the check runs of a workflow_dispatch run on a pull
 // request. Jobs of their own, so the light job, which runs the code of the pull
-// request, keeps its read-only token. Each is pinned as a whole: only the
-// dispatch, only statuses: write, one step, no checkout. The result job needs
-// the pending job, so the result is posted last, and it also runs when the
-// light job failed or was cancelled.
-const REPORT_CONTEXT = 'test / test (workflow_dispatch)';
+// request, keeps its read-only token. Each is pinned as a whole: only
+// statuses: write, one step, no checkout. The result job needs the pending job,
+// so the result is posted last, and it also runs when the light job failed or
+// was cancelled. Both run whenever the light job does, and only their step is
+// limited to a dispatch: a skipped job would leave a skipped check run on the
+// head of a release, which the Hub then does not merge. The context is no
+// required check name and does not start with one and ' / '.
+const REPORT_CONTEXT = 'test (workflow_dispatch)';
 const REPORT_RUN = [
   'case "$RESULT" in',
   'pending) state=pending text=running ;;',
@@ -473,18 +476,18 @@ const reportJob = (head, result) => ({
   permissions: { statuses: 'write' },
   'runs-on': 'ubuntu-latest',
   'timeout-minutes': 1,
-  steps: [{ name: 'Post the commit status', env: { GH_TOKEN: '${{ github.token }}', RESULT: result }, run: REPORT_RUN }],
+  steps: [{ name: 'Post the commit status', if: "github.event_name == 'workflow_dispatch'", env: { GH_TOKEN: '${{ github.token }}', RESULT: result }, run: REPORT_RUN }],
 });
 const REPORT_JOBS = {
   'test.yml:report-pending': reportJob(
-    { name: 'report test as pending', if: "github.event_name == 'workflow_dispatch'" },
+    { name: 'report test as pending', if: LIGHT_IF },
     'pending',
   ),
   'test.yml:report-result': reportJob(
     {
       name: 'report the result of test',
       needs: ['report-pending', 'test'],
-      if: "always() && github.event_name == 'workflow_dispatch'",
+      if: `always() && (${LIGHT_IF})`,
     },
     '${{ needs.test.result }}',
   ),
@@ -925,7 +928,7 @@ function check(dir) {
           fail('c', `${key} can take a runner on ${prRelated.join(', ')} of an ordinary pull request without the Review 1 gate`);
           continue;
         }
-        // a report job runs only on the dispatch, so never on a pull request event
+        // a report job runs only when the light job does
         const expected = LIGHT.has(key) ? LIGHT_IF : (REPORT_JOBS[key]?.if ?? RELEASE_ONLY_IF[key]);
         if (RELEASE_FAIL_CLOSED.has(key) && condition === undefined) continue;
         if (expected === undefined || cond !== normalise(expected)) {
@@ -1150,11 +1153,11 @@ function check(dir) {
     const cancellers = Object.entries(CANCELLERS).filter(([, light]) => light === lightFile).map(([c]) => c);
     if (cancellers.length !== 1 || !files.includes(cancellers[0])) fail('g', `${lightFile} needs exactly one canceller workflow`);
   }
-  // b) the report jobs, each as a whole (the run text with whitespace normalised)
+  // b) the report jobs, each as a whole (condition and run text with whitespace normalised)
   for (const [key, expected] of Object.entries(REPORT_JOBS)) {
     const [file, job] = key.split(':');
     const body = parsed[file]?.workflow.jobs?.[job];
-    const actual = body && { ...body, steps: (body.steps ?? []).map((s) => (s.run === undefined ? s : { ...s, run: normalise(s.run) })) };
+    const actual = body && { ...body, if: normalise(body.if ?? ''), steps: (body.steps ?? []).map((s) => (s.run === undefined ? s : { ...s, run: normalise(s.run) })) };
     if (!isDeepStrictEqual(actual, expected)) fail('b', `${key} must be exactly the pinned report job (found ${JSON.stringify(actual)})`);
   }
   // i) the pinned control files, as whole files
@@ -1299,13 +1302,16 @@ const MUTATIONS = [
   { id: 'light-head-step-if-padded', file: 'test.yml', from: '      - name: Require the dispatched head to be the branch head\n', to: '      - name: Require the dispatched head to be the branch head\n        if: " ${{ true }}"\n', rule: 'c' },
   // the jobs that report a dispatched run as a commit status
   { id: 'report-result-missing', file: 'test.yml', from: '  report-result:\n', to: '  report-end:\n', rule: 'b' },
-  { id: 'report-result-only-after-success', file: 'test.yml', from: '    if: always() && github.event_name', to: '    if: github.event_name', rule: 'b' },
+  { id: 'report-result-only-after-success', file: 'test.yml', from: '      always() && ((github.event_name', to: '      ((github.event_name', rule: 'b' },
   { id: 'report-result-not-last', file: 'test.yml', from: 'needs: [report-pending, test]', to: 'needs: [test]', rule: 'b' },
   { id: 'report-checkout', file: 'test.yml', from: '    steps:\n      - name: Post the commit status\n', to: '    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n      - name: Post the commit status\n', rule: 'b' },
   { id: 'report-permissions', file: 'test.yml', from: '      statuses: write\n', to: '      statuses: write\n      contents: write\n', rule: 'b' },
   { id: 'report-context', file: 'test.yml', from: `context="${REPORT_CONTEXT}"`, to: 'context="test"', rule: 'b' },
-  { id: 'report-on-pull-request', file: 'test.yml', from: "    name: report test as pending\n    if: github.event_name == 'workflow_dispatch'\n", to: '    name: report test as pending\n', rule: 'c' },
-  { id: 'cond-report-on-push', file: 'test.yml', from: "    if: always() && github.event_name == 'workflow_dispatch'\n", to: '    if: always()\n', cond: true },
+  { id: 'report-on-pull-request', file: 'test.yml', from: '    name: report test as pending\n    if: >-\n', to: '    name: report test as pending\n    xif: >-\n', rule: 'c' },
+  { id: 'cond-report-any-pull-request', file: 'test.yml', from: '    needs: [report-pending, test]\n    if: >-\n', to: '    needs: [report-pending, test]\n    if: always()\n    xif: >-\n', cond: true },
+  // a job skipped on a push leaves a skipped check run on the head of a release
+  { id: 'cond-report-skipped-on-push', file: 'test.yml', from: '    name: report test as pending\n    if: >-\n', to: "    name: report test as pending\n    if: github.event_name == 'workflow_dispatch'\n    xif: >-\n", cond: true },
+  { id: 'report-posts-on-push', file: 'test.yml', from: "      - name: Post the commit status\n        if: github.event_name == 'workflow_dispatch'\n", to: '      - name: Post the commit status\n', rule: 'b' },
   { id: 'cond-report-failure-green', file: 'test.yml', pairs: [['failure) state=failure', 'failure) state=success'], ['failure) state=failure', 'failure) state=success']], cond: true },
   { id: 'cond-report-lost-result-green', file: 'test.yml', pairs: [['re-run this job."\n          exit 1\n', 're-run this job."\n'], ['re-run this job."\n          exit 1\n', 're-run this job."\n']], cond: true },
   { id: 'statuses-write-elsewhere', file: 'auto-release-pr.yaml', from: 'permissions:\n', to: 'permissions:\n  statuses: write\n', rule: 'l' },
@@ -1645,11 +1651,14 @@ const CONDITION_CASES = [
   ['test.yml', 'test', 'a fork develop -> staging is skipped', prEvent('opened', { base: 'staging', head: 'develop', repo: 'someone/front-api' }), false],
   // GitHub's == ignores case: the job runs, and its first step fails it (case-sensitive bash)
   ['test.yml', 'test', 'head Develop -> staging runs (and fails in its first step)', prEvent('opened', { base: 'staging', head: 'Develop' })],
-  // the report jobs: only a dispatched run, the result also of a cancelled one
+  // the report jobs run exactly when the light job does, so none is skipped beside it
   ...['report-pending', 'report-result'].flatMap((job) => [
     ['test.yml', job, 'a dispatch runs', dispatchEvent('feature-x', HEAD)],
-    ['test.yml', job, 'a push is skipped', pushEvent('develop'), false],
-    ['test.yml', job, 'a release pull request is skipped', prEvent('opened', { base: 'staging', head: 'develop' }), false],
+    ['test.yml', job, 'a push to develop runs', pushEvent('develop')],
+    ['test.yml', job, 'a push to staging runs', pushEvent('staging')],
+    ['test.yml', job, 'the release pull request into staging runs', prEvent('opened', { base: 'staging', head: 'develop' })],
+    ['test.yml', job, 'the release pull request into main runs', prEvent('opened', { base: 'main', head: 'staging' })],
+    ['test.yml', job, 'feature -> staging is skipped', prEvent('opened', { base: 'staging', head: 'feature-x' }), false],
   ]),
   // the release gate of main: the release pull request into main (the verdict
   // job) and a manual run from the default branch (the gate job); nothing else
