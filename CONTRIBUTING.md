@@ -26,6 +26,9 @@ Here it means:
   to renew this list and `docs/test-results.csv`. It names only the commands of
   this file; a change of their output or of what they need changes it and
   `scripts/measuring-setup.sh` as well.
+- A value over 100 ms from the log of Production goes into
+  `docs/production-values.csv` too: that run then keeps its row when a test VM
+  was faster (`node scripts/response-times/update.js --keep-production`).
 
 ## Deviating From These Rules
 
