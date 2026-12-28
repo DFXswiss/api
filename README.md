@@ -6,8 +6,10 @@ Public HTTP layer in front of the DFX backend. Listed routes (`GET`/`HEAD /` 302
 
 The target for customer endpoints is [docs/target.md](docs/target.md). That page does not change the rules on this page. An endpoint follows these rules until it has moved.
 
-Every API call of app.dfx.swiss answers within 100 ms, measured end to end at this process, forwarded calls included,
-without a deadline on the forward path ([docs/100-ms-rule.md](docs/100-ms-rule.md)).
+The 100 ms rule of the A38 method
+([Response times](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#response-times)) is measured end to end at
+this process, forwarded calls included, without a deadline on the forward path
+([docs/100-ms-rule.md](docs/100-ms-rule.md)).
 
 ## Run
 
