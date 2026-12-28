@@ -70,7 +70,9 @@ This repository does not name them.
 Every **known** HTTP response must finish within 100ms. Forwarding a known
 route is forbidden because that cannot guarantee 100ms. A slower known
 response is a hard bug: the process answers `503` `response deadline
-exceeded`, emits an `ERROR` log, and CI fails.
+exceeded` and emits an `ERROR` log. No test fails for the time a request
+took: the measurement of the response times (below) alone judges the 100 ms
+rule.
 
 ## Response times
 

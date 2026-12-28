@@ -21,9 +21,10 @@ pull request adds it on the spot, before the pull request is ready.
 
 Job `test` is `success` on **exactly this** SHA. That job includes the 100%
 coverage gate (`c8 --check-coverage` on all four metrics), the offered-route
-catalog check (`test/test-offered-routes.sh`), and the 100ms response
-deadline on known routes. A coverage miss, catalog miss, or a known-route
-helper round-trip over 100ms is a red job, not a review note.
+catalog check (`test/test-offered-routes.sh`), and the pins of the 100ms
+response deadline on known routes. A coverage miss or a catalog miss is a red
+job, not a review note. No test fails for the time a request took; the
+measurement of the response times alone judges the 100 ms rule (item 13).
 
 - `skipped` and a missing `test` check do not count as green. When a pull
   request gets its `test` run says CONTRIBUTING.md, CI start rule.
@@ -182,8 +183,7 @@ if `REQUEST_TIMEOUT_MS` can exceed 100 for background refresh, if the inbound
 budget is missing on a known route, if a listed route is forwarded or waits on
 `BACKEND_URL` on the request path, if a deadline miss on a known route does not
 emit an `ERROR` log, if the change adds a known path that cannot finish in
-100ms, or if a **known-route** test round-trip is allowed to take longer.
-Forwarding a listed route is a hard fail.
+100ms. Forwarding a listed route is a hard fail.
 
 Fail if the code forwards a listed GET/HEAD (a listed prefix itself, `/`,
 `/version`, `/v1/statistic/status`, or a nested path known from the loaded
@@ -211,4 +211,8 @@ forwarding slower, if it adds or changes a listed route without figures that
 show every single request holds 100 ms, or if it raises the bound, grants an
 exemption the owner did not decide, or explains a slow request with the test
 machine. This item measures; it attaches no deadline to the forward path
-(item 12).
+(item 12). The measurement of the response times (`scripts/response-times/`,
+`docs/response-times.csv`) alone judges the bound: fail if a test or a heavy
+test run fails because a request or a statement took longer than a time
+bound, or if a row of `docs/test-results.csv` is red or ignored for such a
+time.

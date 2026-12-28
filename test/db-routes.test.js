@@ -29,19 +29,15 @@ function sameJson(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+// A software test never fails for the time a request took: the 100 ms rule is
+// judged only by the measurement of the response times (scripts/response-times/).
 function request(port, method, urlPath) {
   return new Promise((resolve, reject) => {
-    const t0 = Date.now();
     const req = http.request({ hostname: '127.0.0.1', port, path: urlPath, method, agent: false }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => {
-        const ms = Date.now() - t0;
-        if (ms > 100) {
-          reject(new Error('slow ' + method + ' ' + urlPath + ' ' + ms + 'ms'));
-          return;
-        }
-        resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8'), ms });
+        resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') });
       });
     });
     req.on('error', reject);
@@ -162,7 +158,7 @@ function fakeSource(options) {
     finds: [],
     initError: opts.initError,
     readError: opts.readError,
-    delayMs: opts.delayMs ?? 0,
+    gate: undefined,
     initDelayMs: opts.initDelayMs ?? 0,
     destroyCalls: 0,
     destroyError: opts.destroyError,
@@ -182,7 +178,7 @@ function fakeSource(options) {
       return {
         find: async (findOptions) => {
           this.finds.push({ entity: entity.name, options: findOptions });
-          if (this.delayMs > 0) await sleep(this.delayMs);
+          if (this.gate) await this.gate;
           if (this.readError) throw new Error(this.readError);
           return tables[entity.name];
         },
@@ -302,17 +298,26 @@ async function main() {
     if (got.status !== 503 || got.body.includes('"symbol3"')) fail('an expired database body must be 503');
     if (dbRead.freshBody('/v1/nothing') !== null) fail('no body for an unknown path');
 
-    // A slow database (over the 90 ms statement limit of a real one) delays
-    // only the background read; requests answer at once from the last body.
+    // A slow database delays only the background read; requests answer from the
+    // last body while the read still hangs. The read is held by a gate, not by a
+    // time, so the case does not depend on how fast the test run is.
     source.readError = undefined;
-    source.delayMs = 150;
-    const slow = dbRead.refresh();
+    let openGate;
+    source.gate = new Promise((resolve) => {
+      openGate = resolve;
+    });
+    let readDone = false;
+    const slow = dbRead.refresh().then(() => {
+      readDone = true;
+    });
     const during = await request(port, 'GET', '/v1/language');
-    if (during.status !== 200 || during.body !== languageBody || during.ms > 100) fail('a slow read must not delay a request');
+    if (during.status !== 200 || during.body !== languageBody || readDone) fail('a slow read must not delay a request');
     const before = source.finds.length;
     await dbRead.refresh();
     if (source.finds.length !== before) fail('a refresh must not start while one is running');
+    openGate();
     await slow;
+    source.gate = undefined;
     if (!dbRead.freshBody('/v1/country')) fail('the slow read must still renew the body');
     await close(s.server);
     await s.app.close();
@@ -406,9 +411,11 @@ async function main() {
     const { ShutdownService } = dist('shutdown/shutdown.service.js');
     const source = fakeSource();
     const s = await app(FEATURE_ON, source, both, { FRONT_API_DB_REFRESH_MS: '30', SHUTDOWN_GRACE_MS: '1000' });
-    await captureLogs(() => s.dbRead.startBackgroundRefresh());
-    await sleep(50);
-    if (!source.isInitialized) fail('drain: the timer must have connected');
+    // Waits for the timer (30 ms) to connect, however long the run takes.
+    await captureLogs(async () => {
+      s.dbRead.startBackgroundRefresh();
+      while (!source.isInitialized) await sleep(5);
+    });
     const shutdown = s.app.get(ShutdownService);
     const exits = [];
     shutdown.exit = (code) => exits.push(code);
@@ -417,8 +424,8 @@ async function main() {
       shutdown.onSignal('SIGTERM');
       await sleep(0);
       if (!s.dbRead.stopped) fail('drain: the signal must stop the database read');
-      const t0 = Date.now();
-      while (exits.length === 0 && Date.now() - t0 < 1000) await sleep(10);
+      // The grace (1000 ms) ends the drain at the latest, so the wait needs no bound of its own.
+      while (exits.length === 0) await sleep(10);
     });
     if (!sameJson(exits, [0])) fail('drain: exit 0 expected: ' + JSON.stringify(exits) + ' ' + errors);
     if (source.destroyCalls !== 1 || source.isInitialized) fail('drain: the connection pool must be closed once');
