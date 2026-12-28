@@ -15,7 +15,8 @@ as well; this page says how this process applies it. DFXswiss/app holds it for i
 1. A call of app.dfx.swiss is measured at this process, the server at `api.dfx.swiss` that receives it: from the
    request line and headers received to the last byte of the answer handed to the transport, every wait included.
 2. A listed route of this process holds it here, as the README says: it is finished from local state within 100 ms,
-   and a slower answer is a hard bug (`503` `response deadline exceeded`, an `ERROR` log, CI fails).
+   and a slower answer is a hard bug (`503` `response deadline exceeded`, an `ERROR` log, a row over the bound in the
+   list of the response times).
 3. A request this process forwards (to `BACKEND_URL`, or `WALLET_API_URL` for `/v1/wallet`) holds the same bound, end
    to end at this process: this process's own share and the upstream's whole work together within 100 ms. This is a
    measure, not a deadline: this process does not cut a forwarded request and attaches no deadline to the forward path
@@ -32,11 +33,18 @@ as well; this page says how this process applies it. DFXswiss/app holds it for i
 
 ## What the rule requires of its enforcement
 
-The rule requires the following. The record of every request exists (below); the test of every request, the metric and
-the alarm are requirements, not things that exist:
+A test of the software and the measurement of the 100 ms rule are two separate things and are never mixed (A38 method,
+[Tests, result lists and coverage](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#tests-result-lists-and-coverage)).
+Here the measurement is `scripts/response-times/` with its list `docs/response-times.csv` (CONTRIBUTING.md, "Affected
+tests and response times"); it alone judges the rule. No test of `test/` and no row of `docs/test-results.csv` fails
+for the time a request or a statement took; a test still pins which timer of the software ends a request, such as the
+deadline of a known route, the cut of a statement or a retry window.
 
-- A timing test in the normal CI that fails when a single request through this process, listed or forwarded, takes
-  longer than 100 ms end to end.
+The rule requires the following. The record of every request exists (below), and the measurement exists with one
+request per row of its list; the full coverage, the metric and the alarm are requirements, not things that exist:
+
+- The measurement covers every single request through this process, listed or forwarded, end to end (today it does
+  not yet cover answers from the database, a `HEAD`, local misses and refusals, or the opening of an event stream).
 - This process records the duration of every request, per route, as point 1 measures it, without bodies, parameters
   or secrets; a metric of these durations and an alarm for every single request over the bound.
 

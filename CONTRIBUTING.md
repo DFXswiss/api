@@ -12,6 +12,17 @@ The rule is defined once, in DFXswiss/agent:
 [What a pull request tests and measures](https://github.com/DFXswiss/agent/blob/develop/images/harness/RULES.md#what-a-pull-request-tests-and-measures).
 Here it means:
 
+- The tests of the software and the measurement of the 100 ms rule are
+  separate. No test of `test/`, `scripts/` or `packages/core`, and no run of
+  `test/heavy-runs.json`, fails because a request or a statement took longer
+  than a time bound; a row of `docs/test-results.csv` is never red or ignored
+  for such a time. The measurement below alone judges the rule, and a time
+  over 100 ms stands only in its list. A test may still pin which timer of
+  the software ends a request (the deadline of a known route, the cut of a
+  statement, a retry window, the shutdown grace) with a lower bound, its log
+  line or the recorded timer, never with an upper bound on elapsed time. A
+  watchdog of several seconds that names an event that never arrives (a
+  stream event, a child process that hangs) only replaces a hang of the job.
 - The list of the endpoints is `docs/response-times.csv` with the entries in
   `docs/response-times/`. A renewed row is a new file there, so two pull
   requests that renew one row do not conflict
@@ -1295,9 +1306,11 @@ absent).
 `test/test-server.sh` pins `MAX_RESPONSE_MS = 100`, the inbound deadline on
 known routes, that known routes are not forwarded, that unknown routes are
 forwarded and belong to the upstream HTTP backend, the `ERROR` log, and the
-background outbound cap. The Node suite
-rejects any **known-route** helper round-trip over 100ms. A miss is a red
-`test` job, not a review note.
+background outbound cap. These pins check what the software does; no test
+fails for the time a request, a statement or any other work took. How long a
+request takes is judged only by the measurement of the response times and its
+list ("Affected tests and response times"), never by a test or a heavy test
+run.
 
 Every path this process answers itself also needs **frontend E2E** coverage:
 a real UI flow that hits that function, listed in `offered-routes.json`.
