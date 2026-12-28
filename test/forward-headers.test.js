@@ -296,11 +296,23 @@ function sendAfterEnd(server, port, head, part, rest) {
 async function unreadClosingCheck(server, port, target, version, own, status, body) {
   const label = `forward_headers: ${target} HTTP/${version} ${own.trim()} closing answer ${status}`;
   const head = `POST ${PATHS[target]} HTTP/${version}\r\nHost: front\r\n${own}Content-Length: 300000\r\n\r\n`;
-  const got = await sendAfterEnd(server, port, head, 'x'.repeat(1000), 'x'.repeat(299000)).catch((err) =>
-    fail(`${label}: ${err.message}`),
-  );
+  // The close must come from the rest of the body, not from the rest limit
+  // (REST_LIMIT_MS, 2000 ms, src/http/forward-send.ts): the timer of that limit
+  // is recorded instead of judging how long the close took.
+  const setTimer = global.setTimeout;
+  let restLimitFired = false;
+  global.setTimeout = (run, ms, ...args) =>
+    setTimer(ms === 2000 ? (...runArgs) => ((restLimitFired = true), run(...runArgs)) : run, ms, ...args);
+  let got;
+  try {
+    got = await sendAfterEnd(server, port, head, 'x'.repeat(1000), 'x'.repeat(299000)).catch((err) =>
+      fail(`${label}: ${err.message}`),
+    );
+  } finally {
+    global.setTimeout = setTimer;
+  }
   if (!got.text.startsWith(`HTTP/1.1 ${status} `) || !got.text.includes(body)) fail(`${label}: ${got.text}`);
-  if (got.openMs > 1000) fail(`${label}: closed only ${got.openMs}ms after the rest`);
+  if (restLimitFired) fail(`${label}: closed by the rest limit, not after the rest`);
 }
 
 // An early answer that closes the connection reaches the client with its end at
@@ -342,7 +354,8 @@ async function restLimitCheck(server, port) {
   answerEarly = null;
   const openMs = (await closed) - endedAt;
   client.destroy();
-  if (openMs < 1500 || openMs > 4000) fail(`forward_headers: a closing client without the rest was held for ${openMs}ms`);
+  // Lower bound only: a test never fails because the run was slow.
+  if (openMs < 1500) fail(`forward_headers: a closing client without the rest was held for ${openMs}ms`);
 }
 
 // Runs `run` while http.request is replaced for requests to the upstream.

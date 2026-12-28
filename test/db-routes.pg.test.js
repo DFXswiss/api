@@ -165,7 +165,8 @@ async function main() {
     } catch (err) {
       slowError = err;
     }
-    if (!slowError || !/statement timeout/.test(slowError.message)) fail('a statement over 90 ms must be cancelled: ' + (slowError && slowError.message));    let writeError = null;
+    if (!slowError || !/statement timeout/.test(slowError.message)) fail('a statement over 90 ms must be cancelled: ' + (slowError && slowError.message));
+    let writeError = null;
     try {
       await dataSource.query("INSERT INTO language (symbol, name, \"foreignName\") VALUES ('XX', 'x', 'x')");
     } catch (err) {

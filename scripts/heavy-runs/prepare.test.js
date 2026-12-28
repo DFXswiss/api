@@ -96,11 +96,15 @@ test('a stop lets docker make the container, which is then removed', async () =>
 test('a stop ends the step it meets, with everything that step started', async () => {
   const stop = new AbortController();
   const undo = [];
-  const started = Date.now();
+  // The background part leaves a mark when it runs to its end. An unstopped
+  // `sleep 30` would succeed, so the rejection proves the stop, and a missing
+  // mark proves that the stop did not wait for what the step started; how long
+  // it took is no part of the test.
+  const mark = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'prepare-stop-')), 'ran');
   setTimeout(() => stop.abort(), 100);
-  await assert.rejects(prepare({ prepare: 'sleep 30 & sleep 30' }, undo, { root: '/', stop: stop.signal }), /failed/);
+  await assert.rejects(prepare({ prepare: `(sleep 30; touch '${mark}') & sleep 30` }, undo, { root: '/', stop: stop.signal }), /failed/);
+  assert.equal(fs.existsSync(mark), false, 'the stop must not wait for what the step started');
   await assert.rejects(prepare({ prepare: 'true' }, undo, { root: '/', stop: stop.signal }), /aborted/);
-  assert.ok(Date.now() - started < 10_000);
   await cleanUp(undo, assert.fail);
 });
 

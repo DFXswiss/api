@@ -40,10 +40,11 @@ tests and response times"); it alone judges the rule. No test of `test/` and no 
 for the time a request or a statement took; a test still pins which timer of the software ends a request, such as the
 deadline of a known route, the cut of a statement or a retry window.
 
-The rule requires the following. The record of every request and the measurement exist (below and above); the metric
-and the alarm are requirements, not things that exist:
+The rule requires the following. The record of every request exists (below), and the measurement exists with one
+request per row of its list; the full coverage, the metric and the alarm are requirements, not things that exist:
 
-- The measurement covers every single request through this process, listed or forwarded, end to end.
+- The measurement covers every single request through this process, listed or forwarded, end to end (today it does
+  not yet cover answers from the database, a `HEAD`, local misses and refusals, or the opening of an event stream).
 - This process records the duration of every request, per route, as point 1 measures it, without bodies, parameters
   or secrets; a metric of these durations and an alarm for every single request over the bound.
 

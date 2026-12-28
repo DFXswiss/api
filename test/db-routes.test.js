@@ -411,9 +411,11 @@ async function main() {
     const { ShutdownService } = dist('shutdown/shutdown.service.js');
     const source = fakeSource();
     const s = await app(FEATURE_ON, source, both, { FRONT_API_DB_REFRESH_MS: '30', SHUTDOWN_GRACE_MS: '1000' });
-    await captureLogs(() => s.dbRead.startBackgroundRefresh());
-    await sleep(50);
-    if (!source.isInitialized) fail('drain: the timer must have connected');
+    // Waits for the timer (30 ms) to connect, however long the run takes.
+    await captureLogs(async () => {
+      s.dbRead.startBackgroundRefresh();
+      while (!source.isInitialized) await sleep(5);
+    });
     const shutdown = s.app.get(ShutdownService);
     const exits = [];
     shutdown.exit = (code) => exits.push(code);
@@ -422,8 +424,8 @@ async function main() {
       shutdown.onSignal('SIGTERM');
       await sleep(0);
       if (!s.dbRead.stopped) fail('drain: the signal must stop the database read');
-      const t0 = Date.now();
-      while (exits.length === 0 && Date.now() - t0 < 1000) await sleep(10);
+      // The grace (1000 ms) ends the drain at the latest, so the wait needs no bound of its own.
+      while (exits.length === 0) await sleep(10);
     });
     if (!sameJson(exits, [0])) fail('drain: exit 0 expected: ' + JSON.stringify(exits) + ' ' + errors);
     if (source.destroyCalls !== 1 || source.isInitialized) fail('drain: the connection pool must be closed once');

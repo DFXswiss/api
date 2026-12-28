@@ -83,7 +83,6 @@ function close(srv) {
 
 function send(port, method, url, headers) {
   return new Promise((resolve, reject) => {
-    const t0 = Date.now();
     const req = http.request({ hostname: '127.0.0.1', port, path: url, method, headers, agent: false }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
@@ -92,7 +91,6 @@ function send(port, method, url, headers) {
           status: res.statusCode,
           headers: res.headers,
           body: Buffer.concat(chunks).toString('utf8'),
-          ms: Date.now() - t0,
         });
       });
     });
@@ -253,7 +251,8 @@ async function main() {
         const got = await send(port, method, urlPath, {});
         if (seen.length !== before) fail(label + ': a local miss must not reach the backend');
         if (got.status !== 503 || got.headers['x-front-api'] !== 'local') fail(label + ': a local miss must be 503 not served');
-        if (method === 'GET' && !got.body.includes('not served')) fail(label + ': a local miss body must say not served');      }
+        if (method === 'GET' && !got.body.includes('not served')) fail(label + ': a local miss body must say not served');
+      }
     }
   } finally {
     setSwaggerSpec(null);

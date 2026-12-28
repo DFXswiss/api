@@ -19,8 +19,10 @@ Here it means:
   for such a time. The measurement below alone judges the rule, and a time
   over 100 ms stands only in its list. A test may still pin which timer of
   the software ends a request (the deadline of a known route, the cut of a
-  statement, a retry window, the shutdown grace), with a margin far from that
-  timer; it never judges how fast a request or a statement is.
+  statement, a retry window, the shutdown grace) with a lower bound, its log
+  line or the recorded timer, never with an upper bound on elapsed time. A
+  watchdog of several seconds that names an event that never arrives (a
+  stream event, a child process that hangs) only replaces a hang of the job.
 - The list of the endpoints is `docs/response-times.csv` with the entries in
   `docs/response-times/`. A renewed row is a new file there, so two pull
   requests that renew one row do not conflict
