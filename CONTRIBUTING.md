@@ -137,7 +137,9 @@ Only here:
   `node scripts/heavy-runs/enter.js <log>`.
 - Check: `node scripts/heavy-runs/check.js` names the runs that are due for a
   release, with `--base origin/develop` those of a change. They run in the same
-  places as those of the response times ("Affected tests and response times").
+  places as those of the response times ("Affected tests and response times"),
+  but on a pull request into `develop` the verdict is the commit status
+  `heavy test rows` and never turns `test` red.
 - On `develop` a row that is red, missing or too old turns `test` red until it
   is renewed or ignored. That holds the release into `staging`, not a pull
   request into `develop`, so the repair can be merged.
@@ -300,6 +302,14 @@ Light checks of this repository:
   status. There the two jobs run for a few seconds and do nothing: skipped,
   they would leave skipped check runs, and the Hub merges a release only when
   every check run of its head is a `success`.
+- The commit status `heavy test rows` is no light check. On a dispatch
+  elsewhere than `develop`, `test` judges the rows of the heavy test runs the
+  change touches and stays green when one is missing or red; `report-result`
+  posts that verdict as this status, before the result of `test`. It is red
+  until each of these runs has a renewed row that passed or is ignored, and it
+  holds Ready and the merge through the Hub. A list that cannot be judged makes
+  `test` red. When this status could not be posted, the result of `test` is not
+  posted either and stays `pending`; re-run `report-result`.
 
 **The result of the current head of `develop`.** Every push to `develop`
 starts `test`, and a newer push cancels the run of the older one. The older
@@ -384,7 +394,7 @@ runs before any checkout and fails a dispatch whose `inputs.head` is not
 `github.sha`. That step has exactly the keys `name`, `env` and `run` (no `continue-on-error`, `shell`, `timeout-minutes` or `working-directory`), and neither the job nor the workflow sets `continue-on-error` or `defaults`, so nothing turns its failure into a pass.
 On a `pull_request` event the first step repeats the release check of the job condition in bash, which compares case-sensitively: GitHub compares strings in expressions without case, so a head branch `Develop` or a base `Staging` passes the job condition; the step fails the run before any checkout unless base and head are exactly `staging` and `develop` or `main` and `staging` and the head repository is exactly this repository. The cost of such a case variant is stated in item 5.
 A light job has no `needs`: a dependency that fails or is skipped would skip it, and a skipped required check counts as passed.
-The two report jobs of `test.yml` are no light jobs: `test/ci-start-rule.test.js` pins each as a whole (the condition of `test`, one step that posts only on a dispatch, no checkout, only `statuses: write`), and no other job may write commit statuses.
+The two report jobs of `test.yml` are no light jobs: `test/ci-start-rule.test.js` pins each as a whole (the condition of `test`, only steps that post, and only on a dispatch, no checkout, only `statuses: write`), and no other job may write commit statuses.
 Every job and step condition of every workflow is checked as written, before any normalising: a value with `${{` counts only when it is exactly `${{ … }}`, because a padded or block-scalar template (`"${{ … }} "`, `" ${{ … }}"`, `|` with a template) becomes `format(…)`, which is always true.
 The stable control workflow files are pinned as whole files in `test/ci-start-rule.test.js`: `cancel-light-test.yml` and `release-source-branch.yml`, each by the SHA-256 of its content with whitespace normalised, so any change to them, also of a comment, needs a visible update of that pin in the same pull request; `test.yml` keeps its structural checks.
 The control workflow `release-gate-main.yml` is pinned the same way, and its step's behaviour runs against a fake `gh` in `test/release-gate-main.test.js` with a mutation matrix of its own (`RELEASE_GATE_MATRIX=1 node test/release-gate-main.test.js` prints it).
@@ -551,7 +561,7 @@ job and these groups.
 
 The job that runs pull request code (`test`) reads no secret, gets a
 read-only token (`contents: read`) and checks out without persisted
-credentials. The two jobs that post its commit status may write statuses and
+credentials. The two jobs that post its commit statuses may write statuses and
 run no code of the repository; `Release source branch` also has a read-only token, reads no
 secret and checks out without persisted credentials. No workflow starts on
 a comment or on another workflow's run; the Hub of agent.dfx.swiss dispatches
@@ -645,7 +655,7 @@ hold exactly as written.
 
 | Repository | Branches | Light checks of a feature pull request and their touched-test selector | Heavy suites (by hand; mandatory in stage 3) | Stage 3 heavy suites enforced by |
 | --- | --- | --- | --- | --- |
-| `DFXswiss/front-api` | develop, staging, main | `test` (the whole suite; its steps also require an entered result of every heavy test run and a response time of every endpoint the change touches) | the heavy test runs of `test/heavy-runs.json` (today `db routes pg`), and `Full-stack E2E` of the app at this head | `Release source branch` for a current result of every heavy test run in the list of `docs/test-results.csv` and its entries; the check run `release gate` (with one check run `release gate / <item>` per item) for `Full-stack E2E` and the records, once it is a required check of `main` (admin setting below); until then the person who merges |
+| `DFXswiss/front-api` | develop, staging, main | `test` (the whole suite; its steps also require a response time of every endpoint the change touches; the entered results of the heavy test runs it touches are the commit status `heavy test rows`, no light check) | the heavy test runs of `test/heavy-runs.json` (today `db routes pg`), and `Full-stack E2E` of the app at this head | `Release source branch` for a current result of every heavy test run in the list of `docs/test-results.csv` and its entries; the check run `release gate` (with one check run `release gate / <item>` per item) for `Full-stack E2E` and the records, once it is a required check of `main` (admin setting below); until then the person who merges |
 
 **Stage 1, feature pull request into `develop`.** After the Review 1 record
 of the head the Hub dispatches `test`, which runs the whole light suite
@@ -653,10 +663,10 @@ of the head the Hub dispatches `test`, which runs the whole light suite
 selection, so every light test the change touches runs, whatever the change:
 fail closed by construction. The heavy tests of this repository are the runs
 of `test/heavy-runs.json` (today `db routes pg`, against a real Postgres):
-the change's author starts a touched run locally and enters its result in
-the list of `docs/test-results.csv` and its entries (see "For the heavy test runs" above), and the step
-`Results of the heavy test runs` of `test`
-(`node scripts/heavy-runs/check.js --base origin/develop`) fails while a run
+once `test` is green ([the order of the runs](https://github.com/DFXswiss/agent/blob/develop/images/harness/topics/run-order.md)),
+the change's author starts a touched run and enters its result in
+the list of `docs/test-results.csv` and its entries (see "For the heavy test runs" above). The commit
+status `heavy test rows` (CI start rule, light checks) is red while a run
 the change touches has no current result. The heavy test that a change of an
 offered route touches is the frontend E2E of `offered-routes.json`, which
 runs in the app repository's `Full-stack E2E`. It stays a manual start and

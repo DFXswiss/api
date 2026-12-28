@@ -443,7 +443,7 @@ const LIGHT_HEAD_RUN = [
 // GitHub does not count the check runs of a workflow_dispatch run on a pull
 // request. Jobs of their own, so the light job, which runs the code of the pull
 // request, keeps its read-only token. Each is pinned as a whole: only
-// statuses: write, one step, no checkout. The result job needs the pending job,
+// statuses: write, only steps that post, no checkout. The result job needs the pending job,
 // so the result is posted last, and it also runs when the light job failed or
 // was cancelled. Both run whenever the light job does, and only their step is
 // limited to a dispatch: a skipped job would leave a skipped check run on the
@@ -471,12 +471,41 @@ const REPORT_RUN = [
   'echo "::error::The commit status of the result (${state}) was not posted; re-run this job."',
   'exit 1',
 ].join(' ');
-const reportJob = (head, result) => ({
+// The verdict of the light job on the rows of the touched heavy test runs, a
+// status of its own: a heavy run starts only after green light checks, so no
+// light check asks for its row. The Hub knows the status by this name. It is
+// posted before the result, and a failed post leaves the result pending.
+const ROWS_CONTEXT = 'heavy test rows';
+const ROWS_STEP_NAME = 'Post the commit status of the heavy test rows';
+const ROWS_PASSED = 'every touched heavy run has a renewed row that passed or is ignored';
+const ROWS_FAILED = 'a touched heavy run needs a renewed row that passed; see the job test';
+const ROWS_STEP = {
+  name: ROWS_STEP_NAME,
+  if: "github.event_name == 'workflow_dispatch' && needs.test.outputs.heavy_rows != ''",
+  env: { GH_TOKEN: '${{ github.token }}', ROWS: '${{ needs.test.outputs.heavy_rows }}' },
+  run: [
+    'case "$ROWS" in',
+    `success) state=success text="${ROWS_PASSED}" ;;`,
+    `*) state=failure text="${ROWS_FAILED}" ;;`,
+    'esac',
+    'for try in 1 2 3; do',
+    `if gh api -X POST "repos/\${GITHUB_REPOSITORY}/statuses/\${GITHUB_SHA}" -f state="$state" -f context="${ROWS_CONTEXT}" -f description="$text" -f target_url="\${GITHUB_SERVER_URL}/\${GITHUB_REPOSITORY}/actions/runs/\${GITHUB_RUN_ID}" >/dev/null; then`,
+    'exit 0',
+    'fi',
+    'if [ "$try" -lt 3 ]; then sleep 2; fi',
+    'done',
+    'echo "::error::The commit status heavy test rows (${state}) was not posted; re-run this job."',
+    'exit 1',
+  ].join(' '),
+};
+// The output of the light job that carries the verdict, and nothing else.
+const LIGHT_OUTPUTS = { 'test.yml:test': { heavy_rows: '${{ steps.heavy.outputs.rows }}' } };
+const reportJob = (head, result, before = []) => ({
   ...head,
   permissions: { statuses: 'write' },
   'runs-on': 'ubuntu-latest',
   'timeout-minutes': 1,
-  steps: [{ name: 'Post the commit status', if: "github.event_name == 'workflow_dispatch'", env: { GH_TOKEN: '${{ github.token }}', RESULT: result }, run: REPORT_RUN }],
+  steps: [...before, { name: 'Post the commit status', if: "github.event_name == 'workflow_dispatch'", env: { GH_TOKEN: '${{ github.token }}', RESULT: result }, run: REPORT_RUN }],
 });
 const REPORT_JOBS = {
   'test.yml:report-pending': reportJob(
@@ -490,6 +519,7 @@ const REPORT_JOBS = {
       if: `always() && (${LIGHT_IF})`,
     },
     '${{ needs.test.result }}',
+    [ROWS_STEP],
   ),
 };
 // The two steps of the light job that judge a list, and their script.
@@ -1160,6 +1190,14 @@ function check(dir) {
     const actual = body && { ...body, if: normalise(body.if ?? ''), steps: (body.steps ?? []).map((s) => (s.run === undefined ? s : { ...s, run: normalise(s.run) })) };
     if (!isDeepStrictEqual(actual, expected)) fail('b', `${key} must be exactly the pinned report job (found ${JSON.stringify(actual)})`);
   }
+  // b) the outputs of a light job: the verdict of the step that judges the rows, named by one step only
+  for (const [key, expected] of Object.entries(LIGHT_OUTPUTS)) {
+    const [file, job] = key.split(':');
+    const body = parsed[file]?.workflow.jobs?.[job];
+    if (!isDeepStrictEqual(body?.outputs, expected)) fail('b', `${key} must have exactly the outputs ${JSON.stringify(expected)}`);
+    const named = (body?.steps ?? []).filter((s) => s.id !== undefined).map((s) => [s.id, s.name]);
+    if (!isDeepStrictEqual(named, [['heavy', 'Results of the heavy test runs']])) fail('b', `${key}: only the step 'Results of the heavy test runs' has an id, heavy (found ${JSON.stringify(named)})`);
+  }
   // i) the pinned control files, as whole files
   for (const [pinned, hash] of Object.entries(FILE_PINS)) {
     if (!files.includes(pinned)) {
@@ -1321,6 +1359,16 @@ const MUTATIONS = [
   { id: 'cond-list-not-on-develop', file: 'test.yml', from: 'push:refs/heads/develop | ', to: '', cond: true },
   { id: 'cond-list-not-on-dispatch', file: 'test.yml', from: '            workflow_dispatch:*)\n', to: '            dispatch:*)\n', cond: true },
   { id: 'cond-list-red-ignored', file: 'test.yml', from: 'node scripts/heavy-runs/check.js\n', to: 'node scripts/heavy-runs/check.js || true\n', cond: true },
+  // the verdict on the touched heavy rows: a status of its own, no red light check, never lost
+  { id: 'cond-rows-red-light', file: 'test.yml', from: '                1) echo "rows=failure" >>"$GITHUB_OUTPUT" ;;\n', to: '', cond: true },
+  { id: 'cond-rows-red-shown-green', file: 'test.yml', from: '1) echo "rows=failure"', to: '1) echo "rows=success"', cond: true },
+  { id: 'cond-rows-not-judged-passes', file: 'test.yml', from: '                *) exit "$code" ;;\n', to: '                *) exit 0 ;;\n', cond: true },
+  { id: 'cond-rows-failure-green', file: 'test.yml', from: '            *) state=failure text="a touched', to: '            *) state=success text="a touched', cond: true },
+  { id: 'cond-rows-lost-green', file: 'test.yml', from: 'heavy test rows (${state}) was not posted; re-run this job."\n          exit 1\n', to: 'heavy test rows (${state}) was not posted; re-run this job."\n', cond: true },
+  { id: 'rows-context', file: 'test.yml', from: `context="${ROWS_CONTEXT}"`, to: 'context="heavy rows"', rule: 'b' },
+  { id: 'rows-output-missing', file: 'test.yml', from: '    outputs:\n      heavy_rows: ${{ steps.heavy.outputs.rows }}\n', to: '', rule: 'b' },
+  { id: 'rows-output-of-another-step', file: 'test.yml', from: '      - run: bash test/test-server.sh\n', to: '      - run: bash test/test-server.sh\n        id: other\n', rule: 'b' },
+  { id: 'rows-result-after-lost-rows', file: 'test.yml', from: "        if: github.event_name == 'workflow_dispatch'\n        env:\n          GH_TOKEN: ${{ github.token }}\n          RESULT: ${{ needs", to: "        if: always() && github.event_name == 'workflow_dispatch'\n        env:\n          GH_TOKEN: ${{ github.token }}\n          RESULT: ${{ needs", rule: 'b' },
   // the light job depends on nothing
   { id: 'light-job-needs', file: 'test.yml', from: '    timeout-minutes: 3\n', to: '    timeout-minutes: 3\n    needs: [lint]\n', rule: 'b' },
   // i) one change per whole-file-pinned control workflow (even a comment)
@@ -1714,20 +1762,22 @@ const GROUP_CASES = [
 ].map(([name, context, expected]) => ({ name, context, expected }));
 
 // Runs a step's shell as GitHub does, with stand-ins for gh, git, node and
-// sleep that log their call; the commands named in `failing` exit 1.
-function runWithFakes(run, env, failing = '') {
+// sleep that log their call; the command named in `failing` exits with `code`.
+function runWithFakes(run, env, failing = '', code = 1) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fakes-'));
   try {
     const log = path.join(dir, 'log');
+    const output = path.join(dir, 'output');
     fs.writeFileSync(log, '');
+    fs.writeFileSync(output, '');
     for (const name of ['gh', 'git', 'node', 'sleep']) {
-      fs.writeFileSync(path.join(dir, name), `#!/bin/sh\necho "${name} $*" >>"$FAKE_LOG"\n[ "$FAKE_FAILING" != "${name}" ]\n`, { mode: 0o755 });
+      fs.writeFileSync(path.join(dir, name), `#!/bin/sh\necho "${name} $*" >>"$FAKE_LOG"\n[ "$FAKE_FAILING" != "${name}" ] || exit ${code}\n`,{ mode: 0o755 });
     }
     const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', String(run ?? '')], {
       encoding: 'utf8',
-      env: { ...env, PATH: `${dir}:${process.env.PATH}`, FAKE_LOG: log, FAKE_FAILING: failing },
+      env: { ...env, PATH: `${dir}:${process.env.PATH}`, GITHUB_OUTPUT: output, FAKE_LOG: log, FAKE_FAILING: failing },
     });
-    return { status: result.status, calls: fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) };
+    return { status: result.status, calls: fs.readFileSync(log, 'utf8').split('\n').filter(Boolean), output: fs.readFileSync(output, 'utf8') };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1750,7 +1800,7 @@ function runReportCases(workflow) {
   const runner = { GITHUB_REPOSITORY: REPO, GITHUB_SHA: HEAD, GITHUB_SERVER_URL: 'https://github.com', GITHUB_RUN_ID: '42' };
   for (const [job, result, state, text, failing, exit] of REPORT_CASES) {
     const name = `${job} after '${result}'${failing ? ` with a failing ${failing}` : ''}`;
-    const step = workflow.jobs?.[job]?.steps?.find((s) => s.run !== undefined) ?? {};
+    const step = workflow.jobs?.[job]?.steps?.find((s) => s.name === 'Post the commit status') ?? {};
     const context = { github: { token: 'token' }, needs: { test: { result } } };
     const env = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, interpolate(v, context)]));
     const { status, calls } = runWithFakes(step.run, { ...runner, ...env }, failing);
@@ -1760,6 +1810,54 @@ function runReportCases(workflow) {
     if (!isDeepStrictEqual(calls, expected)) failures.push(`${name}: called ${JSON.stringify(calls)}, expected ${JSON.stringify(expected)}`);
   }
   return failures;
+}
+
+// The status of the heavy test rows: [output of the light job, state,
+// description, failing command, exit]. An unknown verdict is never green.
+const ROWS_CASES = [
+  ['success', 'success', ROWS_PASSED, '', 0],
+  ['failure', 'failure', ROWS_FAILED, '', 0],
+  ['other', 'failure', ROWS_FAILED, '', 0],
+  ['success', 'success', ROWS_PASSED, 'gh', 1],
+];
+function runRowsCases(workflow) {
+  const failures = [];
+  const runner = { GITHUB_REPOSITORY: REPO, GITHUB_SHA: HEAD, GITHUB_SERVER_URL: 'https://github.com', GITHUB_RUN_ID: '42' };
+  const steps = workflow.jobs?.['report-result']?.steps ?? [];
+  const at = steps.findIndex((s) => s.name === ROWS_STEP_NAME);
+  const step = steps[at] ?? {};
+  for (const [rows, state, text, failing, exit] of ROWS_CASES) {
+    const name = `the heavy test rows after '${rows}'${failing ? ` with a failing ${failing}` : ''}`;
+    const context = { github: { token: 'token' }, needs: { test: { outputs: { heavy_rows: rows } } } };
+    const env = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, interpolate(v, context)]));
+    const { status, calls } = runWithFakes(step.run, { ...runner, ...env }, failing);
+    const post = `gh api -X POST repos/${REPO}/statuses/${HEAD} -f state=${state} -f context=${ROWS_CONTEXT} -f description=${text} -f target_url=https://github.com/${REPO}/actions/runs/42`;
+    const expected = failing ? [post, 'sleep 2', post, 'sleep 2', post] : [post];
+    if (status !== exit) failures.push(`${name}: exit ${status}, expected ${exit}`);
+    if (!isDeepStrictEqual(calls, expected)) failures.push(`${name}: called ${JSON.stringify(calls)}, expected ${JSON.stringify(expected)}`);
+  }
+  if (at < 0 || at > steps.findIndex((s) => s.name === 'Post the commit status')) failures.push('the heavy test rows must be posted before the result');
+  return failures;
+}
+
+// What the light job does with the verdict on the touched rows: [exit code of
+// the script, exit code of the step, its output].
+const VERDICT_CASES = [
+  [0, 0, 'rows=success\n'],
+  // a missing or red row fails no light check
+  [1, 0, 'rows=failure\n'],
+  // not judged
+  [2, 2, ''],
+];
+function runVerdictCases(workflow) {
+  const step = workflow.jobs?.test?.steps?.find((s) => s.name === 'Results of the heavy test runs') ?? {};
+  const env = { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/feature-x', GITHUB_BASE_REF: '' };
+  return VERDICT_CASES.flatMap(([code, exit, output]) => {
+    const got = runWithFakes(step.run, env, 'node', code);
+    return got.status === exit && got.output === output
+      ? []
+      : [`the touched heavy rows judged with exit ${code}: exit ${got.status} and output ${JSON.stringify(got.output)}, expected ${exit} and ${JSON.stringify(output)}`];
+  });
 }
 
 // What the list steps of the light job judge: [event, GITHUB_REF,
@@ -1791,7 +1889,9 @@ function runListCases(workflow) {
       if (passed.status !== 0 || !isDeepStrictEqual(judged, expected)) {
         failures.push(`${where}: exit ${passed.status}, called ${JSON.stringify(judged)}, expected ${JSON.stringify(expected)}`);
       }
-      if (scope && runWithFakes(step.run, env, 'node').status === 0) failures.push(`${where}: a red list passes`);
+      // the touched heavy rows are a status of their own (runVerdictCases)
+      const isLight = scope === 'whole' || (scope && name === 'Response times');
+      if (isLight && runWithFakes(step.run, env, 'node').status === 0) failures.push(`${where}: a red list passes`);
     }
   }
   return failures;
@@ -1805,7 +1905,7 @@ function runStatusAndListCases(workflow) {
   const lists = (jobs.test?.steps ?? []).filter((s) => s.name in LIST_STEPS);
   const key = JSON.stringify([jobs['report-pending'], jobs['report-result'], lists]);
   if (!judgedSteps.has(key)) {
-    judgedSteps.set(key, [...runReportCases(workflow), ...runListCases(workflow)].map((f) => `test.yml ${f}`));
+    judgedSteps.set(key, [...runReportCases(workflow), ...runRowsCases(workflow), ...runVerdictCases(workflow), ...runListCases(workflow)].map((f) => `test.yml ${f}`));
   }
   return judgedSteps.get(key);
 }
