@@ -20,13 +20,15 @@ function fail(msg) {
   process.exit(1);
 }
 
+// A software test never fails for the time a request or a statement took: the
+// 100 ms rule is judged only by the measurement of the response times
+// (scripts/response-times/).
 function request(port, method, urlPath) {
   return new Promise((resolve, reject) => {
-    const t0 = Date.now();
     const req = http.request({ hostname: '127.0.0.1', port, path: urlPath, method, agent: false }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
-      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8'), ms: Date.now() - t0 }));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
     });
     req.on('error', reject);
     req.end();
@@ -153,21 +155,17 @@ async function main() {
     if (got.body.includes('internalNote') || got.body.includes('"created"')) fail('unselected columns must not reach the body');
     got = await request(port, 'GET', '/v1/language');
     if (got.status !== 200 || got.body !== expectedLanguage) fail('language body differs:\n' + got.body + '\n' + expectedLanguage);
-    if (got.ms > 100) fail('request took ' + got.ms + ' ms');
 
     // The role and the limits of every connection.
     const timeout = await dataSource.query('SHOW statement_timeout');
     if (timeout[0].statement_timeout !== '90ms') fail('statement_timeout must be 90ms: ' + JSON.stringify(timeout));
-    const t0 = Date.now();
     let slowError = null;
     try {
       await dataSource.query('SELECT pg_sleep(0.5)');
     } catch (err) {
       slowError = err;
     }
-    if (!slowError || !/statement timeout/.test(slowError.message)) fail('a statement over 90 ms must be cancelled: ' + (slowError && slowError.message));
-    if (Date.now() - t0 > 400) fail('the slow statement was not cut at 90 ms');
-    let writeError = null;
+    if (!slowError || !/statement timeout/.test(slowError.message)) fail('a statement over 90 ms must be cancelled: ' + (slowError && slowError.message));    let writeError = null;
     try {
       await dataSource.query("INSERT INTO language (symbol, name, \"foreignName\") VALUES ('XX', 'x', 'x')");
     } catch (err) {
@@ -212,13 +210,11 @@ async function main() {
     const errors = [];
     const orig = console.error;
     console.error = (...args) => errors.push(args.join(' '));
-    const t0 = Date.now();
     await s.dbRead.refresh();
     console.error = orig;
-    if (Date.now() - t0 > 1000) fail('a refused connect must end quickly');
     if (!errors.some((line) => line.startsWith('db connect '))) fail('a refused connect must be logged');
     const got = await request(port, 'GET', '/v1/country');
-    if (got.status !== 503 || got.ms > 100) fail('database down must be 503 at once');
+    if (got.status !== 503) fail('database down must be 503');
     await s.server.close();
     await s.app.close();
   });

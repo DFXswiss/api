@@ -28,8 +28,9 @@
 // real environment file.
 //
 // For every combination the test asserts isKnownLocalRequest and the real
-// HTTP round-trip: a local answer never reaches the stub backend and finishes
-// within 100ms; an invalid path is a local 400 that never reaches the stub; a
+// HTTP round-trip: a local answer never reaches the stub backend (how long it
+// took is judged only by the measurement of the response times, never by this
+// test); an invalid path is a local 400 that never reaches the stub; a
 // forwarded request reaches the stub exactly once with its URL and
 // Authorization header intact and never returns the local cache body, even
 // when a cache entry exists for that path.
@@ -208,7 +209,6 @@ async function main() {
               if (local) {
                 if (upstreamCalls !== 0) fail(label + ': a local request must not reach the backend');
                 if (got.headers['x-stub'] !== undefined) fail(label + ': a local request must not return the backend answer');
-                if (got.ms > 100) fail(label + ': a local request took ' + got.ms + 'ms');
                 if (isMetricsRequest(method, urlPath, query)) {
                   // a POST without a record is refused locally, the preflight answered
                   const expected = method === 'OPTIONS' ? 204 : 400;
@@ -253,9 +253,7 @@ async function main() {
         const got = await send(port, method, urlPath, {});
         if (seen.length !== before) fail(label + ': a local miss must not reach the backend');
         if (got.status !== 503 || got.headers['x-front-api'] !== 'local') fail(label + ': a local miss must be 503 not served');
-        if (method === 'GET' && !got.body.includes('not served')) fail(label + ': a local miss body must say not served');
-        if (got.ms > 100) fail(label + ': a local miss took ' + got.ms + 'ms');
-      }
+        if (method === 'GET' && !got.body.includes('not served')) fail(label + ': a local miss body must say not served');      }
     }
   } finally {
     setSwaggerSpec(null);

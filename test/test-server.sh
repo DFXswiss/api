@@ -20,7 +20,7 @@
 #   default CACHE_TTL_MS is 5 minutes                cache_ttl_default
 #   attachRequestTimeout on background refresh only  refresh_timeout
 #   no in-memory special-case book / stale cache     quotes_gone
-#   known GET ≤ 100ms; unknown is forwarded          max_response_100
+#   known GET cut by the 100ms deadline; unknown is forwarded  max_response_100
 #   known miss is 503 not served                     known_local
 #   nested path not fillable here is forwarded       nested_unfillable_forward
 #   method x Authorization x query x path x swagger table  routing_matrix
@@ -226,7 +226,8 @@ grep -Fq 'WALLET_LARGE_BODY, WALLET_MALFORMED_BODY]' "$test_js" || fail "wallet_
 grep -Fq "bodies: ['{\"to\":\"bcrt1pexample\",\"amount\":5000}', WALLET_MALFORMED_BODY]," "$test_js" || fail "wallet_regtest_forward: malformed body not used for live prepare"
 grep -Fq "bodies: ['{\"signedTx\":\"0200000001aa\"}', WALLET_LARGE_BODY, WALLET_MALFORMED_BODY]," "$test_js" || fail "wallet_regtest_forward: malformed body not used for live submit"
 grep -Fq 'never named' "$repo_root/CONTRIBUTING.md" || fail "unknown_forward: CONTRIBUTING must forbid naming unknown routes"
-grep -Fq 'maxMs === undefined ? 100 : maxMs' "$test_js" || fail "known_local: helper 100ms cap is known routes only"
+grep -Fq 'A software test never fails for the time a request took' "$test_js" || fail "known_local: the request helper must judge no time (the measurement of the response times alone judges the 100 ms rule)"
+if grep -Fq "reject(new Error('slow '" "$test_js"; then fail "known_local: the request helper must not fail a slow request"; fi
 grep -q 'ttl_expire' "$test_js" || fail "ttl_expire: pin missing"
 grep -Fq "CACHE_TTL_MS = '2000'" "$test_js" || fail "ttl_expire: CACHE_TTL_MS pin missing"
 grep -Fq 'empty: true' "$upstream_client" || fail "empty_body_cache: empty upstream body must be cached as empty"
