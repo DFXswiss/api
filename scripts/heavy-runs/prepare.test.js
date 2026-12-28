@@ -100,10 +100,15 @@ test('a stop ends the step it meets, with everything that step started', async (
   // `sleep 30` would succeed, so the rejection proves the stop, and a missing
   // mark proves that the stop did not wait for what the step started; how long
   // it took is no part of the test.
-  const mark = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'prepare-stop-')), 'ran');
+  const markDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prepare-stop-'));
+  const mark = path.join(markDir, 'ran');
   setTimeout(() => stop.abort(), 100);
-  await assert.rejects(prepare({ prepare: `(sleep 30; touch '${mark}') & sleep 30` }, undo, { root: '/', stop: stop.signal }), /failed/);
-  assert.equal(fs.existsSync(mark), false, 'the stop must not wait for what the step started');
+  try {
+    await assert.rejects(prepare({ prepare: `(sleep 30; touch '${mark}') & sleep 30` }, undo, { root: '/', stop: stop.signal }), /failed/);
+    assert.equal(fs.existsSync(mark), false, 'the stop must not wait for what the step started');
+  } finally {
+    fs.rmSync(markDir, { recursive: true, force: true });
+  }
   await assert.rejects(prepare({ prepare: 'true' }, undo, { root: '/', stop: stop.signal }), /aborted/);
   await cleanUp(undo, assert.fail);
 });

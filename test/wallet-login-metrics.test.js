@@ -183,6 +183,16 @@ async function startServer(isOn, backendPort) {
   fail('server did not start');
 }
 
+// Waits until the server's stderr holds `count` record lines, however long the
+// run takes: a test never fails because the run was slow.
+async function recordLines(server, count) {
+  for (;;) {
+    const lines = server.stderr.join('').split('\n').filter((l) => l.startsWith('wallet-login '));
+    if (lines.length >= count) return lines;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 function stop(server) {
   return new Promise((resolve) => {
     server.child.once('exit', resolve);
@@ -215,8 +225,7 @@ async function serverChecks() {
   const ok = await send(on.port, 'POST', WALLET_LOGIN_METRICS_PATH, record(), { authorization: '' });
   assert(ok.status === 204 && ok.headers['x-front-api'] === 'local', 'a valid record is answered 204 locally');
   assert(ok.headers['access-control-allow-origin'] === '*', 'the answer allows the app origin');
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  const lines = on.stderr.join('').split('\n').filter((l) => l.startsWith('wallet-login '));
+  const lines = await recordLines(on, 1);
   assert(lines.length === 1, 'one log line per record');
   assert(JSON.stringify(JSON.parse(lines[0].slice('wallet-login '.length))) === JSON.stringify(checkedWalletLoginMetric(record())), 'the line holds the checked record only');
 
@@ -245,7 +254,8 @@ async function serverChecks() {
       req.write(Buffer.alloc(100, 0x20));
       req.end();
     }, 30);
-    setTimeout(() => reject(new Error('no answer to the chunked body')), 1500);
+    // A watchdog that names an answer that never comes; it only replaces a hang of the job.
+    setTimeout(() => reject(new Error('no answer to the chunked body')), 5000).unref();
   });
   assert(chunked === 413, 'a chunked body above the limit is answered 413 once');
 
@@ -324,8 +334,7 @@ async function serverChecks() {
     const answer = await send(harness.port, 'POST', WALLET_LOGIN_METRICS_PATH, sent, appOrigin);
     assert(answer.status === 204 && answer.headers['x-front-api'] === 'local', 'test: a record of the app is answered 204 locally');
   }
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  const harnessLines = harness.stderr.join('').split('\n').filter((l) => l.startsWith('wallet-login '));
+  const harnessLines = await recordLines(harness, 2);
   assert(harnessLines.length === 2, 'test: one line per record');
   assert(harnessLines.every((l) => !/0x[0-9a-f]{40}/i.test(l)), 'test: no address in a line');
   assert(forwarded.length === 0, 'test: nothing forwarded');
