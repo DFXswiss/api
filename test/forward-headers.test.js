@@ -268,15 +268,15 @@ async function unreadBodyChecks(port, target) {
 function sendAfterEnd(server, port, head, part, rest) {
   return new Promise((resolve, reject) => {
     let text = '';
-    let restSentAt = 0;
+    let isRestSent = false;
     const settle = (why) => {
       clearTimeout(timer);
       socket.destroy();
-      if (why === null) resolve({ text, openMs: Date.now() - restSentAt });
+      if (why === null) resolve({ text });
       else reject(new Error(`${why} after ${JSON.stringify(text)}`));
     };
     server.once('connection', (accepted) => {
-      accepted.once('close', () => settle(restSentAt === 0 ? 'closed before the rest was sent' : null));
+      accepted.once('close', () => settle(isRestSent ? null : 'closed before the rest was sent'));
     });
     const socket = net.connect({ port, host: '127.0.0.1', allowHalfOpen: true }, () => socket.write(head + part));
     const timer = setTimeout(() => settle('the connection stays open'), 5000);
@@ -286,7 +286,7 @@ function sendAfterEnd(server, port, head, part, rest) {
     socket.on('end', () => {
       setTimeout(() => socket.write(rest.slice(0, 1000)), 50);
       setTimeout(() => {
-        restSentAt = Date.now();
+        isRestSent = true;
         socket.write(rest.slice(1000));
       }, 100);
     });
@@ -298,11 +298,16 @@ async function unreadClosingCheck(server, port, target, version, own, status, bo
   const head = `POST ${PATHS[target]} HTTP/${version}\r\nHost: front\r\n${own}Content-Length: 300000\r\n\r\n`;
   // The close must come from the rest of the body, not from the rest limit
   // (REST_LIMIT_MS, 2000 ms, src/http/forward-send.ts): the timer of that limit
-  // is recorded instead of judging how long the close took.
+  // is held far beyond the case, so only the rest can close the connection, and
+  // a connection the rest does not close meets the watchdog of sendAfterEnd.
   const setTimer = global.setTimeout;
   let restLimitFired = false;
-  global.setTimeout = (run, ms, ...args) =>
-    setTimer(ms === 2000 ? (...runArgs) => ((restLimitFired = true), run(...runArgs)) : run, ms, ...args);
+  global.setTimeout = (run, ms, ...args) => {
+    if (ms !== 2000) return setTimer(run, ms, ...args);
+    const held = setTimer((...runArgs) => ((restLimitFired = true), run(...runArgs)), 600000, ...args);
+    held.unref();
+    return held;
+  };
   let got;
   try {
     got = await sendAfterEnd(server, port, head, 'x'.repeat(1000), 'x'.repeat(299000)).catch((err) =>

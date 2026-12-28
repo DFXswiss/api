@@ -226,8 +226,11 @@ grep -Fq 'WALLET_LARGE_BODY, WALLET_MALFORMED_BODY]' "$test_js" || fail "wallet_
 grep -Fq "bodies: ['{\"to\":\"bcrt1pexample\",\"amount\":5000}', WALLET_MALFORMED_BODY]," "$test_js" || fail "wallet_regtest_forward: malformed body not used for live prepare"
 grep -Fq "bodies: ['{\"signedTx\":\"0200000001aa\"}', WALLET_LARGE_BODY, WALLET_MALFORMED_BODY]," "$test_js" || fail "wallet_regtest_forward: malformed body not used for live submit"
 grep -Fq 'never named' "$repo_root/CONTRIBUTING.md" || fail "unknown_forward: CONTRIBUTING must forbid naming unknown routes"
-grep -Fq 'A software test never fails for the time a request took' "$test_js" || fail "known_local: the request helper must judge no time (the measurement of the response times alone judges the 100 ms rule)"
-if grep -Fq "reject(new Error('slow '" "$test_js"; then fail "known_local: the request helper must not fail a slow request"; fi
+request_helper=$(sed -n '/^function request(port, method, urlPath, body, headers) {$/,/^}$/p' "$test_js")
+[ -n "$request_helper" ] || fail "known_local: the request helper of the pin tests is missing"
+if grep -Eq 'Date\.now|performance\.now|hrtime' <<<"$request_helper"; then
+  fail "known_local: the request helper must take no time (the measurement of the response times alone judges the 100 ms rule)"
+fi
 grep -q 'ttl_expire' "$test_js" || fail "ttl_expire: pin missing"
 grep -Fq "CACHE_TTL_MS = '2000'" "$test_js" || fail "ttl_expire: CACHE_TTL_MS pin missing"
 grep -Fq 'empty: true' "$upstream_client" || fail "empty_body_cache: empty upstream body must be cached as empty"

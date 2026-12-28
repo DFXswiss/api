@@ -25,8 +25,11 @@ function assert(condition, msg) {
 const lines = [];
 console.error = (...args) => lines.push(args.join(' '));
 
+// Waits for the next line; the watchdog of 5 s names a line that never comes and
+// only replaces a hang of the job, so a slow run never fails here.
 async function nextRecord() {
-  for (let i = 0; i < 200; i++) {
+  const until = Date.now() + 5000;
+  while (Date.now() < until) {
     const index = lines.findIndex((line) => line.startsWith('response-time '));
     if (index >= 0) {
       const line = lines.splice(index, 1)[0];
