@@ -309,7 +309,7 @@ async function serverChecks() {
   // wallet-login-metrics.ts, from the app's origin) are answered here, without
   // an address in the logged line. ("Every feature on in test.json" is a
   // structural rule; the positions of the deployed environments are pinned by
-  // no test, see CONTRIBUTING.md "No value pins".)
+  // no test, see CONTRIBUTING.md, "Switch changes".)
   const harness = await startServer('test', backendPort);
   forwarded.length = 0;
   const appOrigin = { origin: 'http://localhost:3001' };

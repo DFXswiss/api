@@ -12,12 +12,12 @@ export interface FeatureSelection {
   config: FeatureConfig;
 }
 
-// Every feature switch of this process. A new feature adds its name here and
-// one boolean entry to every file in config/features/: true in dev.json and
-// test.json (test.json switches every feature on by definition), false in
-// stg.json and prd.json. stg.json always equals prd.json in every
-// switch, so an activation or deactivation changes both files together;
-// test/features.test.js fails on any difference.
+// Every feature switch of this process. A new switch adds its name here and
+// one boolean entry to every file in config/features/. The values in dev.json,
+// stg.json and prd.json follow the A38 method
+// (https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#feature-switches);
+// test.json switches every feature on by definition. test/features.test.js
+// fails on any difference between stg.json and prd.json.
 //
 // dbMasterData: GET/HEAD /v1/country and /v1/language may be answered from
 // the database (src/db-read/); FRONT_API_DB_ROUTES names which of them are.
@@ -29,7 +29,7 @@ export interface FeatureSelection {
 export const FEATURES: string[] = ['dbMasterData', 'walletLoginMetrics'];
 
 // `test` is the switch set of test harnesses (E2E stacks): every feature on.
-// It is never deployed; Staging equals Production stays the rule for stg/prd.
+// It is never deployed and is not compared with another file.
 export const FEATURE_ENVIRONMENTS = ['loc', 'dev', 'stg', 'prd', 'test'];
 // Compiled to dist/feature/, so the repository root is two levels up.
 export const FEATURE_CONFIG_DIR = path.join(__dirname, '..', '..', 'config', 'features');

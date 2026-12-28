@@ -54,9 +54,9 @@ if (!sameJson(files, FEATURE_ENVIRONMENTS.map((env) => env + '.json').sort())) {
   fail('config/features must hold exactly one file per environment, got ' + files.join(', '));
 }
 
-// Staging equals Production (decided by the owner on 2026-12-14): stg.json and
-// prd.json are identical in every switch, at every commit of every branch; a
-// difference is a bug. The raw parsed files are compared, not only the keys of
+// Staging equals Production, as the A38 method defines it
+// (https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#feature-switches):
+// stg.json against prd.json. The raw parsed files are compared, not only the keys of
 // FEATURES, so a key in one file only and a switch added later are covered
 // without editing this test. There is no allowlist and no skip. loc.json,
 // dev.json and test.json are not compared.
@@ -94,7 +94,7 @@ function readRawFeatureFile(env) {
 const stgPrdDifferences = featureFileDifferences(readRawFeatureFile('stg'), readRawFeatureFile('prd'));
 if (stgPrdDifferences.length > 0) {
   fail(
-    'stg.json must equal prd.json in every switch (decided by the owner on 2026-12-14, no exception); differing switches: ' +
+    'stg.json must equal prd.json in every switch (CONTRIBUTING.md, Staging equals Production; no exception); differing switches: ' +
       stgPrdDifferences.join('; '),
   );
 }
