@@ -398,7 +398,9 @@ async function main() {
     if (s.config.dbRefreshMs !== 40) fail('FRONT_API_DB_REFRESH_MS');
     const logs = await captureLogs(() => s.dbRead.startBackgroundRefresh());
     if (!sameJson(logs, ['db routes: /v1/country,/v1/language'])) fail('boot log: ' + logs);
-    await sleep(130);
+    // Waits for the second pass of the timer (two reads each), however long the
+    // run takes; the timer runs on its own, so the wait needs no bound.
+    while (source.finds.length < 4) await sleep(5);
     if (source.initCalls !== 1) fail('the timer must connect once');
     if (source.finds.length < 4) fail('the timer must read again: ' + source.finds.length);
     if (!s.dbRead.freshBody('/v1/language')) fail('timer body');

@@ -71,14 +71,13 @@ function walletStub(state) {
 
 function get(port, path, agent) {
   return new Promise((resolve) => {
-    const t0 = Date.now();
     const req = http.get({ hostname: '127.0.0.1', port, path, agent: agent ?? false }, (res) => {
       let body = '';
       res.on('data', (c) => (body += c));
-      res.on('end', () => resolve({ status: res.statusCode, body, complete: res.complete, ms: Date.now() - t0 }));
-      res.on('error', (err) => resolve({ error: err.code ?? err.message, ms: Date.now() - t0 }));
+      res.on('end', () => resolve({ status: res.statusCode, body, complete: res.complete }));
+      res.on('error', (err) => resolve({ error: err.code ?? err.message }));
     });
-    req.on('error', (err) => resolve({ error: err.code ?? err.message, ms: Date.now() - t0 }));
+    req.on('error', (err) => resolve({ error: err.code ?? err.message }));
   });
 }
 
@@ -113,13 +112,12 @@ const WALLET_LOGIN_RECORD = {
   retry: 0,
 };
 
-// A request with its status, Connection header, completeness and duration.
+// A request with its status, Connection header and completeness.
 function getHead(port, path) {
   return new Promise((resolve) => {
-    const t0 = Date.now();
     const req = http.get({ hostname: '127.0.0.1', port, path, agent: false }, (res) => {
       res.resume();
-      res.on('end', () => resolve({ status: res.statusCode, connection: res.headers.connection, complete: res.complete, ms: Date.now() - t0 }));
+      res.on('end', () => resolve({ status: res.statusCode, connection: res.headers.connection, complete: res.complete }));
     });
     req.on('error', (err) => resolve({ error: err.code ?? err.message }));
   });
@@ -165,8 +163,8 @@ async function inProcess() {
     http.get({ hostname: '127.0.0.1', port, path: '/v1/wallet/events', agent: false }, (res) => {
       let body = '';
       res.on('data', (c) => (body += c));
-      res.on('end', () => resolve({ complete: res.complete, body, at: Date.now() }));
-      res.on('error', () => resolve({ complete: false, body, at: Date.now() }));
+      res.on('end', () => resolve({ complete: res.complete, body }));
+      res.on('error', () => resolve({ complete: false, body }));
     });
   });
   await sleep(150);
@@ -360,15 +358,31 @@ async function inProcess() {
   const senderEnded = new Promise((resolve) => sender.on('end', resolve));
   const senderClosed = new Promise((resolve) => sender.on('close', resolve));
   lines.length = 0;
-  shutdown.onSignal('SIGTERM');
-  sender.write('POST /v1/early HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 300000\r\n\r\n' + 'x'.repeat(1000));
-  await Promise.race([senderEnded, senderClosed]);
-  await sleep(100);
-  sender.write('x'.repeat(1000));
-  await sleep(50);
-  if (receiver.destroyed) fail('the rest of the body must be read during the shutdown: ' + JSON.stringify(answered));
-  sender.write('x'.repeat(298000));
-  await receiverClosed;
+  // The rest limit (REST_LIMIT_MS, 2000 ms, src/http/forward-send.ts) is held far
+  // beyond the case, so only the rest of the body can close the connection, and
+  // the log line below tells that close from the grace.
+  const setTimer = global.setTimeout;
+  let restLimitFired = false;
+  global.setTimeout = (run, ms, ...args) => {
+    if (ms !== 2000) return setTimer(run, ms, ...args);
+    const held = setTimer((...runArgs) => ((restLimitFired = true), run(...runArgs)), 600000, ...args);
+    held.unref();
+    return held;
+  };
+  try {
+    shutdown.onSignal('SIGTERM');
+    sender.write('POST /v1/early HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 300000\r\n\r\n' + 'x'.repeat(1000));
+    await Promise.race([senderEnded, senderClosed]);
+    await sleep(100);
+    sender.write('x'.repeat(1000));
+    await sleep(50);
+    if (receiver.destroyed) fail('the rest of the body must be read during the shutdown: ' + JSON.stringify(answered));
+    sender.write('x'.repeat(298000));
+    await receiverClosed;
+  } finally {
+    global.setTimeout = setTimer;
+  }
+  if (restLimitFired) fail('the connection must close after the rest of the body, not by the rest limit');
   if (senderError !== null) fail('the rest of the body must be read during the shutdown: ' + senderError.message);
   if (!answered.startsWith('HTTP/1.1 200') || !/\r\nconnection: close\r\n/i.test(answered) || !answered.includes('{"slow":true}')) {
     fail('an early answer during the shutdown must arrive: ' + JSON.stringify(answered));
@@ -394,7 +408,7 @@ function startMain(env) {
   child.out = '';
   child.stdout.on('data', (c) => (child.out += c));
   child.stderr.on('data', (c) => (child.out += c));
-  child.exited = new Promise((resolve) => child.on('exit', (code) => resolve({ code, at: Date.now() })));
+  child.exited = new Promise((resolve) => child.on('exit', (code) => resolve({ code })));
   return new Promise((resolve, reject) => {
     const t = setInterval(() => {
       if (child.out.includes('front-api listening on')) {

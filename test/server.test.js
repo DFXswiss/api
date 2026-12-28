@@ -45,11 +45,8 @@ function close(srv) {
 
 // A software test never fails for the time a request took: the 100 ms rule is
 // judged only by the measurement of the response times (scripts/response-times/).
-// `ms` is returned for the cases that pin a behaviour of the software (a retry,
-// a cut, a deadline), never to judge the 100 ms rule.
 function request(port, method, urlPath, body, headers) {
   return new Promise((resolve, reject) => {
-    const t0 = Date.now();
     const payload =
       body === undefined ? null : Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body));
     const req = http.request(
@@ -67,12 +64,10 @@ function request(port, method, urlPath, body, headers) {
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
         res.on('end', () => {
-          const ms = Date.now() - t0;
           resolve({
             status: res.statusCode,
             body: Buffer.concat(chunks).toString('utf8'),
             headers: res.headers,
-            ms,
           });
         });
       },
@@ -108,8 +103,12 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function waitFor(check, ms) {
-  const until = Date.now() + ms;
+// Waits for an event and gives up only after WATCHDOG_MS: a watchdog that names
+// an event that never arrives replaces a hang of the job, never a time bound.
+const WATCHDOG_MS = 5000;
+
+async function waitFor(check) {
+  const until = Date.now() + WATCHDOG_MS;
   while (!check() && Date.now() < until) await sleep(5);
   return check();
 }
@@ -211,7 +210,7 @@ async function walletStreamChecks(frontPort) {
   const arrives = async (what, promise) => {
     const watchdog = setTimeout(
       () => fail('wallet_stream: ' + what + ' did not arrive, ' + elapsed() + ' after the request started'),
-      2000,
+      WATCHDOG_MS,
     );
     try {
       return await promise;
@@ -262,7 +261,7 @@ async function walletStreamChecks(frontPort) {
     state.upstream.end('data: {"n":2}\n\n');
     await expectEvent('the last event', 'data: {"n":2}\n\n');
     if (!(await arrives('the end', events.next())).done) fail('wallet_stream: nothing may follow the last event');
-    if (!(await waitFor(() => out.some((l) => l.startsWith('wallet stream GET /v1/wallet/events ')), 500))) {
+    if (!(await waitFor(() => out.some((l) => l.startsWith('wallet stream GET /v1/wallet/events '))))) {
       fail('wallet_stream: stream duration log');
     }
     if (out.some((l) => l.includes('mode='))) fail('wallet_stream: the duration log must leave out the query');
@@ -271,7 +270,7 @@ async function walletStreamChecks(frontPort) {
     got = await open('hang');
     await new Promise((resolve) => got.res.once('data', resolve));
     got.req.destroy();
-    if (!(await waitFor(() => state.closedByClient, 1000))) fail('wallet_stream: client abort must destroy upstream');
+    if (!(await waitFor(() => state.closedByClient))) fail('wallet_stream: client abort must destroy upstream');
 
     // break: the upstream breaks off, the client is closed without an end
     got = await open('break');
@@ -329,7 +328,7 @@ async function expectUpstreamDestroyed(label, forward, urlPath, held, trigger) {
   forward(req, res);
   const t0 = Date.now();
   while (held.length === before) {
-    if (Date.now() - t0 > 2000) fail(label + ': forwarded request never reached the upstream');
+    if (Date.now() - t0 > WATCHDOG_MS) fail(label + ': forwarded request never reached the upstream');
     await sleep(5);
   }
   const sock = held[held.length - 1];
@@ -1724,7 +1723,7 @@ async function main() {
       fwdUp,
       Buffer.alloc(0),
     );
-    await sleep(60);
+    await waitFor(() => seen.some((row) => row.url === '/socket?forwarded_for=1'));
     const fwdUpRow = seen.find((row) => row.url === '/socket?forwarded_for=1');
     if (!fwdUpRow) {
       fail('forwarded_for: upgrade must be tunnelled to the backend');
@@ -1890,7 +1889,7 @@ async function main() {
     const goneGet = http.request({ hostname: '127.0.0.1', port, path: '/v1/other', method: 'GET' });
     goneGet.on('error', () => {});
     goneGet.end();
-    const goneGetForwarded = await waitFor(() => heldHang.length === 1, 1000);
+    const goneGetForwarded = await waitFor(() => heldHang.length === 1);
     goneGet.destroy();
     const goneBody = http.request({
       hostname: '127.0.0.1',
@@ -1901,10 +1900,10 @@ async function main() {
     });
     goneBody.on('error', () => {});
     goneBody.write('{"n"');
-    const goneBodyForwarded = await waitFor(() => heldHang.length === 2, 1000);
+    const goneBodyForwarded = await waitFor(() => heldHang.length === 2);
     goneBody.destroy();
     for (const c of heldHang) c.resume();
-    const upstreamCut = await waitFor(() => heldHang.every((c) => c.destroyed), 1000);
+    const upstreamCut = await waitFor(() => heldHang.every((c) => c.destroyed));
     await sleep(20);
     goneLog.restore();
     if (!goneGetForwarded || !goneBodyForwarded) fail('client_gone_quiet: both requests must reach the hanging backend');

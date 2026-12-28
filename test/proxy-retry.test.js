@@ -237,7 +237,13 @@ async function main() {
     const label = 'refused for the whole window, timers ' + earlyMs + 'ms early';
     clearErrors();
     attemptTimes.length = 0;
-    global.setTimeout = (run, ms, ...args) => setTimer(run, ms > 50 ? ms - earlyMs : ms, ...args);
+    // The delays the forward asks for are recorded, so the backoff and the cap
+    // at the window end are checked by the requested timers, not by elapsed time.
+    const requested = [];
+    global.setTimeout = (run, ms, ...args) => {
+      if (new Error().stack.includes('backend-forward')) requested.push(ms);
+      return setTimer(run, ms > 50 ? ms - earlyMs : ms, ...args);
+    };
     got = await send(port, 'GET');
     global.setTimeout = setTimer;
     assertUnavailable(got, label);
@@ -246,18 +252,26 @@ async function main() {
       fail(label + ': answered after ' + got.ms + 'ms');
     }
     assertOneRefusedLine(label);
+    // Lower bounds only: no attempt comes before its backoff, and the last one
+    // not before the end of the window.
     const gaps = attemptTimes.slice(1).map((t, i) => t - attemptTimes[i]);
-    const expectedGaps = [100, 200, 400];
     const lastAttemptMs = attemptTimes[attemptTimes.length - 1] - attemptTimes[0];
     if (
-      gaps.length !== expectedGaps.length + 1 ||
-      expectedGaps.some((gap, i) => gaps[i] < gap - earlyMs - 5) ||
+      gaps.length !== requested.length ||
+      gaps.slice(0, -1).some((gap, i) => gap < retryDelayMs(i) - earlyMs - 5) ||
       lastAttemptMs < RETRY_WINDOW_MS - earlyMs - 10
     ) {
-      fail(
-        label + ': attempt gaps must be ' + JSON.stringify(expectedGaps) +
-          ' then one capped at the window end, got ' + JSON.stringify(gaps),
-      );
+      fail(label + ': attempt gaps must follow the backoff up to the window end, got ' + JSON.stringify(gaps));
+    }
+    // Every delay but the last is the backoff; the last one is cut to the end of
+    // the window and so lies below its backoff. This holds however slow the run is.
+    const last = requested.length - 1;
+    if (
+      requested.length < 1 ||
+      requested.slice(0, last).some((ms, i) => ms !== retryDelayMs(i)) ||
+      !(requested[last] > 0 && requested[last] < retryDelayMs(last))
+    ) {
+      fail(label + ': requested delays must follow the backoff with the last one capped at the window end, got ' + JSON.stringify(requested));
     }
   }
 
@@ -285,7 +299,8 @@ async function main() {
   // Client leaves during the retry window: retries stop, no line.
   clearErrors();
   attemptTimes.length = 0;
-  await sendAndLeave(port, sleep(250));
+  // The client leaves once the request was retried, however long that takes.
+  await sendAndLeave(port, waitFor(() => attemptTimes.length >= 2, 5000));
   const attemptsWhenLeft = attemptTimes.length;
   const reached = [];
   const after = http.createServer((req, res) => {
@@ -308,12 +323,36 @@ async function main() {
     const label = 'client gone (' + event + ') with a retry pending';
     clearErrors();
     attemptTimes.length = 0;
+    // The pending retry is held (its timer gets a delay far beyond the case),
+    // and the case checks that the client-gone event clears that timer: no
+    // part of it depends on how fast the run is.
+    const setTimer = global.setTimeout;
+    const clearTimer = global.clearTimeout;
+    let retryHandle = null;
+    const cleared = new Set();
+    global.setTimeout = (run, ms, ...args) => {
+      if (!new Error().stack.includes('backend-forward')) return setTimer(run, ms, ...args);
+      retryHandle = setTimer(run, 600000, ...args);
+      retryHandle.unref();
+      return retryHandle;
+    };
+    global.clearTimeout = (handle) => {
+      cleared.add(handle);
+      return clearTimer(handle);
+    };
     const { req, res } = fakeExchange();
-    proxy(req, res);
-    if (!(await waitFor(() => attemptTimes.length === 1, 1000))) fail(label + ': no first attempt');
-    await sleep(40);
-    emit(req, res);
-    await sleep(400);
+    let retryCleared;
+    try {
+      proxy(req, res);
+      if (!(await waitFor(() => retryHandle !== null, 5000))) fail(label + ': no retry pending');
+      emit(req, res);
+      retryCleared = await waitFor(() => cleared.has(retryHandle), 5000);
+    } finally {
+      global.setTimeout = setTimer;
+      global.clearTimeout = clearTimer;
+      if (retryHandle !== null) clearTimer(retryHandle);
+    }
+    if (!retryCleared) fail(label + ': the client-gone event must clear the pending retry');
     assertAttempts(attemptTimes, 1, label);
     if (errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify(errorLines));
   }
@@ -390,14 +429,12 @@ console.error=(...args)=>{ const line=args.join(' '); if (!line.startsWith('resp
 support.loadFrontApi().then((s)=>s.server.listen(0,'127.0.0.1',()=>{
   const frozen=Date.now();
   Date.now=()=>frozen;
-  const t0=performance.now();
   http.get({hostname:'127.0.0.1',port:s.server.address().port,path:'/v1/other',agent:false},(res)=>{
     const chunks=[];
     res.on('data',(c)=>chunks.push(c));
     res.on('end',()=>{
-      const ms=Math.round(performance.now()-t0);
       setTimeout(()=>{
-        process.stdout.write(JSON.stringify({status:res.statusCode,body:Buffer.concat(chunks).toString('utf8'),ms,lines,attempts}));
+        process.stdout.write(JSON.stringify({status:res.statusCode,body:Buffer.concat(chunks).toString('utf8'),lines,attempts}));
         process.exit(0);
       },300);
     });
