@@ -66,6 +66,27 @@ async function outcome(dataSource, sql, cut) {
 const CONNECT_CUT = /connection timeout|timeout exceeded when trying to connect/;
 const ANY_CUT = /connection timeout|timeout exceeded when trying to connect|statement timeout/;
 
+// One background pass with nothing left of an earlier one, and the lines it
+// logged. It runs again only when a limit of the connection cut it off; every
+// other outcome is the one the checks judge.
+function refreshOnce(s) {
+  return repeatUntil('a refresh that no limit of the connection cuts off', async () => {
+    const lines = [];
+    const orig = console.error;
+    console.error = (...args) => {
+      lines.push(args.join(' '));
+      orig(...args);
+    };
+    s.dbRead.snapshots.clear();
+    try {
+      await s.dbRead.refresh();
+    } finally {
+      console.error = orig;
+    }
+    return lines.some((line) => ANY_CUT.test(line)) ? null : lines;
+  });
+}
+
 function listen(srv) {
   return new Promise((resolve, reject) => {
     srv.listen(0, '127.0.0.1', () => resolve(srv.address().port));
@@ -175,10 +196,7 @@ async function main() {
     const s = await loadFrontApi({ featureSelection: { env: 'dev', config: { dbMasterData: true } }, dataSource });
     const port = await listen(s.server);
 
-    await repeatUntil('a read of both tables', async () => {
-      await s.dbRead.refresh();
-      return s.dbRead.snapshots.size === 2;
-    });
+    await refreshOnce(s);
     if (!dataSource.isInitialized) fail('the refresh must connect');
     const expectedCountry = JSON.stringify(CountryDtoMapper.entitiesToDto(upstreamCountries));
     const expectedLanguage = JSON.stringify(LanguageDtoMapper.entitiesToDto(upstreamLanguages));
@@ -215,18 +233,8 @@ async function main() {
     const dataSource = openDataSource();
     const s = await loadFrontApi({ featureSelection: { env: 'dev', config: { dbMasterData: true } }, dataSource });
     const port = await listen(s.server);
-    const errors = [];
-    const orig = console.error;
-    console.error = (...args) => {
-      errors.push(args.join(' '));
-      orig(...args);
-    };
-    const isLogged = () => errors.some((line) => line.startsWith('db read /v1/country ') && line.includes('taxTinFormatDescription'));
-    await repeatUntil('the logged country read without its column and a language read', async () => {
-      await s.dbRead.refresh();
-      return isLogged() && s.dbRead.snapshots.has('/v1/language');
-    });
-    console.error = orig;
+    const errors = await refreshOnce(s);
+    if (!errors.some((line) => line.startsWith('db read /v1/country ') && line.includes('taxTinFormatDescription'))) fail('a missing column must be logged by the country read: ' + errors);
     let got = await request(port, 'GET', '/v1/country');
     if (got.status !== 503 || got.headers['x-front-api'] !== 'local' || !got.body.includes('not served')) fail('a missing column must leave /v1/country 503 not served: ' + got.status);
     got = await request(port, 'GET', '/v1/language');
