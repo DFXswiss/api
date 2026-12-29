@@ -113,6 +113,33 @@ const FAR_MS = 600000;
 // Ends a child process that hangs; it is no bound on how long its start takes.
 const CHILD_WATCHDOG_MS = 30000;
 
+// Waits for the end of `promise`; the watchdog names what never came.
+async function settles(what, promise) {
+  const watchdog = setTimeout(() => fail('never happened: ' + what), WATCHDOG_MS);
+  try {
+    return await promise;
+  } finally {
+    clearTimeout(watchdog);
+  }
+}
+
+// Records the delays of the timers started while `run` runs, so a deadline is
+// pinned by the time the software asks for, not by the time that passed.
+async function recordedDelays(run) {
+  const setTimer = global.setTimeout;
+  const delays = [];
+  global.setTimeout = (fn, ms, ...args) => {
+    delays.push(ms);
+    return setTimer(fn, ms, ...args);
+  };
+  try {
+    await run();
+  } finally {
+    global.setTimeout = setTimer;
+  }
+  return delays;
+}
+
 async function waitFor(check) {
   const until = Date.now() + WATCHDOG_MS;
   while (!check() && Date.now() < until) await sleep(5);
@@ -341,11 +368,7 @@ async function expectUpstreamDestroyed(label, forward, urlPath, held, trigger) {
   if (sock.destroyed) fail(label + ': upstream socket closed before the client went away');
   const closed = new Promise((resolve) => sock.once('close', () => resolve(true)));
   trigger(req, res);
-  const ok = await Promise.race([closed, sleep(WATCHDOG_MS).then(() => false)]);
-  if (!ok) {
-    sock.destroy();
-    fail(label + ': upstream request must be destroyed when the client goes away');
-  }
+  await settles(label + ': upstream request must be destroyed when the client goes away', closed);
 }
 
 // upstream_break: a buffered upstream answer whose connection closes in the
@@ -801,13 +824,12 @@ async function main() {
   // An answer that must arrive and a cache entry that must still be served do
   // not depend on the speed of the run: both limits are far beyond it, except
   // where a check is about the limit itself and sets the configured one.
-  const withRequestTimeout = async (ms, run) => {
-    s.config.requestTimeoutMs = ms;
-    try {
-      return await run();
-    } finally {
-      s.config.requestTimeoutMs = FAR_MS;
-    }
+  // Runs a read that only the configured deadline can end.
+  const endedByDeadline = async (what, run) => {
+    s.config.requestTimeoutMs = REQUEST_TIMEOUT_MS;
+    const delays = await recordedDelays(() => settles(what + ' must end by its deadline', run()));
+    s.config.requestTimeoutMs = FAR_MS;
+    if (!delays.includes(REQUEST_TIMEOUT_MS)) fail(what + ': the deadline must be ' + REQUEST_TIMEOUT_MS + ' ms, got ' + delays);
   };
   s.config.requestTimeoutMs = FAR_MS;
   s.config.cacheTtlMs = FAR_MS;
@@ -1063,7 +1085,7 @@ async function main() {
   await checkUpstream({ name: 'refused', url: 'http://127.0.0.1:9' });
   if (upstreamSeen.has('refused')) fail('upstream_status error must not count as seen');
   versionReply = 'slow';
-  await withRequestTimeout(REQUEST_TIMEOUT_MS, () => checkUpstream({ name: 'slow', url: versionStubUrl }));
+  await endedByDeadline('upstream_status: a probe without an answer', () => checkUpstream({ name: 'slow', url: versionStubUrl }));
   // The deadline may end the probe before its request reached the stub.
   if (answerLate) answerLate();
   await sleep(50);
@@ -1088,7 +1110,7 @@ async function main() {
   const trickleUrl = 'http://127.0.0.1:' + (await listen(trickle));
   // The body never ends and never idles, so that checkUpstream returns at all
   // proves the absolute deadline; how long it took is no part of the check.
-  await withRequestTimeout(REQUEST_TIMEOUT_MS, () => checkUpstream({ name: 'trickle', url: trickleUrl }));
+  await endedByDeadline('upstream_status: a probe with a trickling body', () => checkUpstream({ name: 'trickle', url: trickleUrl }));
   if (upstreamSeen.has('trickle')) fail('upstream_status trickling body must not count as seen');
   for (const sock of trickleSockets) sock.destroy();
   await close(trickle);
@@ -1932,7 +1954,7 @@ async function main() {
     }
 
     // Only the deadline ends a refresh against a backend that never answers.
-    await withRequestTimeout(REQUEST_TIMEOUT_MS, () => refreshSwagger());
+    await endedByDeadline('refreshSwagger against a hanging backend', () => refreshSwagger());
     for (const c of heldHang) c.destroy();
     await close(hang);
 
@@ -2090,7 +2112,10 @@ async function main() {
   if (!loggedPool.some((line) => line === 'db pool boom')) fail('db pool error log');
 
   const { req: dReq, res: dRes } = mockReqRes();
-  attachResponseBudget(dReq, dRes, 15);
+  // 10 ms before the end of the budget the 503 is sent, at its end the
+  // connection is cut.
+  const budgetDelays = await recordedDelays(() => attachResponseBudget(dReq, dRes, 15));
+  if (budgetDelays.join(',') !== '5,15') fail('deadline timers of a budget of 15 ms: ' + budgetDelays);
   await waitFor(() => dRes.status !== undefined);
   await sleep(40);
   if (dRes.status !== 503) fail('deadline 503');
@@ -2143,9 +2168,10 @@ async function main() {
     logged.push(args.join(' '));
   };
   const { req: sReq, res: sRes } = mockReqRes();
-  attachResponseBudget(sReq, sRes);
+  const defaultDelays = await recordedDelays(() => attachResponseBudget(sReq, sRes));
   await waitFor(() => sRes.status !== undefined);
   console.error = origErr;
+  if (defaultDelays.join(',') !== '90,100') fail('default deadline timers: ' + defaultDelays);
   if (sRes.status !== 503) fail('default deadline 503');
   if (!logged.some((line) => line.indexOf('ERROR response exceeded') >= 0)) fail('over budget ERROR log');
 
@@ -2206,8 +2232,8 @@ async function main() {
       child.kill('SIGKILL');
       resolve(out);
     }, CHILD_WATCHDOG_MS);
+    child.on('exit', () => clearTimeout(watchdog));
     const done = () => {
-      clearTimeout(watchdog);
       child.kill('SIGTERM');
       resolve(out);
     };
