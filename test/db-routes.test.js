@@ -159,12 +159,12 @@ function fakeSource(options) {
     initError: opts.initError,
     readError: opts.readError,
     gate: undefined,
-    initDelayMs: opts.initDelayMs ?? 0,
+    initGate: opts.initGate,
     destroyCalls: 0,
     destroyError: opts.destroyError,
     async initialize() {
       this.initCalls += 1;
-      if (this.initDelayMs > 0) await sleep(this.initDelayMs);
+      if (this.initGate) await this.initGate;
       if (this.initError) throw new Error(this.initError);
       this.isInitialized = true;
       return this;
@@ -187,6 +187,10 @@ function fakeSource(options) {
   };
 }
 
+// The lifetime of a read body: far beyond the test, so no answer from the last
+// read expires because the run is slow.
+const CACHE_TTL_MS = 600000;
+
 const FEATURE_ON = { env: 'dev', config: { dbMasterData: true } };
 const FEATURE_OFF = { env: 'prd', config: { dbMasterData: false } };
 
@@ -196,7 +200,7 @@ async function app(featureSelection, dataSource, routes, extraEnv) {
 
 async function main() {
   process.env.BACKEND_URL = 'http://127.0.0.1:9';
-  process.env.CACHE_TTL_MS = '2000';
+  process.env.CACHE_TTL_MS = String(CACHE_TTL_MS);
   delete process.env.SQL_HOST;
   delete process.env.FRONT_API_DB_REFRESH_MS;
 
@@ -291,9 +295,9 @@ async function main() {
     // Never older than CACHE_TTL_MS.
     if (dbRead.freshBody('/v1/country') === null) fail('fresh body');
     const readAt = dbRead.snapshots.get('/v1/country').readAt;
-    if (dbRead.freshBody('/v1/country', readAt + 2000) === null) fail('a body exactly CACHE_TTL_MS old is still fresh');
-    if (dbRead.freshBody('/v1/country', readAt + 2001) !== null) fail('a body older than CACHE_TTL_MS must not be served');
-    dbRead.snapshots.get('/v1/country').readAt = Date.now() - 5000;
+    if (dbRead.freshBody('/v1/country', readAt + CACHE_TTL_MS) === null) fail('a body exactly CACHE_TTL_MS old is still fresh');
+    if (dbRead.freshBody('/v1/country', readAt + CACHE_TTL_MS + 1) !== null) fail('a body older than CACHE_TTL_MS must not be served');
+    dbRead.snapshots.get('/v1/country').readAt = Date.now() - CACHE_TTL_MS - 1;
     got = await request(port, 'GET', '/v1/country');
     if (got.status !== 503 || got.body.includes('"symbol3"')) fail('an expired database body must be 503');
     if (dbRead.freshBody('/v1/nothing') !== null) fail('no body for an unknown path');
@@ -452,13 +456,20 @@ async function main() {
     await none.app.close();
   }
   // A read still connecting when the drain begins closes the pool when it ends.
+  // The connect is held by a gate, so it is still running however slow the run is.
   {
-    const source = fakeSource({ initDelayMs: 60 });
+    let openGate;
+    const source = fakeSource({
+      initGate: new Promise((resolve) => {
+        openGate = resolve;
+      }),
+    });
     const s = await app(FEATURE_ON, source, both);
     const running = s.dbRead.refresh();
-    await sleep(10);
+    if (source.initCalls !== 1) fail('drain: the read must be connecting');
     await s.dbRead.stopBackgroundRefresh();
     if (source.destroyCalls !== 0) fail('drain: a running read closes the pool itself');
+    openGate();
     await running;
     if (source.destroyCalls !== 1 || source.isInitialized) fail('drain: the running read must close the pool when it ends');
     await s.app.close();
