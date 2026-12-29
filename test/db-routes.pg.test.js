@@ -43,11 +43,13 @@ function request(port, method, urlPath) {
 const WATCHDOG_MS = 60000;
 
 async function repeatUntil(what, attempt) {
-  const until = performance.now() + WATCHDOG_MS;
+  const watchdog = setTimeout(() => fail(what + ' never happened'), WATCHDOG_MS);
   for (;;) {
     const result = await attempt();
-    if (result) return result;
-    if (performance.now() > until) fail(what + ' never happened');
+    if (result) {
+      clearTimeout(watchdog);
+      return result;
+    }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 }
@@ -254,6 +256,8 @@ async function main() {
   await db.end();
   console.log('ok front-api db routes on Postgres');
   finished();
+  // A connect that was cut off may leave a pool behind that ends only later.
+  process.exit(0);
 }
 
 const finished = mustFinish('db_routes_pg');
