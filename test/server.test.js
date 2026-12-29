@@ -821,9 +821,6 @@ async function main() {
   if (REQUEST_TIMEOUT_MS !== 50) fail('REQUEST_TIMEOUT_MS env');
   if (REQUEST_TIMEOUT_MS > MAX_RESPONSE_MS) fail('REQUEST_TIMEOUT_MS cap');
   if (s.config.requestTimeoutMs !== 50 || s.config.cacheTtlMs !== 2000) fail('REQUEST_TIMEOUT_MS / CACHE_TTL_MS config');
-  // An answer that must arrive and a cache entry that must still be served do
-  // not depend on the speed of the run: both limits are far beyond it, except
-  // where a check is about the limit itself and sets the configured one.
   // Runs a read that only the configured deadline can end.
   const endedByDeadline = async (what, run) => {
     s.config.requestTimeoutMs = REQUEST_TIMEOUT_MS;
@@ -831,6 +828,9 @@ async function main() {
     s.config.requestTimeoutMs = FAR_MS;
     if (!delays.includes(REQUEST_TIMEOUT_MS)) fail(what + ': the deadline must be ' + REQUEST_TIMEOUT_MS + ' ms, got ' + delays);
   };
+  // An answer that must arrive and a cache entry that must still be served do
+  // not depend on the speed of the run: both limits are far beyond it, except
+  // where a check is about the limit itself and sets the configured one.
   s.config.requestTimeoutMs = FAR_MS;
   s.config.cacheTtlMs = FAR_MS;
   if (outboundTimeoutMs(0) !== 100 || outboundTimeoutMs(-1) !== 100 || outboundTimeoutMs('nope') !== 100) {
@@ -2232,7 +2232,11 @@ async function main() {
       child.kill('SIGKILL');
       resolve(out);
     }, CHILD_WATCHDOG_MS);
-    child.on('exit', () => clearTimeout(watchdog));
+    // A child that ends before it listens ends the wait with what it printed.
+    child.on('close', () => {
+      clearTimeout(watchdog);
+      resolve(out);
+    });
     const done = () => {
       child.kill('SIGTERM');
       resolve(out);
