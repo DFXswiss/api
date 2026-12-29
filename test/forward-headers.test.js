@@ -62,7 +62,8 @@ function isComplete(text, method) {
 // Sends raw bytes, because an HTTP client refuses some of these headers itself,
 // and resolves with the raw answer, also when it ends with its connection. A
 // request with `Connection: close` waits for that end, which only the answer can
-// bring: loadServer() moves the idle close of the server far beyond the test.
+// bring: the idle close of the server (loadServer()) and of the upstream lies far
+// beyond the test.
 // The watchdog names an answer that never comes; it only replaces a hang.
 function sendRaw(port, method, lines, body = '', version = '1.1') {
   const isClosing = lines.some((line) => line.startsWith('Connection: close'));
@@ -76,10 +77,12 @@ function sendRaw(port, method, lines, body = '', version = '1.1') {
       reject(new Error(`no complete answer to ${method} ${lines[0]}: ${JSON.stringify(text)}`));
     }, 5000);
     const done = () => {
-      clearTimeout(timer);
       socket.destroy();
       const got = { status: Number(text.split(' ')[1]), text };
-      rawClosed.then(() => resolve(got));
+      rawClosed.then(() => {
+        clearTimeout(timer);
+        resolve(got);
+      });
     };
     socket.setEncoding('latin1');
     socket.on('error', reject);
@@ -359,16 +362,25 @@ async function restLimitCheck(server, port) {
   client.on('error', () => {});
   client.resume();
   client.write(`POST ${PATHS.backend} HTTP/1.0\r\nHost: front\r\nContent-Length: 300000\r\n\r\nx`);
-  const ended = new Promise((resolve) => client.once('end', () => resolve(Date.now())));
+  const ended = new Promise((resolve) => client.once('end', resolve));
   answerEarly = (socket) => socket.write('HTTP/1.1 413 Payload Too Large\r\nContent-Length: 2\r\n\r\nno');
+  // The timer of the rest limit (REST_LIMIT_MS, 2000 ms, src/http/forward-send.ts)
+  // runs as it is, and the test notes that it fired: a connection that closes
+  // before was not held, however slow the run is.
+  const setTimer = global.setTimeout;
+  let restLimitFired = false;
+  global.setTimeout = (run, ms, ...args) =>
+    setTimer(ms === 2000 ? (...runArgs) => ((restLimitFired = true), run(...runArgs)) : run, ms, ...args);
+  const watchdog = setTimer(() => fail('forward_headers: a closing client without the rest was never cut'), 30000);
   const socket = await accepted;
-  const closed = new Promise((resolve) => socket.once('close', () => resolve(Date.now())));
-  const endedAt = await ended;
+  const closed = new Promise((resolve) => socket.once('close', () => resolve(restLimitFired)));
+  await ended;
   answerEarly = null;
-  const openMs = (await closed) - endedAt;
+  const isClosedByLimit = await closed;
+  clearTimeout(watchdog);
+  global.setTimeout = setTimer;
   client.destroy();
-  // Lower bound only: a test never fails because the run was slow.
-  if (openMs < 1500) fail(`forward_headers: a closing client without the rest was held for ${openMs}ms`);
+  if (!isClosedByLimit) fail('forward_headers: a closing client without the rest must be held for the rest limit of 2000 ms');
 }
 
 // Runs `run` while http.request is replaced for requests to the upstream.
@@ -513,6 +525,7 @@ async function invalidUrlCheck() {
 }
 
 async function main() {
+  upstream.keepAliveTimeout = 600000;
   const upstreamPort = await listen(upstream);
   process.env.BACKEND_URL = 'http://127.0.0.1:' + upstreamPort;
   process.env.WALLET_API_URL = process.env.BACKEND_URL;
