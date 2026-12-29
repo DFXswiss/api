@@ -41,6 +41,8 @@ async function until(check, what) {
 // The grace of every case that must end by the quiet window: far beyond the
 // case, so a slow run never reaches it. The log line tells which one ended it.
 const LONG_GRACE_MS = 60000;
+// The cases with this grace turn the idle close of Node's server off
+// (keepAliveTimeout 0), so only the shutdown can close an idle connection.
 
 function listen(srv, port) {
   return new Promise((resolve, reject) => {
@@ -178,6 +180,7 @@ async function inProcess() {
   const proc = new EventEmitter();
   shutdown.install(proc);
   if (JSON.stringify(SHUTDOWN_SIGNALS) !== '["SIGTERM","SIGINT"]') fail('signals');
+  s.server.keepAliveTimeout = 0;
   const port = await listen(s.server);
   const keepAlive = new http.Agent({ keepAlive: true });
   await get(port, '/version', keepAlive);
@@ -271,6 +274,7 @@ async function inProcess() {
   shutdown = s.app.get(ShutdownService);
   exits.length = 0;
   shutdown.exit = (code) => exits.push({ code, at: Date.now() });
+  s.server.keepAliveTimeout = 0;
   const port3 = await listen(s.server);
   const accepted3 = new Promise((resolve) => s.server.once('connection', resolve));
   const raw = net.connect(port3, '127.0.0.1');
@@ -344,6 +348,7 @@ async function inProcess() {
   shutdown = s.app.get(ShutdownService);
   exits.length = 0;
   shutdown.exit = (code) => exits.push({ code, at: Date.now() });
+  s.server.keepAliveTimeout = 0;
   const port5 = await listen(s.server);
   const uploader = net.connect(port5, '127.0.0.1');
   uploader.on('error', () => {});
@@ -374,6 +379,7 @@ async function inProcess() {
   shutdown = s.app.get(ShutdownService);
   exits.length = 0;
   shutdown.exit = (code) => exits.push({ code, at: Date.now() });
+  s.server.keepAliveTimeout = 0;
   const port6 = await listen(s.server);
   const accepted6 = new Promise((resolve) => s.server.once('connection', resolve));
   const sender = net.connect({ port: port6, host: '127.0.0.1', allowHalfOpen: true });
