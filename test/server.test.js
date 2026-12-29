@@ -1868,16 +1868,27 @@ async function main() {
     if (got.status !== 200 || got.body.indexOf('BTC') < 0) fail('ttl_expire: prime');
     got = await request(port, 'GET', '/v1/asset');
     if (got.headers['x-front-api'] !== 'hit') fail('ttl_expire: cache hit before expiry');
-    // Filled again with the configured lifetime of 2000 ms, which then passes.
-    s.config.cacheTtlMs = 2000;
-    await refreshCache();
-    await sleep(2200);
-    await close(backend);
-    await refreshCache();
-    got = await request(port, 'GET', '/v1/asset');
-    if (got.status !== 503) fail('ttl_expire: expected 503');
-    if (got.body.indexOf('not served') < 0) fail('ttl_expire: expected not served');
-    if (got.body.indexOf('BTC') >= 0) fail('ttl_expire: must not replay expired cache body');
+    // Filled again with the configured lifetime of 2000 ms on a clock the test
+    // sets: the same entry is served until its end and never after it.
+    const realNow = Date.now;
+    const filledAt = realNow();
+    try {
+      s.config.cacheTtlMs = 2000;
+      Date.now = () => filledAt;
+      await refreshCache();
+      Date.now = () => filledAt + 1999;
+      got = await request(port, 'GET', '/v1/asset');
+      if (got.status !== 200 || got.headers['x-front-api'] !== 'hit') fail('ttl_expire: cache hit until the end of the lifetime');
+      Date.now = () => filledAt + 2001;
+      await close(backend);
+      await refreshCache();
+      got = await request(port, 'GET', '/v1/asset');
+      if (got.status !== 503) fail('ttl_expire: expected 503');
+      if (got.body.indexOf('not served') < 0) fail('ttl_expire: expected not served');
+      if (got.body.indexOf('BTC') >= 0) fail('ttl_expire: must not replay expired cache body');
+    } finally {
+      Date.now = realNow;
+    }
     s.config.cacheTtlMs = FAR_MS;
     rejectUnserved(fakeRes());
     const blockedProxy = fakeRes();
