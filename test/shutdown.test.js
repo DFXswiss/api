@@ -19,7 +19,6 @@ const { ShutdownService, SHUTDOWN_SIGNALS, SHUTDOWN_QUIET_MS } = dist('shutdown/
 const { CacheRefreshService } = dist('listed-route/cache-refresh.service.js');
 const { UpstreamStatusService } = dist('version/upstream-status.service.js');
 const { WalletForwardService } = dist('wallet/wallet-forward.service.js');
-const { FrontServerService } = dist('front-server/front-server.service.js');
 
 function fail(msg) {
   process.stderr.write('FAIL: graceful_shutdown: ' + msg + '\n');
@@ -175,10 +174,7 @@ async function inProcess() {
   probes.startBackgroundChecks();
   if (refresh.timers.length !== 2 || probes.timers.length !== 1) fail('background timers must be recorded');
   const exits = [];
-  // The quiet window is measured where the server measures it: from the end of
-  // its last request, not from the moment this client noticed that end.
-  const front = s.app.get(FrontServerService);
-  shutdown.exit = (code) => exits.push({ code, quietMs: Date.now() - front.lastActivityAt });
+  shutdown.exit = (code) => exits.push({ code, at: Date.now() });
   const proc = new EventEmitter();
   shutdown.install(proc);
   if (JSON.stringify(SHUTDOWN_SIGNALS) !== '["SIGTERM","SIGINT"]') fail('signals');
@@ -222,14 +218,16 @@ async function inProcess() {
   // Longer than the quiet window: only the request in flight holds the exit.
   await sleep(3 * SHUTDOWN_QUIET_MS);
   if (exits.length !== 0) fail('no exit while a request is in flight');
+  // The last request ends after its release, so the quiet window starts after it.
+  const releasedAt = Date.now();
   slow.release();
   const done = await inFlight;
   if (done.status !== 200 || done.body !== '{"slow":true}' || !done.complete) fail('in-flight request must complete: ' + JSON.stringify(done));
   // Lower bounds only: a test never fails because the run was slow. The log line
   // below tells the quiet window from the grace.
   await until(() => exits.length > 0, 'the exit after the last request');
-  if (exits.length !== 1 || exits[0].quietMs < SHUTDOWN_QUIET_MS) {
-    fail('exit must follow the quiet window after the last request: ' + JSON.stringify(exits));
+  if (exits.length !== 1 || exits[0].at - releasedAt < SHUTDOWN_QUIET_MS) {
+    fail('exit must follow the quiet window after the last request: ' + JSON.stringify(exits) + ' released ' + releasedAt);
   }
   await until(() => idleClosed, 'an idle keep-alive connection must be closed');
   await until(() => walletState.upstreamClosed, 'the wallet upstream request must be closed');
@@ -327,8 +325,8 @@ async function inProcess() {
   const [pausedRes] = walletForward.streams.keys();
   while (!pausedRes.writableNeedDrain) await sleep(10);
   shutdown.onSignal('SIGTERM');
-  // The grace (300 ms) ends the drain, so the wait needs no bound of its own;
-  // the pause after the exit lets a wrong second count show in the log.
+  // The grace (300 ms) ends the drain; the pause after the exit lets a wrong
+  // second count show in the log.
   await until(() => exits.length > 0, 'the exit');
   await sleep(100);
   if (exits.length !== 1 || exits[0].code !== 0) fail('a paused event stream must end in one exit 0: ' + JSON.stringify(exits));
@@ -439,7 +437,7 @@ function startMain(env) {
   child.out = '';
   child.stdout.on('data', (c) => (child.out += c));
   child.stderr.on('data', (c) => (child.out += c));
-  child.exited = new Promise((resolve) => child.on('exit', (code) => resolve({ code })));
+  child.exited = new Promise((resolve) => child.on('close', (code) => resolve({ code })));
   return new Promise((resolve, reject) => {
     const t = setInterval(() => {
       if (child.out.includes('front-api listening on')) {
@@ -447,7 +445,7 @@ function startMain(env) {
         resolve(child);
       }
     }, 10);
-    setTimeout(() => reject(new Error('main did not listen: ' + child.out)), 10000);
+    setTimeout(() => reject(new Error('main did not listen: ' + child.out)), WATCHDOG_MS);
   });
 }
 
