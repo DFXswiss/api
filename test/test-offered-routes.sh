@@ -50,7 +50,7 @@ if [ ! -d node_modules/typescript ]; then
   npm ci
 fi
 npm run build >/dev/null || fail "catalog_1to1: npm run build failed"
-node "$repo_root/test/offered-routes.test.js" || fail "catalog_1to1"
+bash "$repo_root/test/run-test.sh" 'ok offered-routes.json' node "$repo_root/test/offered-routes.test.js" || fail "catalog_1to1"
 
 # response_times: the script reads the routes from src/ and never writes another
 # path into the file (scripts/response-times/).
