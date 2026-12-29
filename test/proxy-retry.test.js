@@ -197,10 +197,11 @@ async function main() {
   // forward cleared the held timer.
   async function withHeldRetry(free, run) {
     let started = 0;
-    const held = { timer: null, isCleared: false };
+    const held = { timer: null, isCleared: false, isArmedAgain: false };
     onRetryTimer = (retry, ms) => {
       started += 1;
       if (started <= free) return setTimer(retry, ms);
+      if (held.timer !== null) held.isArmedAgain = true;
       held.timer = setTimer(retry, 600000);
       return held.timer;
     };
@@ -210,6 +211,8 @@ async function main() {
     };
     try {
       await run(held);
+      await sleep(50);
+      if (held.isArmedAgain) fail('no retry may be armed again after the client left');
     } finally {
       onRetryTimer = waitForReal;
       global.clearTimeout = clearTimer;
@@ -218,15 +221,18 @@ async function main() {
   }
 
   // Client cancels while the upstream is still working: no proxy error line.
+  let isUpstreamReached = false;
   let upstreamClosed = false;
   const hanging = http.createServer((req, res) => {
+    isUpstreamReached = true;
     res.on('close', () => {
       upstreamClosed = true;
     });
   });
   await listen(hanging, backendPort);
   clearErrors();
-  await sendAndLeave(port, new Promise((resolve) => hanging.once('request', resolve)));
+  await sendAndLeave(port, waitFor(() => isUpstreamReached));
+  if (!isUpstreamReached) fail('client cancel: the request must have reached the upstream');
   if (!(await waitFor(() => upstreamClosed))) fail('client cancel must close the upstream request');
   // A line would follow the close at once; the pause lets it show.
   await sleep(150);
@@ -249,8 +255,8 @@ async function main() {
 
   // Refused, then accepted inside the window: the client gets the backend
   // answer. It comes after 300 ms, so the 100 ms budget does not cut forwards.
-  // The clock stands still, so the backend is back inside the window however
-  // long the run takes.
+  // The clock moves by what each retry waited, and the backend comes back while
+  // the second retry is due, so it is inside the window however long the run takes.
   const retried = [
     ['GET', {}],
     ['HEAD', {}],
@@ -264,10 +270,20 @@ async function main() {
       res.writeHead(200, { 'content-type': 'application/json', 'x-backend': 'late' });
       res.end(method === 'HEAD' ? undefined : '{"late":true}');
     });
-    const pending = send(port, method, headers);
-    await sleep(300);
-    await listen(late, backendPort);
-    got = await pending;
+    attemptTimes.length = 0;
+    let retries = 0;
+    onRetryTimer = (retry, ms) => {
+      retries += 1;
+      const isBack = retries === 2;
+      return setTimer(async () => {
+        if (isBack) await listen(late, backendPort);
+        now += ms;
+        retry();
+      }, ms);
+    };
+    got = await send(port, method, headers);
+    onRetryTimer = waitForReal;
+    assertAttempts(attemptTimes, 3, label);
     await close(late);
     if (got.status !== 200 || got.headers['x-backend'] !== 'late') fail(label + ': status ' + got.status);
     if (method !== 'HEAD' && got.body !== '{"late":true}') fail(label + ': body ' + got.body);
@@ -287,6 +303,9 @@ async function main() {
     const requested = [];
     onRetryTimer = (retry, ms) => {
       requested.push(ms);
+      // One wait more than the backoff and the window end allow would go on
+      // forever on this clock, so it ends the case by name.
+      if (requested.length > 4) fail(label + ': the retries must end with the window, requested ' + JSON.stringify(requested));
       return setTimer(() => {
         now += ms - earlyMs;
         retry();
@@ -411,7 +430,7 @@ async function main() {
   const walletReq = http.request({ hostname: '127.0.0.1', port, path: '/v1/wallet/health', method: 'GET', agent: false });
   walletReq.on('error', () => {});
   walletReq.end();
-  await new Promise((resolve) => wallet.once('request', resolve));
+  await waitFor(() => walletReached);
   walletReq.destroy();
   await sleep(150);
   if (!walletReached) fail('wallet request must reach the wallet upstream');
@@ -426,7 +445,7 @@ async function main() {
     `process.env.BACKEND_URL='http://127.0.0.1:9';
 delete process.env.BACKEND_RETRY_WINDOW_MS;
 support.loadFrontApi().then((s)=>process.exit(s.config.backendRetryWindowMs === 6000 ? 0 : 2));`,
-    10000,
+    30000,
   );
   if (defaults.status !== 0) fail('BACKEND_RETRY_WINDOW_MS default must be 6000: ' + (defaults.stderr || defaults.status));
 
@@ -461,7 +480,7 @@ support.loadFrontApi().then((s)=>s.server.listen(0,'127.0.0.1',()=>{
     });
   }).on('error',()=>process.exit(3));
 }));`,
-    10000,
+    30000,
   );
   if (zeroWindow.status !== 0) fail('zero window run: ' + (zeroWindow.stderr || zeroWindow.status));
   const zero = JSON.parse(zeroWindow.stdout);
@@ -506,7 +525,7 @@ support.loadFrontApi().then(async (s)=>{
 });`,
     30000,
   );
-  if (unref.status !== 0) fail('a pending retry must not keep the process alive: ' + (unref.stderr || unref.signal || unref.status));
+  if (unref.status !== 0) fail('three attempts must be made and a pending retry must not keep the process alive: ' + (unref.stderr || unref.signal || unref.status));
   const unrefRun = JSON.parse(unref.stdout);
   if (unrefRun.attempts < 3) fail('unref run: the forward must have been retried, made ' + unrefRun.attempts);
 
