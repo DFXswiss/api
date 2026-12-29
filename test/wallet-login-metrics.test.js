@@ -155,10 +155,10 @@ function send(port, method, urlPath, body, headers) {
 async function startServer(isOn, backendPort) {
   const port = await freePort();
   // the application in a process of its own that leaves through process.exit, so c8 gets its coverage
-  // SIGUSR2 stops the clock of the process, or lets it go on again: the rate
-  // limit of the records reads Date.now, and a stopped clock never refills it
+  // The rate limit of the records reads Date.now. A message stops this clock
+  // ('stop'), moves the stopped one by some ms (a number), or lets it go on ('go').
   const script =
-    "const now=Date.now;let at=null;Date.now=()=>at??now();process.on('SIGUSR2',()=>{at=at===null?now():null;process.stdout.write('clock '+(at===null?'runs':'stands')+'\\n');});" +
+    "const now=Date.now;let at=null,ahead=0;Date.now=()=>at??now()+ahead;process.on('message',(m)=>{if(m==='stop')at=Date.now();else if(m==='go'){ahead=at-now();at=null;}else at+=m;process.send(m);});" +
     "process.on('SIGTERM',()=>process.exit(0));require('./test/support/front-api').loadFrontApi().then((s)=>s.server.listen(+process.env.PORT,'127.0.0.1'));";
   const preload = isOn === true ? ['-r', './test/preload-wallet-login-metrics-on.js'] : [];
   const child = spawn(process.execPath, [...preload, '-e', script], {
@@ -168,23 +168,24 @@ async function startServer(isOn, backendPort) {
       BACKEND_URL: 'http://127.0.0.1:' + backendPort,
       FEATURE_ENV: typeof isOn === 'string' ? isOn : '',
     }),
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
   const stderr = [];
   child.stderr.on('data', (c) => stderr.push(String(c)));
-  const stdout = [];
-  child.stdout.on('data', (c) => stdout.push(String(c)));
-  for (let i = 0; i < 100; i++) {
+  child.stdout.on('data', () => undefined);
+  // The watchdog only replaces a hang of the job; a slow start never fails here.
+  const until = performance.now() + 30000;
+  while (child.exitCode === null && performance.now() < until) {
     try {
       const got = await send(port, 'GET', '/version');
-      if (got.status === 200) return { port, child, stderr, stdout };
+      if (got.status === 200) return { port, child, stderr };
     } catch {
       // not listening yet
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   child.kill();
-  fail('server did not start');
+  fail('server did not start: ' + stderr.join(''));
 }
 
 // Waits until the server's stderr holds `count` record lines, however long the
@@ -197,10 +198,27 @@ async function recordLines(server, count) {
   }
 }
 
-// Stops the clock of the server process or lets it go on, and waits until it did.
-async function switchClock(server, state) {
-  server.child.kill('SIGUSR2');
-  while (!server.stdout.join('').includes('clock ' + state + '\n')) await new Promise((resolve) => setTimeout(resolve, 10));
+// Sends a message to the clock of the server process and waits until it is done.
+function setClock(server, message) {
+  return new Promise((resolve) => {
+    const ended = () => fail('the server ended before its clock was set');
+    server.child.once('exit', ended);
+    server.child.once('message', () => {
+      server.child.off('exit', ended);
+      resolve();
+    });
+    server.child.send(message);
+  });
+}
+
+// Sends records until one is refused and returns how many were taken.
+async function takenRecords(server) {
+  for (let taken = 0; taken < 1000; taken++) {
+    const { status } = await send(server.port, 'POST', WALLET_LOGIN_METRICS_PATH, record());
+    if (status === 429) return taken;
+    assert(status === 204, 'a record of the flood is answered 204 or 429, got ' + status);
+  }
+  return fail('a flood is answered 429');
 }
 
 function stop(server) {
@@ -282,16 +300,16 @@ async function serverChecks() {
   });
   assert(slow === 408, 'a record that is not complete in time is answered 408');
 
-  // The clock stands still during the flood, so the limit does not refill
-  // however long the run takes to send it.
-  await switchClock(on, 'stands');
-  const statuses = [];
-  while (statuses.length < 1000 && !statuses.some((r) => r.status === 429)) {
-    statuses.push(await send(on.port, 'POST', WALLET_LOGIN_METRICS_PATH, record()));
-  }
-  await switchClock(on, 'runs');
-  assert(statuses.some((r) => r.status === 429), 'a flood is answered 429');
-  assert(statuses.filter((r) => r.status === 204).length <= 100, 'at most the burst is logged');
+  // The clock stands still during the flood and moves only by what the test
+  // adds, so the limit refills by exactly that, however long the run takes.
+  await setClock(on, 'stop');
+  await setClock(on, 60000);
+  const burst = await takenRecords(on);
+  assert(burst === 100, 'a flood is answered 429 after the burst of 100, got ' + burst);
+  await setClock(on, 1000);
+  const refilled = await takenRecords(on);
+  assert(refilled === 20, 'one second refills 20 records, got ' + refilled);
+  await setClock(on, 'go');
 
   forwarded.length = 0;
   await send(on.port, 'POST', WALLET_LOGIN_METRICS_PATH + '?x=1', record());
