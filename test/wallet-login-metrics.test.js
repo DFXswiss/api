@@ -174,18 +174,23 @@ async function startServer(isOn, backendPort) {
   child.stderr.on('data', (c) => stderr.push(String(c)));
   child.stdout.on('data', () => undefined);
   // The watchdog only replaces a hang of the job; a slow start never fails here.
-  const until = performance.now() + 30000;
-  while (child.exitCode === null && performance.now() < until) {
+  const watchdog = setTimeout(() => {
+    child.kill('SIGKILL');
+    fail('server did not answer /version: ' + stderr.join(''));
+  }, 30000);
+  while (child.exitCode === null && child.signalCode === null) {
     try {
       const got = await send(port, 'GET', '/version');
-      if (got.status === 200) return { port, child, stderr };
+      if (got.status === 200) {
+        clearTimeout(watchdog);
+        return { port, child, stderr };
+      }
     } catch {
       // not listening yet
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  child.kill();
-  fail('server did not start: ' + stderr.join(''));
+  fail('server ended before it answered: ' + stderr.join(''));
 }
 
 // Waits until the server's stderr holds `count` record lines, however long the
