@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { TESTS, readList } = require('./entries');
+const { TESTS, brokenIn, readList } = require('./entries');
 const {
   HEADER,
   REPORT,
@@ -55,7 +55,9 @@ test('the command of every run runs all of its files', (t) => {
 });
 
 test('the list of docs/test-results.csv has exactly one readable row per run', () => {
-  assert.deepEqual(rowProblems(readList(TESTS, path.join(ROOT, 'docs', 'test-results.csv')), names), []);
+  const file = path.join(ROOT, 'docs', 'test-results.csv');
+  assert.deepEqual(rowProblems(readList(TESTS, file), names), []);
+  assert.deepEqual(brokenIn(TESTS, file), []);
 });
 
 test('the longest path decides, and a test without a run or a path without a test is a problem', () => {

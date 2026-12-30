@@ -15,7 +15,7 @@
 
 const { execFileSync } = require('node:child_process');
 const path = require('node:path');
-const { TESTS, folderOf, isPartOf, listAt, readList } = require('./entries');
+const { TESTS, brokenIn, folderOf, isPartOf, listAt, readList } = require('./entries');
 const {
   ROOT,
   assign,
@@ -188,6 +188,7 @@ function readRows(definition, root) {
   const problems = [
     ...(files.length ? [] : ['the definition names no heavy test']),
     ...assign(definition.runs, files).problems,
+    ...brokenIn(TESTS, path.join(root, FILE)).map((name) => `not one readable row in ${FILE}: ${name}`),
     ...rowProblems(text, names),
   ];
   if (problems.length) throw new Error(problems.join('\n'));

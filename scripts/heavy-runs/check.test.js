@@ -171,6 +171,24 @@ test('a result in an entry counts like one in the list, and one of the base does
   assert.equal(check('--base', 'develop').code, 1);
 });
 
+test('a list that holds a run twice is not judged, also when an entry names the run', (t) => {
+  const { check, commit } = repository(t);
+  const [green, red] = [`a,${ago(5000)},9.0,1,pass`, `a,${ago(1000)},9.0,1,fail`];
+  const file = `docs/test-results/${ago(3000).replace(/[-:]/g, '')}-0000000a.csv`;
+  commit({ [file]: `0000000a,${ago(3000)},9.0,1,pass,,a\n` });
+  for (const rows of [
+    [green, red],
+    [red, green],
+  ]) {
+    commit({ 'docs/test-results.csv': csv(...rows, `b,${ago(0)},9.0,1,pass`) });
+    for (const args of [[], ['--base', 'develop']]) {
+      const { code, text } = check(...args);
+      assert.equal(code, 2);
+      assert.match(text, /^not judged: [^]*\n\nnot one readable row in docs\/test-results\.csv: a$/);
+    }
+  }
+});
+
 test('a row of a broken entry is not renewed when the entry is repaired or named anew', (t) => {
   const line = (ms) => `0000000a,${ago(ms)},9.0,1,pass,,a\n`;
   const file = `docs/test-results/${ago(3000).replace(/[-:]/g, '')}-0000000a.csv`;
