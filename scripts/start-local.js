@@ -25,25 +25,35 @@ if (require.main === module) {
   let localBackend;
 
   function startFrontApi() {
-    // Load production code only after BACKEND_URL is available.
-    const server = require('../server.js');
+    // Load production code (built into dist/ by `npm run build`, which
+    // `npm start` runs first) only after BACKEND_URL is available. The
+    // bootstrap runs the same boot checks and order as `node dist/main.js`.
+    const { bootstrap } = require('../dist/main.js');
+    const { FrontServerService } = require('../dist/front-server/front-server.service.js');
+    let app;
+
+    function closeLocalBackend() {
+      if (localBackend === undefined) {
+        process.exit(0);
+        return;
+      }
+      localBackend.close(() => process.exit(0));
+    }
 
     function shutdown() {
-      server.server.close(() => {
-        if (localBackend === undefined) {
-          process.exit(0);
-          return;
-        }
-        localBackend.close(() => process.exit(0));
-      });
+      if (app === undefined) {
+        closeLocalBackend();
+        return;
+      }
+      app.get(FrontServerService).server.close(closeLocalBackend);
     }
 
     process.on('SIGINT', shutdown);
     process.on('SIGTERM', shutdown);
 
-    // Match the ordering used by the server.js main entry point.
-    if (process.env.FRONT_API_EXIT_AFTER_BOOT === '1') server.maybeExitAfterBoot();
-    server.boot();
+    bootstrap().then((started) => {
+      app = started;
+    });
   }
 
   if (!shouldStartLocalBackend(process.env)) {

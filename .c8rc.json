@@ -1,7 +1,7 @@
 {
   "all": true,
-  "include": ["**/*.js"],
-  "exclude": ["test/**", "coverage/**", "node_modules/**", "scripts/**"],
+  "include": ["dist/**/*.js"],
+  "exclude": ["test/**", "coverage/**", "node_modules/**", "scripts/**", "packages/**"],
   "temp-directory": "coverage/tmp",
   "lines": 100,
   "functions": 100,

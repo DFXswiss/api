@@ -5,24 +5,43 @@
 // Every path of offered-routes.json, the derived path, a swagger-listed nested
 // path, a swagger template, an unsupported nested path under every prefix row,
 // a prefix boundary and a path outside the allowlist are crossed with method,
-// Authorization (absent, empty, set), query string (none, empty, set) and
-// swagger snapshot (none, loaded). The expected outcome comes from the rules in
-// CONTRIBUTING.md, written out here independently of server.js:
+// Authorization (absent, empty, whitespace only, set), query string (none,
+// empty, set) and swagger snapshot (none, loaded). The expected outcome comes
+// from the rules in CONTRIBUTING.md, written out here independently of the code
+// in src/:
 //
-//   local  = GET or HEAD, no Authorization header at all, no `?` in the URL,
+//   local  = GET or HEAD, no Authorization header or one that is empty or
+//            whitespace only (it counts as absent), no `?` in the URL,
 //            and the exact path can be filled here (exact path, prefix itself,
-//            derived path, or a GET in the loaded swagger snapshot)
+//            derived path, or a GET in the loaded swagger snapshot);
+//            or, while the feature walletLoginMetrics is on, POST or OPTIONS of
+//            exactly the wallet login records path, no `?`, with or without
+//            Authorization
+//   invalid = the path holds a character outside the RFC 3986 path set (README,
+//            "Request paths"), here the literal braces of the swagger template:
+//            a local 400 `invalid path` before routing
 //   other  = forwarded to BACKEND_URL
 //
+// The matrix runs twice: in this process with every feature off (FEATURE_ENV
+// unset), and in a child process with walletLoginMetrics on through the fixture
+// of test/preload-wallet-login-metrics-on.js, never through the position of a
+// real environment file.
+//
 // For every combination the test asserts isKnownLocalRequest and the real
-// HTTP round-trip: a local answer never reaches the stub backend and finishes
-// within 100ms; a forwarded request reaches the stub exactly once with its URL
-// and Authorization header intact and never returns the local cache body,
-// even when a cache entry exists for that path.
+// HTTP round-trip: a local answer never reaches the stub backend (how long it
+// took is judged only by the measurement of the response times, never by this
+// test); an invalid path is a local 400 that never reaches the stub; a
+// forwarded request reaches the stub exactly once with its URL and
+// Authorization header intact and never returns the local cache body, even
+// when a cache entry exists for that path.
 
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
+const { spawnSync } = require('child_process');
+const { dist, loadFrontApi } = require('./support/front-api');
+
+const IS_METRICS_ON = process.env.ROUTING_MATRIX_POSITION === 'on';
 
 function fail(msg) {
   console.error('FAIL: routing_matrix:', msg);
@@ -35,6 +54,11 @@ const catalog = JSON.parse(fs.readFileSync(path.join(repoRoot, 'offered-routes.j
 const CACHED_MARKER = 'cached-public-body';
 const SWAGGER_NESTED = '/v1/setting/infoBanner';
 const SWAGGER_TEMPLATE = '/v1/asset/{id}';
+// The template as a client can send it: `{` and `}` percent-encoded. These are
+// no unreserved characters, so the path is forwarded with the escapes kept.
+const SWAGGER_TEMPLATE_ENCODED = '/v1/asset/%7Bid%7D';
+// Paths the path check rejects before routing.
+const INVALID_PATHS = new Set([SWAGGER_TEMPLATE]);
 
 const seen = [];
 const stub = http.createServer((req, res) => {
@@ -59,7 +83,6 @@ function close(srv) {
 
 function send(port, method, url, headers) {
   return new Promise((resolve, reject) => {
-    const t0 = Date.now();
     const req = http.request({ hostname: '127.0.0.1', port, path: url, method, headers, agent: false }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
@@ -68,7 +91,6 @@ function send(port, method, url, headers) {
           status: res.statusCode,
           headers: res.headers,
           body: Buffer.concat(chunks).toString('utf8'),
-          ms: Date.now() - t0,
         });
       });
     });
@@ -81,12 +103,17 @@ async function main() {
   const stubPort = await listen(stub);
   process.env.BACKEND_URL = 'http://127.0.0.1:' + stubPort;
   delete process.env.SQL_HOST;
-  const s = require('../server.js');
+  if (!IS_METRICS_ON) process.env.FEATURE_ENV = '';
+  const s = await loadFrontApi();
   const { CACHE_PREFIXES, EXACT_GET_PATHS, DERIVED_GET_PATHS, isKnownLocalRequest, putCache, cache, setSwaggerSpec, server } = s;
+  const { WALLET_LOGIN_METRICS_PATH } = dist('wallet-login-metrics/wallet-login-metrics.js');
 
   // Inventory: the rows of offered-routes.json, not a second hand-written list.
-  const exactRows = catalog.routes.filter((row) => row.match === 'exact').map((row) => row.path);
-  const prefixRows = catalog.routes.filter((row) => row.match === 'prefix').map((row) => row.path);
+  const getRows = catalog.routes.filter((row) => row.method === 'GET');
+  const postRows = catalog.routes.filter((row) => row.method === 'POST').map((row) => row.path);
+  if (JSON.stringify(postRows) !== JSON.stringify([WALLET_LOGIN_METRICS_PATH])) fail('the POST rows must be the wallet login records path');
+  const exactRows = getRows.filter((row) => row.match === 'exact').map((row) => row.path);
+  const prefixRows = getRows.filter((row) => row.match === 'prefix').map((row) => row.path);
   if (prefixRows.length !== CACHE_PREFIXES.length) fail('every CACHE_PREFIXES entry must be a prefix row');
   for (const p of EXACT_GET_PATHS) if (!exactRows.includes(p)) fail('exact path missing from the catalog: ' + p);
 
@@ -108,14 +135,17 @@ async function main() {
     ...DERIVED_GET_PATHS,
     SWAGGER_NESTED,
     SWAGGER_TEMPLATE,
+    SWAGGER_TEMPLATE_ENCODED,
     ...prefixRows.map((p) => p + '/unsupported-nested'),
     prefixBoundary,
     '/v1/other',
+    ...postRows,
   ];
   const methods = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
   const auths = [
     { name: 'no-auth', headers: {} },
     { name: 'empty-auth', headers: { authorization: '' } },
+    { name: 'whitespace-auth', headers: { authorization: ' \t ' } },
     { name: 'auth', headers: { authorization: 'Bearer matrix' } },
   ];
   const queries = ['', '?', '?x=1'];
@@ -124,9 +154,15 @@ async function main() {
     { name: 'swagger', spec: LOADED_SWAGGER },
   ];
 
+  function isMetricsRequest(method, urlPath, query) {
+    return IS_METRICS_ON && postRows.includes(urlPath) && query === '' && (method === 'POST' || method === 'OPTIONS');
+  }
+
   function expectLocal(method, urlPath, auth, query, snapshot) {
+    if (isMetricsRequest(method, urlPath, query)) return true;
     if (method !== 'GET' && method !== 'HEAD') return false;
-    if (auth.headers.authorization !== undefined) return false;
+    const authorization = auth.headers.authorization;
+    if (authorization !== undefined && !/^[ \t]*$/.test(authorization)) return false;
     if (query !== '') return false;
     if (fillable.has(urlPath)) return true;
     return snapshot.spec !== null && urlPath === SWAGGER_NESTED;
@@ -135,6 +171,7 @@ async function main() {
   const port = await listen(server);
   let rows = 0;
   let localRows = 0;
+  let invalidRows = 0;
   try {
     for (const snapshot of snapshots) {
       setSwaggerSpec(snapshot.spec);
@@ -160,10 +197,24 @@ async function main() {
               const before = seen.length;
               const got = await send(port, method, url, auth.headers);
               const upstreamCalls = seen.length - before;
+              if (INVALID_PATHS.has(urlPath)) {
+                invalidRows += 1;
+                if (upstreamCalls !== 0) fail(label + ': an invalid path must not reach the backend');
+                if (got.status !== 400 || got.headers['x-front-api'] !== 'local') fail(label + ': an invalid path must be a local 400');
+                if (method !== 'HEAD' && !got.body.includes('invalid path')) fail(label + ': the 400 body must say invalid path');
+                continue;
+              }
               if (local) {
                 if (upstreamCalls !== 0) fail(label + ': a local request must not reach the backend');
                 if (got.headers['x-stub'] !== undefined) fail(label + ': a local request must not return the backend answer');
-                if (got.ms > 100) fail(label + ': a local request took ' + got.ms + 'ms');
+                if (isMetricsRequest(method, urlPath, query)) {
+                  // a POST without a record is refused locally, the preflight answered
+                  const expected = method === 'OPTIONS' ? 204 : 400;
+                  if (got.status !== expected || got.headers['x-front-api'] !== 'local') {
+                    fail(label + ': the wallet login records path must answer ' + expected + ' locally, got ' + got.status);
+                  }
+                  continue;
+                }
                 if (urlPath === '/') {
                   if (got.status !== 302 || got.headers.location !== 'swagger') fail(label + ': / must 302 to swagger');
                 } else if (urlPath === '/version') {
@@ -177,7 +228,10 @@ async function main() {
               if (upstreamCalls !== 1) fail(label + ': a forwarded request must reach the backend once, got ' + upstreamCalls);
               const hit = seen[seen.length - 1];
               if (hit.method !== method || hit.url !== url) fail(label + ': forwarded as ' + hit.method + ' ' + hit.url);
-              if (hit.authorization !== auth.headers.authorization) fail(label + ': Authorization must be forwarded unchanged');
+              // HTTP drops the optional whitespace around a header value, so a
+              // whitespace-only header arrives as an empty one.
+              const sent = auth.headers.authorization === undefined ? undefined : auth.headers.authorization.trim();
+              if (hit.authorization !== sent) fail(label + ': Authorization must be forwarded unchanged');
               if (got.headers['x-stub'] !== 'upstream') fail(label + ': must return the backend answer');
               if (got.headers['x-front-api'] !== undefined) fail(label + ': a forwarded answer must not carry x-front-api');
               if (got.body.includes(CACHED_MARKER)) fail(label + ': a forwarded request must not read the local cache');
@@ -198,18 +252,28 @@ async function main() {
         if (seen.length !== before) fail(label + ': a local miss must not reach the backend');
         if (got.status !== 503 || got.headers['x-front-api'] !== 'local') fail(label + ': a local miss must be 503 not served');
         if (method === 'GET' && !got.body.includes('not served')) fail(label + ': a local miss body must say not served');
-        if (got.ms > 100) fail(label + ': a local miss took ' + got.ms + 'ms');
       }
     }
   } finally {
     setSwaggerSpec(null);
     cache.clear();
     await close(server);
+    await s.app.close();
     await close(stub);
   }
 
-  if (localRows === 0 || localRows === rows) fail('the matrix must contain local and forwarded rows');
-  console.log('ok routing matrix', rows, 'rows,', localRows, 'local');
+  if (localRows === 0 || localRows + invalidRows === rows) fail('the matrix must contain local and forwarded rows');
+  if (invalidRows === 0) fail('the matrix must contain invalid-path rows');
+  console.log('ok routing matrix', IS_METRICS_ON ? 'walletLoginMetrics on' : 'every feature off', rows, 'rows,', localRows, 'local,', invalidRows, 'invalid');
+
+  if (!IS_METRICS_ON) {
+    const child = spawnSync(process.execPath, ['-r', './test/preload-wallet-login-metrics-on.js', __filename], {
+      cwd: repoRoot,
+      env: { ...process.env, ROUTING_MATRIX_POSITION: 'on', BACKEND_URL: '', FEATURE_ENV: '' },
+      stdio: 'inherit',
+    });
+    if (child.status !== 0) fail('the matrix with walletLoginMetrics on failed');
+  }
 }
 
 main().catch((err) => {

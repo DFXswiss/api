@@ -1,0 +1,50 @@
+{
+  "heavy": "\\.pg\\.test\\.js$",
+  "central": [
+    "src/app.module.ts",
+    "src/app.ts",
+    "src/main.ts",
+    "src/config",
+    "src/deadline",
+    "src/feature",
+    "src/forward",
+    "src/front-server",
+    "src/http",
+    "src/listed-route",
+    "src/request-time",
+    "src/shutdown",
+    "src/upstream",
+    "src/version",
+    "src/wallet",
+    "src/wallet-login-metrics"
+  ],
+  "needs": {
+    "database": {
+      "text": "Docker: a Postgres 17 of its own. The start builds dist/, which exists once in a checkout, so two starts run one after the other",
+      "lock": 27901,
+      "postgres": "postgres:17",
+      "prepare": "npm run build",
+      "env": {
+        "TEST_SQL_HOST": "127.0.0.1",
+        "TEST_SQL_PORT": "{port}",
+        "TEST_SQL_DB": "wallet",
+        "TEST_SQL_USERNAME": "wallet",
+        "TEST_SQL_PASSWORD": "wallet"
+      }
+    }
+  },
+  "runs": [
+    {
+      "name": "db routes pg",
+      "paths": [
+        "test/db-routes.pg.test.js"
+      ],
+      "command": "node --test --test-concurrency=1",
+      "needs": "database",
+      "code": [
+        "src/db-read",
+        "packages/core/src"
+      ]
+    }
+  ]
+}

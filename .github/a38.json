@@ -15,14 +15,24 @@
   ],
   "exclusions": [
     {
-      "workflow": ".github/workflows/a38-guard.yml",
-      "job": "guard",
-      "reason": "The report guard itself. It is a trusted pinned workflow that audits pull requests. It is not an author test of this process."
+      "workflow": ".github/workflows/test.yml",
+      "job": "report-pending",
+      "reason": "Posts the commit status test (workflow_dispatch) as pending when a dispatched run of test starts. It checks out and tests nothing; it is not an author test."
     },
     {
-      "workflow": ".github/workflows/a38-pr-event.yml",
-      "job": "event",
-      "reason": "Signals the events of the release pull requests develop -> staging and staging -> main to the dfx pr guard through workflow_run; its first step fails any other head, so that run starts no guard run. It checks out nothing and is not an author test."
+      "workflow": ".github/workflows/test.yml",
+      "job": "report-result",
+      "reason": "Posts the result of the job test of a dispatched run as the commit status test (workflow_dispatch), and its verdict on the rows of the touched heavy test runs as the commit status heavy test rows. It checks out and tests nothing; it is not an author test."
+    },
+    {
+      "workflow": ".github/workflows/core-publish.yaml",
+      "job": "build",
+      "reason": "Builds, tests and packs the shared core package for the publish job after a push to main. It is part of publishing, not an author test; the same checks run in the test job through test/core-suite.sh (arm core_package of test/test-server.sh)."
+    },
+    {
+      "workflow": ".github/workflows/core-publish.yaml",
+      "job": "publish",
+      "reason": "Publishes the shared core package to npmjs after a push to main, in the npm-publish environment. It is not an author test; the core's tests run in the test job through test/core-suite.sh (arm core_package of test/test-server.sh)."
     },
     {
       "workflow": ".github/workflows/auto-release-pr.yaml",
@@ -42,17 +52,22 @@
     {
       "workflow": ".github/workflows/release-source-branch.yml",
       "job": "release-source",
-      "reason": "Checks that a pull request into staging comes from this repository's develop branch and one into main from its staging branch; it fails any other pull request there in its first step, before any checkout. It reads GitHub pull-request metadata and is not an author test of this process."
-    },
-    {
-      "workflow": ".github/workflows/ci-after-review-1.yml",
-      "job": "gate",
-      "reason": "The CI start gate: after a Review 1 comment for the current head of an open pull request into develop from this repository it dispatches the light workflow test with the inputs pr and head. It checks out and tests nothing; it is not an author test."
+      "reason": "Checks that a pull request into staging comes from this repository's develop branch and one into main from its staging branch; it fails any other pull request there in its first step, before any checkout. For main it also judges docs/response-times.csv and docs/test-results.csv. It reads GitHub pull-request metadata and is not an author test of this process."
     },
     {
       "workflow": ".github/workflows/cancel-light-test.yml",
       "job": "cancel",
       "reason": "The canceller of test: on a push to a branch other than develop, staging and main and on the close of a pull request it enters the light group of test with cancel-in-progress, so the older light run is cancelled within the limits in CONTRIBUTING.md; its only job is skipped (if: false) and runs nothing. It is not an author test."
+    },
+    {
+      "workflow": ".github/workflows/release-gate-main.yml",
+      "job": "release-gate",
+      "reason": "The release gate of main (stage 3 of the A38 test and review protocol): by hand from the default branch for one pull request it reads the pull request, the release records that agent.dfx.swiss wrote as commit statuses on its head with the API and writes the check runs release gate / <item> and release gate on the head. It checks out and tests nothing and starts no run; it is not an author test."
+    },
+    {
+      "workflow": ".github/workflows/release-gate-main.yml",
+      "job": "release-verdict",
+      "reason": "The verdict of the release gate of main on the release pull request's own pull_request run: it judges and posts like the gate job, then ends its run by the overall state (green on success, red on a failure, and green while pending, when the check run release gate stays pending; a green job is no verdict). It checks out and tests nothing and starts no run; it is not an author test."
     },
     {
       "workflow": ".github/workflows/front-api-stg.yaml",

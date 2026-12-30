@@ -58,6 +58,10 @@ jobs:
             ${{ env.IMAGE }}:${{ env.TAG }}
             ${{ env.IMAGE }}:${{ github.sha }}
           platforms: linux/arm64
+          # The commit the image is built from: /version reports it, and the
+          # deployment environment reads it from the label.
+          build-args: GIT_COMMIT=${{ github.sha }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha,scope=front-api-arm64
           cache-to: type=gha,mode=max,scope=front-api-arm64
 

@@ -1,20 +1,28 @@
 # front-api
 
-**Wait-endpoint exception:** API endpoints whose purpose is to wait for an event or status change (including long polling) are exempt from the 100ms response deadline. Their HTTP request may remain open for that wait; it must not be cut off at 100ms or fail review or CI solely because of that duration. This exception applies to the response-deadline rules throughout this document. Every individual wait request must be logged with its actual waiting duration; the response-deadline exception does not remove this documentation duty. All other quality requirements remain applicable. It does not permit forwarding a known endpoint. This is a rule clarification; implementing wait endpoints is separate work.
+> **Hard rule: every event reaches the user in under one second, event-based.** Whatever happens that concerns what the user sees is visible in the open app in less than 1 second after our systems can know of it, passed on by events from end to end and never by a cron job, a timer or a polling loop. The binding text is in [CONTRIBUTING.md](CONTRIBUTING.md#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based); a path that breaks it is a defect.
 
-Public HTTP layer in front of the DFX backend. Listed routes (`GET`/`HEAD /` 302 to swagger, `/version`, GET/HEAD cache, optional Postgres reads for country/language) are completed locally within 100ms, never forwarded, and never wait on `BACKEND_URL` for that client request. Background cache and swagger refresh may ping the upstream HTTP backend. Unlisted traffic is forwarded to the upstream HTTP backend and is **not** an endpoint of this process.
+**Waiting endpoints:** An API endpoint whose purpose is to wait for an event or status change (including long polling) is an endpoint with a row of its own in [docs/response-times.csv](docs/response-times.csv): its maximum response time covers its documented wait (its timeout), and the reason in that row names this nature. Its HTTP request may remain open for that wait and is not cut before its maximum. No endpoint is exempt from a maximum. Every individual wait request must be logged with its actual waiting duration. All other quality requirements remain applicable, and a known endpoint is not forwarded because it waits. Implementing such endpoints is separate work.
+
+Public HTTP layer in front of the DFX backend. Listed routes (`GET`/`HEAD /` 302 to swagger, `/version`, GET/HEAD cache, optional database routes for country/language) are completed locally within the maximum response time of their endpoint (500 ms by default), never forwarded, and never wait on `BACKEND_URL` for that client request. Background cache and swagger refresh may ping the upstream HTTP backend. Unlisted traffic is forwarded to the upstream HTTP backend and is **not** an endpoint of this process.
 
 The target for customer endpoints is [docs/target.md](docs/target.md). That page does not change the rules on this page. An endpoint follows these rules until it has moved.
 
+The maximum response time of every endpoint (A38 method,
+[Response times](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#response-times)) is measured end to end at
+this process, forwarded calls included, without a deadline on the forward path
+([docs/response-time-rule.md](docs/response-time-rule.md)).
+
 ## Run
 
-After cloning the repository, start the front API and its loopback-only HTTP stub with one command:
+The process is a NestJS application written in TypeScript (`src/`, compiled to `dist/`; Node.js 24). After cloning the repository, install the dependencies once, then start the front API and its loopback-only HTTP stub with one command:
 
 ```bash
+npm ci
 npm start
 ```
 
-The default path needs no dependency installation: the start helpers use only the Node.js standard library, and `server.js` loads `pg` only when `SQL_HOST` is set. Run `npm ci` when you want to use the test suite.
+`npm start` builds `dist/` first (`npm run build`). The local stub uses only the Node.js standard library, and the process creates its database connection only when `SQL_HOST` is set (it connects only while a database route is switched on, see Database routes). The same `npm ci` installs the test suite.
 
 By default, the front API listens on `http://127.0.0.1:3000` and the stub listens on `http://127.0.0.1:3004`. Set `BACKEND_URL` to use an upstream HTTP backend and skip the local stub:
 
@@ -28,41 +36,161 @@ Local start settings:
 - `BIND` sets the front API bind address and defaults to `127.0.0.1` for `npm start`.
 - `LOCAL_BACKEND_PORT` sets the stub port and defaults to `3004`.
 
-Direct production start does not create a stub and remains available with an explicit upstream HTTP backend:
+Direct production start does not create a stub and remains available with an explicit upstream HTTP backend, after `npm run build`:
 
 ```bash
-BACKEND_URL=http://127.0.0.1:4000 node server.js
+BACKEND_URL=http://127.0.0.1:4000 node dist/main.js
 ```
 
-Direct `node server.js` continues to default `BIND` to `0.0.0.0`; the loopback bind default applies only to `npm start`.
+Direct `node dist/main.js` continues to default `BIND` to `0.0.0.0`; the loopback bind default applies only to `npm start`.
 
-Optional: `PORT` (3000), `BIND` (`0.0.0.0`), `CACHE_TTL_MS` (default 300000), `CACHE_MAX`, `REQUEST_TIMEOUT_MS` (capped at 100; default 100), `UPSTREAM_CHECK_INTERVAL_MS` (default 10000), `UPSTREAM_STALE_MS` (default 30000), `SQL_HOST` / `SQL_PORT` / `SQL_DB` / `SQL_USERNAME` / `SQL_PASSWORD` / `SQL_SSL`. `FRONT_API_EXIT_AFTER_BOOT=1` is for the coverage collection run only: the process exits shortly after listen.
+Optional: `PORT` (3000), `BIND` (`0.0.0.0`), `CACHE_TTL_MS` (default 300000), `CACHE_MAX`, `REQUEST_TIMEOUT_MS` (the wait of a background read for the upstream; default 500, the default maximum response time, which it can only lower), `UPSTREAM_CHECK_INTERVAL_MS` (default 10000), `UPSTREAM_STALE_MS` (default 30000), `BACKEND_RETRY_WINDOW_MS` (default 6000; how long a forwarded GET/HEAD/OPTIONS without a body is retried with a short backoff while `BACKEND_URL` refuses the connection, before the usual `503` `backend-api unavailable`; `0` turns the retry off), `SHUTDOWN_GRACE_MS` (default 5000; see Shutdown), `SQL_HOST` / `SQL_PORT` / `SQL_DB` / `SQL_USERNAME` / `SQL_PASSWORD` / `SQL_SSL`, `FRONT_API_DB_ROUTES` (default none), `FRONT_API_DB_REFRESH_MS` (default 30000); see Database routes. `GIT_COMMIT` is set by the image build (build argument from the image workflows, the built commit); `/version` reports it as `commit` (`null` unless it is a full 40-hex commit), and the image carries it as the label `org.opencontainers.image.revision`. `FRONT_API_EXIT_AFTER_BOOT=1` is for the coverage collection run only: the process exits shortly after listen.
 
-`FEATURE_ENV` (`loc`, `dev`, `stg` or `prd`) selects the versioned feature configuration in `config/features/` once at boot; any other set value stops the boot. While it is unset or empty, every feature is off and the boot logs one line saying so. Feature switches live only in those files; connection settings and secrets such as `BACKEND_URL`, `WALLET_API_URL` and `SQL_*` stay environment variables. No feature exists yet. See [CONTRIBUTING.md](CONTRIBUTING.md), Development and release workflow.
+`FEATURE_ENV` (`loc`, `dev`, `stg`, `prd` or `test`) selects the versioned feature configuration in `config/features/` once at boot; any other set value stops the boot. While it is unset or empty, every feature is off and the boot logs one line saying so. Feature switches live only in those files; connection settings and secrets such as `BACKEND_URL`, `WALLET_API_URL` and `SQL_*` stay environment variables. The features are `dbMasterData` (Database routes) and `walletLoginMetrics` (Local answers); they are listed in `src/feature/features.ts` and their values per environment are in `config/features/`. `test` (`config/features/test.json`, every feature on) is the switch set for test harnesses such as E2E stacks only; it is never deployed, and the rule that Staging equals Production is unaffected. See [CONTRIBUTING.md](CONTRIBUTING.md), Development and release workflow.
 
 ## Local answers
 
 - `GET`/`HEAD /` — answered locally with 302 `Location: swagger`; HEAD has an empty body
 - `GET`/`HEAD /version` — answered locally (JSON, or HTML when `Accept` includes `text/html`); HEAD has an empty body. Its `upstreams` object has one entry per upstream (today `backend`, the upstream HTTP backend) with `status`, `commit`, `startedAt` and `seenAt` from a background probe of that upstream's `GET /version` every `UPSTREAM_CHECK_INTERVAL_MS`. `status` is `up` while the last successful probe is at most `UPSTREAM_STALE_MS` old, otherwise `down`; the `/version` response itself stays `200` and never waits on an upstream.
-- GET/HEAD cache (default 5 minutes) for the public prefixes `/v1/asset`, `/v1/fiat`, `/v1/country`, `/v1/language`, `/v1/statistic`, `/v1/coin`, `/v1/setting`, `/v1/bank` (only without `Authorization` and without a query string). A nested path under these prefixes is listed only if it is known from the swagger snapshot (a `get` operation in a successfully loaded `/swagger-json`); otherwise forwarded to `BACKEND_URL`. Without a loaded swagger snapshot every nested path is forwarded. Nested `GET`/`HEAD /v1/statistic/status` is always listed and is answered from the cached list-root `status` object. HEAD follows the same local rules as GET and has an empty body.
+- GET/HEAD cache (default 5 minutes) for the public prefixes `/v1/asset`, `/v1/fiat`, `/v1/country`, `/v1/language`, `/v1/statistic`, `/v1/coin`, `/v1/setting`, `/v1/bank` (only without a non-empty `Authorization` and without a query string). A nested path under these prefixes is listed only if it is known from the swagger snapshot (a `get` operation in a successfully loaded `/swagger-json`); otherwise forwarded to `BACKEND_URL`. Without a loaded swagger snapshot every nested path is forwarded. Nested `GET`/`HEAD /v1/statistic/status` is always listed and is answered from the cached list-root `status` object. HEAD follows the same local rules as GET and has an empty body.
 - A `200` with an empty upstream body is cached and served as an empty `200`.
-- Optional Postgres reads for `GET`/`HEAD /v1/country` and `GET`/`HEAD /v1/language` when `SQL_HOST` is set
-- A GET/HEAD with `Authorization` or a query string is not listed and is forwarded to `BACKEND_URL`.
+- `GET`/`HEAD /v1/country` and `GET`/`HEAD /v1/language` from the database while they are database routes (Database routes, below); otherwise from the cache like every other prefix
+- A GET/HEAD with a non-empty `Authorization` or a query string is not listed and is forwarded to `BACKEND_URL`. An empty or whitespace-only `Authorization` counts as absent.
+- `POST`/`OPTIONS /v1/telemetry/wallet-login` while the switch `walletLoginMetrics` is on: one privacy-safe outcome record of a browser wallet login attempt, checked against a closed allowlist, logged as one `wallet-login {…}` line and answered `204` (`400` for any other record, `413` above 2 KiB, `408` when the record is not complete within 80 ms, `429` above 20 records per second with a burst of 100 per process). Like every known answer it is due within the maximum response time of its endpoint, counted from the request's arrival. While the switch is off the path is not listed and is forwarded like any other. See [docs/wallet-login-metrics.md](docs/wallet-login-metrics.md).
 
 Only fresh cache hits are served for known GETs. The cache is filled in the
 background, not during a client request. After the TTL the next known GET
 is `503` `not served` until a background refresh succeeds — never an
 expired cache body, never a live backend wait on that request.
 
-Everything this process does not list is forwarded to `BACKEND_URL` with
-no 100ms rule. Those routes belong to the upstream HTTP backend, not to this process.
-This repository does not name them.
-`/v1/wallet` and paths under `/v1/wallet/` are forwarded to `WALLET_API_URL`, or answered 503 when that URL is missing and not forwarded to `BACKEND_URL`. An answer of `WALLET_API_URL` with the type `text/event-stream` is passed on event by event as it arrives, not after its end, and logged with its duration when it closes; a client that leaves stops the request to `WALLET_API_URL`.
+Timers fill this cache today: every listed path once a minute, the swagger
+snapshot every 10 minutes. A change at the upstream therefore reaches the user
+only with the next refresh. This is a defect against the
+[hard rule on events](CONTRIBUTING.md#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based),
+not the intended design.
 
-Every **known** HTTP response must finish within 100ms. Forwarding a known
-route is forbidden because that cannot guarantee 100ms. A slower known
-response is a hard bug: the process answers `503` `response deadline
-exceeded`, emits an `ERROR` log, and CI fails.
+Everything this process does not list is forwarded to `BACKEND_URL` with
+no deadline of this process: a forwarded request is never cut. It is still measured end to end here, against the
+maximum of its row ([docs/response-time-rule.md](docs/response-time-rule.md)). Those routes belong to the upstream HTTP backend, not to this process.
+This repository does not name them.
+`/v1/wallet` and paths under `/v1/wallet/` are forwarded to `WALLET_API_URL`, or answered 503 when that URL is missing and not forwarded to `BACKEND_URL`. An answer of `WALLET_API_URL` with the type `text/event-stream` is passed on event by event as it arrives, not after its end, and logged with its duration when it closes; a client that leaves stops the request to `WALLET_API_URL`. The `/v1/wallet` prefix is matched without regard to case.
+
+Every **known** HTTP response must finish within the maximum response time of
+its endpoint. Forwarding a known route is forbidden because that cannot
+guarantee it. A slower known response is a hard bug: the process answers
+`503` `response deadline exceeded` and emits an `ERROR` log that names the
+maximum. No test fails for the time a request took: the measurement of the
+response times (below) alone judges it.
+
+## Response times
+
+The last measured time of every endpoint is in [docs/response-times.csv](docs/response-times.csv) with its
+[entries](docs/response-times/README.md) (`node scripts/response-times/update.js --show` prints both as one list), measured as
+[docs/response-time-rule.md](docs/response-time-rule.md), item 1 says. The same row holds the maximum of the endpoint
+(`max_ms`, 500 by default) and, for one above the default, its reason (`max_reason`). `GET <prefix>/*` is every nested path this process answers below
+a listed prefix; what it forwards has two rows, `ANY /v1/wallet/*` and `ANY /*`, because no forwarded route is named
+here. Measured by the script, these two hold only the route and the forwarding, not the work of the upstream. How to renew the list: [CONTRIBUTING.md](CONTRIBUTING.md), "Affected tests and response times".
+
+## Request paths
+
+Before routing, every HTTP request path is checked (`src/http/request-target.ts`). The process answers `400` with the JSON body `{"statusCode": 400, "message": "invalid path"}` and forwards nothing when the path:
+
+- does not start with `/` (for example an absolute request target `http://host/...`),
+- contains `//`,
+- has a `.` or `..` segment,
+- contains `%2f`, `%2e` or `%5c` in any case,
+- contains a backslash,
+- contains a `#` (for example `/v1/wallet#x`, which an upstream reads as `/v1/wallet`),
+- contains a `;` (for example `/v1/wallet;x`, which upstreams that strip path parameters read as `/v1/wallet`),
+- contains any other character outside the RFC 3986 path characters (`A`–`Z`, `a`–`z`, `0`–`9`, `-`, `.`, `_`, `~`, `!`, `$`, `&`, `'`, `(`, `)`, `*`, `+`, `,`, `=`, `:`, `@`, `/`, `%`), for example a space, `[`, `]`, `|`, a control character or a non-ASCII character such as a no-break space; such characters must be percent-encoded,
+- contains a `%` that is not followed by two hex digits (for example `%%377`).
+
+A percent-encoded unreserved character (`A`–`Z`, `a`–`z`, `0`–`9`, `-`, `.`, `_`, `~`) is decoded once before routing, and the decoded path is checked again. The path is also rejected if the decoded path still holds an escape of an unreserved character, so no second decoding step by an upstream can turn the path into a different route. The local-or-forward decision, the wallet-or-backend decision and the wallet login records route are decided on that path, and exactly that path is forwarded. The query string is not checked and is forwarded unchanged.
+
+Upgrade requests (for example WebSocket) go through the same check. An upgrade with an invalid path is closed locally and is never tunnelled to `BACKEND_URL`.
+
+## Forwarding headers
+
+On every forwarded HTTP request (to `BACKEND_URL` and to `WALLET_API_URL`, streamed `text/event-stream` answers included), including upgrades tunnelled to `BACKEND_URL`, the client's `X-Forwarded-For`, `X-Real-IP` and `Forwarded` headers are removed, and `X-Forwarded-For` is set to the socket address of the connection. `CF-Connecting-IP` is forwarded unchanged.
+
+Headers of one connection only are not forwarded (RFC 9110, section 7.6.1): `Connection` and every header it names, `Proxy-Connection`, `Keep-Alive`, `TE`, `Upgrade`, and also `Trailer`, because trailer fields are not passed on. `Content-Length`, `Transfer-Encoding` and `CF-Connecting-IP` stay also when `Connection` names them. A tunnelled upgrade carries `Connection: Upgrade` (`close, Upgrade` when the client's `Connection` names `close`) and the client's `Upgrade` header. The same headers of an upstream answer, and its `Transfer-Encoding`, do not reach the client: the client's own request decides whether its connection stays open. When an answer ends before the request body arrived completely and the connection stays open, the rest of the body is read and discarded, so the connection can serve the next request. When the answer closes the connection (the client's own request asks for it, the `503` of `wallet-api`, or a graceful shutdown), the client gets the end of the answer at once, and the connection closes when the rest of the body arrived, or after 2 seconds. A tunnelled upgrade passes the bytes of the upstream unchanged, also when the upstream declines the upgrade.
+
+An error while a forwarded request is built, sent or answered ends that request only: the client gets the `503` of that upstream (`backend-api unavailable` or `wallet-api unavailable`), or its connection is closed when the answer had already started.
+
+## Database routes
+
+`GET`/`HEAD /v1/country` and `/v1/language` can be answered from the
+database instead of the upstream cache. The rows are read with read-only
+TypeORM entities on the base classes of `@dfx.swiss/api-core` (`src/db-read/`)
+and mapped with its mappers, so the body is the JSON the upstream backend
+returns for the same rows: the same keys in the same order (country with
+`symbol3`, `realunit` and the TIN settings `tinIndividual`, `tinEntity`,
+`tinFormat`, `tinFormatDescription`), the same row order, compact as the
+upstream sends it. The country read selects the four TIN columns of the
+upstream's schema: against a `country` table that lacks them the read fails,
+is logged (`db read /v1/country ...`) and `/v1/country` answers `503` `not
+served` (no fallback to the cache); removing `/v1/country` from
+`FRONT_API_DB_ROUTES` switches it back to the cache. A path is a database
+route only while all three hold:
+
+1. the feature `dbMasterData` is on in the selected feature configuration
+   (`FEATURE_ENV`; its value per environment is in `config/features/`; off
+   while `FEATURE_ENV` is unset);
+2. `SQL_HOST` is set (with `SQL_PORT`, `SQL_DB`, `SQL_USERNAME`,
+   `SQL_PASSWORD`, optional `SQL_SSL=true`; an incomplete set stops the boot);
+3. `FRONT_API_DB_ROUTES` names the path. `FRONT_API_DB_ROUTES` is a comma
+   list of exact paths; the value for this stage is
+   `/v1/country,/v1/language`. Unset or empty names none. Entries other than
+   `/v1/country` and `/v1/language` are ignored and named in the boot log line
+   `db routes: ...`.
+
+This stage switches only `/v1/country` and `/v1/language`. `/v1/asset` and
+`/v1/fiat` follow in a later step, each after its own shadow comparison; their
+mappers stay in `@dfx.swiss/api-core` until then.
+
+`FRONT_API_DB_ROUTES` can only narrow what the feature allows: it switches a
+route off (back to the cache) without a pull request, but it never switches a
+route on while the feature is off. It is a runtime setting like `SQL_HOST`:
+changing it means recreating the container with the new value, which is no
+code deploy and no image change. A path that is not a database route keeps
+the cache behaviour exactly (filled from the upstream in the background,
+`503` `not served` on a miss).
+
+A database route never waits on the database or the upstream. The process
+reads each database route in the background, at boot and then every
+`FRONT_API_DB_REFRESH_MS` (default 30000), and keeps the serialized body of
+the last successful read. A request gets that body (`x-front-api: db`,
+`content-type: application/json; charset=utf-8`) while it is at most
+`CACHE_TTL_MS` old; otherwise, and while there has been no successful read
+(for example the database is down since boot), it gets `503` `not served`
+at once. A failed read keeps the previous body until it is older than
+`CACHE_TTL_MS`. The boot never waits on the database and does not fail when
+it is down; the connection is opened in the background and retried with every
+read. The connection pool holds at most 4 connections, acquiring one is
+capped at the default maximum response time (500 ms), and so is every
+statement (`statement_timeout`). The
+database user needs `SELECT` on `country` and `language` only; nothing is
+written, synchronized or migrated.
+
+That a timer starts these reads, and not a change in the database, is a defect
+against the
+[hard rule on events](CONTRIBUTING.md#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based),
+not the intended design.
+
+The row order is the upstream's: it reads both tables without an order, so
+Postgres returns the rows in the order of a sequential scan, and the database
+routes issue the same unordered query. Against the same database (or a
+physical copy of it) both return the same order. `test/shadow/compare-master-data.js`
+compares the answers of this process and the upstream for `/v1/asset`,
+`/v1/fiat`, `/v1/country`, `/v1/language` and their listed nested paths:
+
+```bash
+node test/shadow/compare-master-data.js --front http://127.0.0.1:3000 --upstream http://127.0.0.1:3001
+```
+
+## Shutdown
+
+On `SIGTERM` or `SIGINT` the process drains. It keeps listening and still answers new requests, because a single instance has nobody to hand them to, but every response then carries `Connection: close`, and idle keep-alive connections are closed. The background refresh and upstream probes stop, and so does the background read of the database routes, whose connection pool is closed. `text/event-stream` answers of `WALLET_API_URL` are ended cleanly (the client gets the end of the stream), also ones that start during the drain. Once no request has been in flight for 100 ms (`SHUTDOWN_QUIET_MS` in `src/shutdown/`), the listener closes and the process exits with 0, or it exits when `SHUTDOWN_GRACE_MS` (default 5000) runs out; connections still open then are cut, and the exit code is 0 as well. A second signal exits at once with 1. Keep `SHUTDOWN_GRACE_MS` below the stop timeout of the container runtime (10 s for `docker stop`).
 
 ## Images
 
@@ -77,23 +205,30 @@ Once an admin has applied the settings below, the image workflows read their pub
 - `production`: deployment branch `main` (`front-api-prd.yaml`, tag `latest`)
 - `staging`: deployment branch `staging` (`front-api-stg.yaml`, tag `stg`)
 - `development`: deployment branch `develop` (`front-api-dev.yaml`, tag `beta`)
+- `npm-publish`: deployment branch `main` (`core-publish.yaml`, the shared core package `@dfx.swiss/api-core`). It holds no secret: npm Trusted Publishing signs in with the job's OIDC token, and the trusted publisher on npmjs names this environment (packages/core/README.md, One-time setup).
 
 Each publishing job names its environment and first runs `Check publish branch`, which fails on any other ref. That step is a second line only: `workflow_dispatch` runs the workflow file of the dispatched ref, so a branch could remove it. The protection comes from the GitHub settings below, which a repository admin applies in Settings → Environments and Settings → Secrets and variables → Actions:
 
-1. Create the environments `production`, `staging` and `development`.
-2. In each environment set Deployment branches and tags to "Selected branches and tags" with exactly one branch rule: `main` for `production`, `staging` for `staging`, `develop` for `development`. Add no tag rule.
+1. Create the environments `production`, `staging`, `development` and `npm-publish`.
+2. In each environment set Deployment branches and tags to "Selected branches and tags" with exactly one branch rule: `main` for `production`, `staging` for `staging`, `develop` for `development`, `main` for `npm-publish`. Add no tag rule. `npm-publish` gets no secret in step 3.
 3. Add `DOCKER_USERNAME`, `DOCKER_PASSWORD`, `DISPATCH_TOKEN` and `DISPATCH_REPO` as environment secrets to each of the three environments, with separate credentials per environment:
    - Docker Hub: for each of `production`, `staging` and `development` either a Docker Hub account of its own whose rights cover only the repository that environment publishes to, or an organization access token scoped to that repository. A personal access token is no option: it has one permission level for every repository its account can reach. Docker Hub scopes neither kind to tags: in one repository `dfxswiss/front-api`, credentials that can push `beta` or `stg` can also push `latest`. Separate credentials therefore keep `:latest` safe only once `stg` and `beta` are published to repositories of their own (for example `dfxswiss/front-api-stg` and `dfxswiss/front-api-dev`, with the workflows and the stacks changed to match). Until then the residual stays: whoever can run a job in the `staging` or `development` environment holds credentials that can overwrite `:latest`.
    - `DISPATCH_TOKEN`: one token per environment, each of a user of its own, and the infrastructure repository (`DISPATCH_REPO`) accepts `image-published` for a tag only from the user of that tag's environment. Otherwise the residual stays: a `staging` or `development` job can send `image-published` with the tag `latest`.
 4. Delete `DOCKER_USERNAME`, `DOCKER_PASSWORD`, `DISPATCH_TOKEN` and `DISPATCH_REPO` from the repository secrets, and make sure no organization secret of the same names is available to this repository. A job without an environment, for example one in a pushed branch that removed `environment:`, then gets none of them.
 5. Branch protection: keep `develop`, `staging` and `main` behind pull-request rulesets and protect them against direct pushes and force pushes. `develop` takes changes only through pull requests with at least one required approval, so a push to it (which publishes `beta`) needs reviewed code. `staging` and `main` take changes only through the release pull requests, with `Release source branch` as a required check; no workflow pushes to them. A write collaborator can still run a workflow of their own branch with `contents: write` and `actions: write` (a `push` trigger for that branch, or a changed copy of a dispatchable workflow dispatched with `--ref` of their branch).
 6. Optional for `production`: add required reviewers and turn on "Prevent self-review".
+7. Release gate of `main` (stage 3 of the A38 test and review protocol, CONTRIBUTING.md): in the ruleset of `main`, rule "Require status checks to pass", add the check `release gate` (instead of the former `Release gate (main)`) with the expected source GitHub Actions, next to `Release source branch`. The workflow `release gate` (`release-gate-main.yml`) writes that check run, with one check run `release gate / <item>` per item, on the head of the release pull request; until it is required, the person who merges checks stage 3 on the head. Required as well: a ruleset "Require workflows to pass" for pull requests into `main` that pins `.github/workflows/release-source-branch.yml` on the default branch (better at a reviewed commit SHA); it runs its one job on every pull request into `main` and fails every head other than this repository's `staging`. Never require the job `release gate verdict` and never pin `.github/workflows/release-gate-main.yml` in such a ruleset: its job ends green while the gate is pending, so that rule would let the merge through; where a rule names either of them today, take it out. Any account that can push a branch can add a workflow that writes a forged `release gate` check run or status with the source GitHub Actions; no setting here holds against that, so the person who merges checks stage 3 on the head (CONTRIBUTING.md). The results of the release review and the Cloudflare security review come from agent.dfx.swiss as commit statuses of its GitHub App (CONTRIBUTING.md, Release records); who may have them recorded is kept there, so this repository needs no variable for it. Until both are recorded the gate stays pending; a failed one makes it red.
 
 Until steps 1 to 4 are done, a write collaborator can still start the PRD workflow from any branch with the repository secrets. Steps 1 to 5 together close the finding for `:latest` only once `stg` and `beta` are published to repositories of their own, each with Docker Hub credentials that reach only its repository, and each environment has its own `DISPATCH_TOKEN` whose tags the infrastructure repository checks (step 3); until then the `staging` and `development` credentials can still overwrite `:latest` or announce it, and the limit of step 5 stays in any case.
+
+## Shared core package
+
+`packages/core` is the npm package `@dfx.swiss/api-core`: TypeORM entity base classes with the public columns of the shared tables (language, country, fiat, asset), the DTOs of their public routes and the mappers that build them. The mappers reproduce the JSON of the upstream backend's mappers. A mapper is not a whole route: the upstream fiat route applies a display mask per currency after its mapper (see [packages/core/README.md](packages/core/README.md)). This process uses its country and language entities and mappers for the database routes (see Database routes); the upstream backend is planned to consume it. It is an npm workspace of this repository: `npm run build` builds it first, and the image contains its `dist/`. The package never holds AML, risk or sanction rules, bank matching, payout or liquidity logic, integrations, secrets or internal names; code review keeps them out, and a static architecture check over the syntax tree guards its mechanical part (imports, global and environment access, names); it is no sandbox for hostile code. Spacing, comments and escapes cannot hide a name written as an identifier or as a single string literal. A name assembled from parts (`+`, `join`, template parts) is not seen by the rules that compare string values, so the internal-name and forbidden-word rules miss it; code review covers that. A regular-expression literal is read only as raw text, so an escaped name in it is not decoded and gets through those two rules as well. A computed module name and a computed property key are refused, and the global object and `process` cannot be named directly. An assembled name passed as an argument to a runtime function (for example `__lookupGetter__` or `Object.defineProperty`) is not seen and can reach them; the check is a static guard, not a sandbox, and code review covers that. A merge into `main` that changes `packages/core` publishes a new version through `core-publish.yaml` (npm Trusted Publishing, no token). See [packages/core/README.md](packages/core/README.md) for its rules, versioning and the one-time setup on npmjs.
 
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Reviewers follow [REVIEW.md](REVIEW.md).
 Every path this process answers itself is listed in [offered-routes.json](offered-routes.json)
 with a public usage pointer and a frontend E2E pointer, or `unidentified: true`
-plus a note when none is named.
+plus a note when none is named. A pointer names `repo` and `path`, and at most
+one of `branch` or `pullRequest` when the file is not on the default branch.

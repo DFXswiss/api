@@ -134,3 +134,46 @@ jobs:
             exit 1
           fi
           echo "Every non-merge commit of ${HEAD_SHA} is on main or develop."
+
+      # Judges docs/response-times.csv on the head
+      # (CONTRIBUTING.md, "Affected tests and response times").
+      - name: Require a current response time of every endpoint
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          if [ "$BASE_REF" != "main" ]; then
+            echo "Base is ${BASE_REF}; only a release into main is checked for its response times."
+            exit 0
+          fi
+          node scripts/response-times/check.js
+
+      # Judges docs/test-results.csv on the head and starts no test
+      # (CONTRIBUTING.md, "Affected tests and response times").
+      - name: Require a current result of every heavy test run
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          if [ "$BASE_REF" != "main" ]; then
+            echo "Base is ${BASE_REF}; only a release into main is checked for its heavy test runs."
+            exit 0
+          fi
+          node scripts/heavy-runs/check.js
+
+      # The full-stack E2E of the product belongs to DFXswiss/app and runs only
+      # outside the CI. This reads its rows on develop, as data: three paths of
+      # the public repository, no token and no code of it, and starts no test.
+      - name: Require a current result of every full-stack E2E run of DFXswiss/app
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          if [ "$BASE_REF" != "main" ]; then
+            echo "Base is ${BASE_REF}; only a release into main is checked for the full-stack E2E."
+            exit 0
+          fi
+          app=$(mktemp -d)
+          git clone --quiet --depth 1 --filter=blob:none --no-checkout --branch develop https://github.com/DFXswiss/app.git "$app"
+          git -C "$app" checkout --quiet HEAD -- docs/test-results.csv docs/test-results scripts/test-runs/runs.json
+          node scripts/heavy-runs/app-e2e.js --root "$app"

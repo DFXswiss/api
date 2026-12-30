@@ -9,7 +9,9 @@
 #   npm test runs this script                          npm_test
 #   CONTRIBUTING names the catalog and E2E review gate contributing
 #   REVIEW.md has the offered-route E2E item           review_item
+#   pointer forms: default, branch, pullRequest; both refused  pointer_forms
 #   node test/offered-routes.test.js (1:1 + schema)    catalog_1to1
+#   docs/response-times.csv and the script that renews it  response_times
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
@@ -32,6 +34,30 @@ grep -q 'frontend E2E' "$contrib" || fail "contributing: frontend E2E missing"
 grep -q 'offered-routes.json' "$review" || fail "review_item: offered-routes.json missing"
 grep -q 'frontend E2E' "$review" || fail "review_item: frontend E2E missing"
 
-node "$repo_root/test/offered-routes.test.js" || fail "catalog_1to1"
+# pointer_forms: offered-routes.test.js self-checks each pointer form before it
+# reads the catalog; these pins keep each case.
+pointer_js="$repo_root/test/offered-routes.test.js"
+for case in "['default branch', {" "['branch', {" "['pull request', {" "['branch and pull request', {" "['pull request without path', {" "['pull request as string', {"; do
+  grep -Fq "$case" "$pointer_js" || fail "pointer_forms: self-check case missing: $case"
+done
+grep -Fq "return 'pointer sets both branch and pullRequest; name one of them';" "$pointer_js" || fail "pointer_forms: branch and pullRequest must exclude each other"
+grep -Fq 'pullRequest' "$contrib" || fail "pointer_forms: CONTRIBUTING must describe the pullRequest pointer"
+grep -Fq 'pullRequest' "$review" || fail "pointer_forms: REVIEW must describe the pullRequest pointer"
+
+# The catalog is checked against the compiled allowlist (dist/).
+cd "$repo_root"
+if [ ! -d node_modules/typescript ]; then
+  npm ci
+fi
+npm run build >/dev/null || fail "catalog_1to1: npm run build failed"
+bash "$repo_root/test/run-test.sh" 'ok offered-routes.json' node "$repo_root/test/offered-routes.test.js" || fail "catalog_1to1"
+
+# response_times: the script reads the routes from src/ and never writes another
+# path into the file (scripts/response-times/).
+node --test "$repo_root/scripts/response-times/update.test.js" "$repo_root/scripts/response-times/routes.test.js" "$repo_root/scripts/response-times/touched.test.js" "$repo_root/scripts/response-times/check.test.js" "$repo_root/scripts/response-times/measure.test.js" "$repo_root/scripts/response-times/measuring.test.js" || fail "response_times: the tests of scripts/response-times failed"
+# The CI job test compares what a pull request touches.
+grep -qE '^ +node scripts/response-times/check\.js --base origin/develop$' "$wf" || fail "response_times: test.yml must run check.js --base"
+# Exactly one row for every endpoint of the code, and no other row.
+node "$repo_root/scripts/response-times/update.js" --check || fail "response_times: docs/response-times.csv does not have exactly one row per endpoint"
 
 echo "ok offered-routes.json"

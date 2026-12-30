@@ -15,8 +15,12 @@ if (!fs.existsSync(catalogPath)) fail('missing offered-routes.json');
 const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
 if (!Array.isArray(catalog.routes) || catalog.routes.length === 0) fail('catalog.routes must be a non-empty array');
 
-process.env.BACKEND_URL = process.env.BACKEND_URL || 'http://127.0.0.1:9';
-const { CACHE_PREFIXES, EXACT_GET_PATHS, isServedPath } = require('../server.js');
+const { dist } = require('./support/front-api');
+const { CACHE_PREFIXES, EXACT_GET_PATHS, isServedPath } = dist('listed-route/allowlist.js');
+const { WALLET_LOGIN_METRICS_PATH } = dist('wallet-login-metrics/wallet-login-metrics.js');
+
+// The one path this process answers for a POST (feature walletLoginMetrics).
+const POST_PATHS = [WALLET_LOGIN_METRICS_PATH];
 
 const PUBLIC_REPOS = new Set([
   'DFXswiss/app',
@@ -24,7 +28,61 @@ const PUBLIC_REPOS = new Set([
   'DFXswiss/dfx-wallet',
   'RealUnitCH/app',
 ]);
-const METHODS = new Set(['GET']);
+const METHODS = new Set(['GET', 'POST']);
+
+// A pointer names a file in a listed public repository: repo + path on the
+// repository's default branch, repo + branch + path on a branch of that
+// repository, or repo + pullRequest + path at the head of that pull request
+// (its head branch may live in a fork). branch and pullRequest exclude each
+// other. unidentified: true with a note sets none of these keys.
+function pointerProblem(ref) {
+  if (!ref || typeof ref !== 'object' || Array.isArray(ref)) return 'pointer must be an object';
+  if (ref.unidentified === true) {
+    if (typeof ref.note !== 'string' || !ref.note) return 'unidentified pointer needs note';
+    for (const k of ['repo', 'path', 'branch', 'pullRequest']) {
+      if (ref[k] !== undefined) return 'unidentified pointer must not set ' + k;
+    }
+    return null;
+  }
+  if (typeof ref.repo !== 'string' || !PUBLIC_REPOS.has(ref.repo)) {
+    return 'repo must be a listed public consumer: ' + ref.repo;
+  }
+  if (typeof ref.path !== 'string' || !ref.path) return 'bad pointer path';
+  if (ref.branch !== undefined && ref.pullRequest !== undefined) {
+    return 'pointer sets both branch and pullRequest; name one of them';
+  }
+  if (ref.branch !== undefined && (typeof ref.branch !== 'string' || !ref.branch.trim())) {
+    return 'branch must be a non-empty string';
+  }
+  if (ref.pullRequest !== undefined && !(Number.isInteger(ref.pullRequest) && ref.pullRequest > 0)) {
+    return 'pullRequest must be a positive integer';
+  }
+  return null;
+}
+
+// Self-check of the pointer forms.
+const POINTER_CASES = [
+  ['default branch', { repo: 'DFXswiss/app', path: 'e2e/a.spec.ts' }, true],
+  ['branch', { repo: 'DFXswiss/app', branch: 'e2e-x', path: 'e2e/a.spec.ts' }, true],
+  ['pull request', { repo: 'DFXswiss/app', pullRequest: 1847, path: 'e2e/a.spec.ts' }, true],
+  ['unidentified', { unidentified: true, note: 'none named' }, true],
+  ['branch and pull request', { repo: 'DFXswiss/app', branch: 'e2e-x', pullRequest: 1847, path: 'e2e/a.spec.ts' }, false],
+  ['pull request without path', { repo: 'DFXswiss/app', pullRequest: 1847 }, false],
+  ['branch without path', { repo: 'DFXswiss/app', branch: 'e2e-x' }, false],
+  ['pull request without repo', { pullRequest: 1847, path: 'e2e/a.spec.ts' }, false],
+  ['pull request as string', { repo: 'DFXswiss/app', pullRequest: '1847', path: 'e2e/a.spec.ts' }, false],
+  ['pull request zero', { repo: 'DFXswiss/app', pullRequest: 0, path: 'e2e/a.spec.ts' }, false],
+  ['pull request fraction', { repo: 'DFXswiss/app', pullRequest: 18.5, path: 'e2e/a.spec.ts' }, false],
+  ['empty branch', { repo: 'DFXswiss/app', branch: ' ', path: 'e2e/a.spec.ts' }, false],
+  ['unlisted repo', { repo: 'example/other', pullRequest: 1, path: 'a.ts' }, false],
+  ['unidentified with pull request', { unidentified: true, note: 'x', pullRequest: 1847 }, false],
+  ['unidentified with branch', { unidentified: true, note: 'x', branch: 'e2e-x' }, false],
+];
+for (const [name, ref, ok] of POINTER_CASES) {
+  const problem = pointerProblem(ref);
+  if (ok && problem) fail('pointer self-check "' + name + '" must pass: ' + problem);
+  if (!ok && !problem) fail('pointer self-check "' + name + '" must be refused');
+}
 
 function namesOf(row) {
   return [row.path].concat(Array.isArray(row.aliases) ? row.aliases : []);
@@ -54,7 +112,9 @@ for (const row of catalog.routes) {
   if (seen.has(key)) fail('duplicate catalog row: ' + key);
   seen.add(key);
 
-  if (!isServedPath(row.path)) fail('catalog path is not served: ' + row.path);
+  if (row.method === 'POST') {
+    if (row.match !== 'exact' || !POST_PATHS.includes(row.path)) fail('POST row is not an answered POST path: ' + row.path);
+  } else if (!isServedPath(row.path)) fail('catalog path is not served: ' + row.path);
   if (row.match === 'prefix' && !isServedPath(row.path + '/x')) {
     fail('catalog prefix subpath is not served: ' + row.path + '/x');
   }
@@ -66,16 +126,8 @@ for (const row of catalog.routes) {
   if (!Array.isArray(row.e2e) || row.e2e.length === 0) fail('e2e missing: ' + key);
 
   for (const ref of row.usedIn.concat(row.e2e)) {
-    if (!ref || typeof ref !== 'object') fail('bad pointer on ' + key);
-    if (ref.unidentified === true) {
-      if (typeof ref.note !== 'string' || !ref.note) fail('unidentified pointer needs note: ' + key);
-      if (ref.repo !== undefined || ref.path !== undefined) fail('unidentified pointer must not set repo or path: ' + key);
-      continue;
-    }
-    if (typeof ref.repo !== 'string' || !PUBLIC_REPOS.has(ref.repo)) {
-      fail('repo must be a listed public consumer: ' + key + ': ' + (ref && ref.repo));
-    }
-    if (typeof ref.path !== 'string' || !ref.path) fail('bad pointer path on ' + key);
+    const problem = pointerProblem(ref);
+    if (problem) fail(problem + ' on ' + key);
   }
 }
 
@@ -97,6 +149,10 @@ for (const p of CACHE_PREFIXES) {
 const expectedKeys = new Set();
 for (const p of CACHE_PREFIXES) expectedKeys.add('GET ' + p);
 for (const p of ['/', '/version']) expectedKeys.add('GET ' + p);
+for (const p of POST_PATHS) {
+  expectedKeys.add('POST ' + p);
+  if (!seen.has('POST ' + p)) fail('answered POST path missing from the catalog: ' + p);
+}
 for (const key of seen) {
   if (!expectedKeys.has(key)) fail('unexpected catalog row: ' + key);
 }

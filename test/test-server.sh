@@ -1,31 +1,68 @@
 #!/usr/bin/env bash
 # local one-command start (stub + process)          local_start
-# Pin test + 100% coverage gate for production JS (c8).
+# Pin test + 100% coverage gate for the production TypeScript in src/ (c8 over
+# the compiled dist/ with source maps).
 #
 # Arms:
 #   local one-command start (stub + process)          local_start
-#   listed path with Authorization or a query is forwarded  listed_auth_query_forward
+#   listed path with a non-empty Authorization or a query is forwarded  listed_auth_query_forward
 #   a path outside the allowlist is forwarded        unknown_forward
 #   a client that left logs no proxy error; a refused backend does  client_gone_quiet
+#   client cancel quiet; bodyless idempotent forward retried  proxy_cancel_retry
 #   a closed reused upstream connection: GET sent again, PUT not  stale_socket_retry
+#   wallet text/event-stream answers are streamed, not buffered  wallet_stream
+#   /v1/wallet is forwarded to WALLET_API_URL        wallet_forward
+#   a client that goes away closes the upstream request  unknown_forward, wallet_forward
 #   expired GET /v1/asset after TTL → 503            ttl_expire
 #   200 with an empty upstream body is cached        empty_body_cache
 #   /version reports upstreams from background probe  upstream_status
+#   /version and the image label name the build commit  version_commit
 #   default CACHE_TTL_MS is 5 minutes                cache_ttl_default
 #   attachRequestTimeout on background refresh only  refresh_timeout
 #   no in-memory special-case book / stale cache     quotes_gone
-#   known GET ≤ 100ms; unknown is forwarded          max_response_100
+#   known GET cut at the maximum of its endpoint; unknown is forwarded  max_response
 #   known miss is 503 not served                     known_local
 #   nested path not fillable here is forwarded       nested_unfillable_forward
 #   method x Authorization x query x path x swagger table  routing_matrix
+#   unsafe path → 400; route on the forwarded path   path_canonical
+#   X-Forwarded-For from the socket, client copy off  forwarded_for
+#   headers of one connection and Trailer are not forwarded  forward_headers
+#   an exception in one forwarded request ends only that request  forward_contained
 #   c8 100% lines/functions/branches/statements      coverage_100
-#   c8 --all includes every new production .js file  coverage_all
+#   c8 --all includes every new production source file  coverage_all
 #   versioned feature configuration selected at boot  feature_config
-#   wallet text/event-stream answers are streamed, not buffered  wallet_stream
+#   SIGTERM/SIGINT drain: keep serving with Connection: close, exit after a quiet window or the grace  graceful_shutdown
+#   shared core package suite (test/core-suite.sh)    core_package
+#   master data from the database behind dbMasterData and FRONT_API_DB_ROUTES  db_routes
+#   no service in the light job; the Postgres test runs outside the CI  db_routes_pg
+#   regtest wallet routes (also live) forwarded unchanged, uncached, never to the backend  wallet_regtest_forward
+#   wallet login records: allowlist, limits, local while on, forwarded while off  wallet_login_metrics
+#   an upstream answer that breaks off mid-body is answered 503 at once, not left to time out  upstream_break
+#   one line per request with its full time and its endpoint  request_time
+#   a test that stops before its last line is no passed test  runs_to_end
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
-server_js="$repo_root/server.js"
+src="$repo_root/src"
+main_ts="$src/main.ts"
+app_ts="$src/app.ts"
+config_ts="$src/config/config.ts"
+response_time_ts="$src/config/response-time.ts"
+front_server="$src/front-server/front-server.service.ts"
+upstream_client="$src/upstream/upstream-client.ts"
+upstream_status="$src/version/upstream-status.service.ts"
+allowlist_ts="$src/listed-route/allowlist.ts"
+swagger_allowlist="$src/listed-route/swagger-allowlist.service.ts"
+cache_refresh="$src/listed-route/cache-refresh.service.ts"
+listed_controller="$src/listed-route/listed-route.controller.ts"
+deadline_ts="$src/deadline/deadline.service.ts"
+forward_ts="$src/forward/backend-forward.service.ts"
+wallet_ts="$src/wallet/wallet-forward.service.ts"
+request_target_ts="$src/http/request-target.ts"
+data_source_ts="$src/db-read/data-source.ts"
+db_routes_ts="$src/db-read/db-routes.ts"
+db_read_ts="$src/db-read/db-read.service.ts"
+entities_ts="$src/db-read/entities.ts"
 test_js="$repo_root/test/server.test.js"
 wf="$repo_root/.github/workflows/test.yml"
 pkg="$repo_root/package.json"
@@ -35,55 +72,183 @@ fail() {
   exit 1
 }
 
-[ -f "$server_js" ] || fail "missing: $server_js"
-[ -f "$test_js" ] || fail "missing: $test_js"
-grep -q 'function isServedPath' "$server_js" || fail "isServedPath missing"
-grep -q 'if (!isServedPath(p)) continue' "$server_js" || fail "swagger snapshot must allowlist served paths"
-if grep -q 'low.includes' "$server_js"; then
+# src_has PATTERN: a fixed string somewhere in the production sources.
+src_has() {
+  grep -rFq -- "$1" "$src"
+}
+
+for f in "$main_ts" "$app_ts" "$config_ts" "$response_time_ts" "$front_server" "$upstream_client" "$upstream_status" "$allowlist_ts" "$swagger_allowlist" "$cache_refresh" "$listed_controller" "$deadline_ts" "$forward_ts" "$wallet_ts" "$request_target_ts" "$data_source_ts" "$db_routes_ts" "$db_read_ts" "$entities_ts" "$test_js"; do
+  [ -f "$f" ] || fail "missing: $f"
+done
+grep -q 'export function isServedPath' "$allowlist_ts" || fail "isServedPath missing"
+grep -q 'if (!isServedPath(p)) continue' "$swagger_allowlist" || fail "swagger snapshot must allowlist served paths"
+if grep -rq 'low.includes' "$src"; then
   fail "swagger snapshot must not denylist unserved routes"
 fi
 for banned in quoteBook refreshQuoteBook QUOTE_BOOK_REFRESH RAM_GET_PATHS scaleQuote isQuoteFresh pairKey rememberQuote EXACT_PUT_PATHS QUOTE_TTL_MS; do
-  if grep -q "$banned" "$server_js"; then
-    fail "quotes_gone: server.js must not contain $banned"
+  if grep -rq "$banned" "$src"; then
+    fail "quotes_gone: src/ must not contain $banned"
   fi
 done
-if grep -qE "x-front-api': 'stale'|\"x-front-api\": \"stale\"" "$server_js"; then
-  fail "quotes_gone: server.js must not serve stale cache"
+if grep -rqE "x-front-api': 'stale'|\"x-front-api\": \"stale\"" "$src"; then
+  fail "quotes_gone: src/ must not serve stale cache"
 fi
-grep -Fq 'attachRequestTimeout(req, REQUEST_TIMEOUT_MS, () => {' "$server_js" || fail "refresh_timeout: background outbound requests must use attachRequestTimeout"
-[ "$(grep -c 'attachRequestTimeout(' "$server_js")" -eq 2 ] || fail "refresh_timeout: attachRequestTimeout must have one definition and one background call only"
+grep -Fq 'attachRequestTimeout(req, this.config.requestTimeoutMs, () => {' "$upstream_client" || fail "refresh_timeout: background outbound requests must use attachRequestTimeout"
+[ "$(grep -roF 'attachRequestTimeout(' "$src" | wc -l)" -eq 2 ] || fail "refresh_timeout: attachRequestTimeout must have one definition and one background call only"
 grep -q 'unknown_forward' "$test_js" || fail "unknown_forward: pin missing"
-grep -Fq "if (!isClientGone) console.error('proxy error', req.method, route, detail, err.message);" "$server_js" || fail "client_gone_quiet: a proxy error must be logged only while the client is still there"
-grep -Fq "const RETRY_METHODS = ['GET', 'HEAD', 'OPTIONS'];" "$server_js" || fail "stale_socket_retry: only methods without a body may be sent again"
-grep -Fq 'http.request(isRetry ? { ...opts, agent: false } : opts' "$server_js" || fail "stale_socket_retry: the retry must take a new connection"
+grep -Fq "if (!isClientGone) console.error('proxy error', req.method, route, detail, err.message);" "$forward_ts" || fail "client_gone_quiet: a proxy error must be logged only while the client is still there"
+grep -Fq "p = http.request(isNewSocket ? { ...opts, agent: false } : opts" "$forward_ts" || fail "stale_socket_retry: the retry must take a new connection"
+grep -Fq 'if (sent.reusedSocket && !isRetry && isRetryable && !isClientGone && canWrite(res)) {' "$forward_ts" || fail "stale_socket_retry: only a bodyless GET/HEAD/OPTIONS on a reused connection is sent again, once"
 grep -q 'stale_socket_retry' "$test_js" || fail "stale_socket_retry: pin missing"
-grep -Fq 'if (!res.writableEnded) isClientGone = true;' "$server_js" || fail "client_gone_quiet: a response closed before it ended must mark the client gone"
+grep -Fq 'export function streamWallet(' "$wallet_ts" || fail "wallet_stream: streaming of text/event-stream answers missing"
+grep -Fq "if (!up.complete) res.destroy();" "$wallet_ts" || fail "wallet_stream: an upstream that breaks off must close the client"
+grep -Fq "console.error('wallet stream'," "$wallet_ts" || fail "wallet_stream: each stream must be logged with its duration"
+grep -q 'walletStreamChecks(port)' "$test_js" || fail "wallet_stream: pin missing"
+grep -Fq "return type === 'text/event-stream';" "$wallet_ts" || fail "wallet_stream: only text/event-stream answers are streamed"
+grep -Fq 'res.flushHeaders();' "$wallet_ts" || fail "wallet_stream: the head must go out at once"
+grep -q 'wallet_stream' "$test_js" || fail "wallet_stream: pin missing"
+grep -Fq 'if (!res.writableEnded) isClientGone = true;' "$forward_ts" || fail "client_gone_quiet: a response closed before it ended must mark the client gone"
+awk -v h="req.on('aborted', () => {" 'index($0, h) { inside = 1; next } inside && /^    }\);$/ { exit } inside && /^      isClientGone = true;$/ { found = 1 } END { exit !found }' "$forward_ts" || fail "client_gone_quiet: an aborted request must mark the client gone"
 grep -q 'client_gone_quiet' "$test_js" || fail "client_gone_quiet: pin missing"
+retry_test_js="$repo_root/test/proxy-retry.test.js"
+[ -f "$retry_test_js" ] || fail "proxy_cancel_retry: missing $retry_test_js"
+grep -Fq 'orFallback(process.env.BACKEND_RETRY_WINDOW_MS, 6000)' "$config_ts" || fail "proxy_cancel_retry: retry window default missing"
+grep -Fq "const RETRYABLE_METHODS = ['GET', 'HEAD', 'OPTIONS'];" "$forward_ts" || fail "proxy_cancel_retry: only GET/HEAD/OPTIONS may be retried"
+grep -Fq "err.code === 'ECONNREFUSED'" "$forward_ts" || fail "proxy_cancel_retry: only a refused connection may be retried"
+grep -Fq 'Math.min(retryDelayMs(attempt), remainingMs)' "$forward_ts" || fail "proxy_cancel_retry: the wait must follow the backoff, capped by the window"
+grep -Fxq '          attempt += 1;' "$forward_ts" || fail "proxy_cancel_retry: each retry must advance the backoff"
+grep -Fq 'retryTimer.unref();' "$forward_ts" || fail "proxy_cancel_retry: a pending retry must not keep the process alive"
+for handler in "res.on('close', () => {" "req.on('aborted', () => {"; do
+  awk -v h="$handler" 'index($0, h) { inside = 1; next } inside && /^    }\);$/ { exit } inside && /^      clearTimeout\(retryTimer\);$/ { found = 1 } END { exit !found }' "$forward_ts" \
+    || fail "proxy_cancel_retry: a client that goes away must stop a pending retry ($handler ... clearTimeout(retryTimer))"
+done
+grep -Fq 'BACKEND_RETRY_WINDOW_MS' "$repo_root/README.md" || fail "proxy_cancel_retry: README must document BACKEND_RETRY_WINDOW_MS"
+if grep -Eq 'ECONNREFUSED|setTimeout|backendRetryWindowMs|retryDelayMs' "$wallet_ts"; then
+  fail "proxy_cancel_retry: wallet forwards must not be retried"
+fi
 grep -q 'isWalletPath' "$test_js" || fail "wallet_forward: pin missing"
 grep -Fq 'wallet-api unavailable' "$test_js" || fail "wallet_forward: 503 pin missing"
-grep -Fq 'wallet-api unavailable' "$server_js" || fail "wallet_forward: 503 production pin missing"
-grep -Fq ", 'wallet'," "$server_js" || fail "wallet_forward: via pin missing"
-grep -q 'function proxyWallet' "$server_js" || fail "wallet_forward: proxy missing"
-grep -Fq "path === '/v1/wallet'" "$server_js" || fail "wallet_forward: path missing"
-grep -Fq "path.startsWith('/v1/wallet/')" "$server_js" || fail "wallet_forward: prefix missing"
-grep -q 'function streamWallet' "$server_js" || fail "wallet_stream: streaming of text/event-stream answers missing"
-grep -Fq "return type === 'text/event-stream';" "$server_js" || fail "wallet_stream: only text/event-stream answers are streamed"
-grep -Fq 'res.flushHeaders();' "$server_js" || fail "wallet_stream: the head must go out at once"
-grep -Fq 'if (!res.writableEnded) p.destroy();' "$server_js" || fail "wallet_stream: a client that left must stop the upstream request"
-grep -Fq "console.error('wallet stream'" "$server_js" || fail "wallet_stream: every stream must be logged with its duration"
-grep -q 'wallet_stream' "$test_js" || fail "wallet_stream: pin missing"
+grep -Fq 'wallet-api unavailable' "$wallet_ts" || fail "wallet_forward: 503 production pin missing"
+grep -Fq ", 'wallet'," "$wallet_ts" || fail "wallet_forward: via pin missing"
+grep -Fq 'proxyWallet(req: http.IncomingMessage, res: http.ServerResponse): void {' "$wallet_ts" || fail "wallet_forward: proxy missing"
+grep -Fq "path === '/v1/wallet'" "$wallet_ts" || fail "wallet_forward: path missing"
+grep -Fq "path.startsWith('/v1/wallet/')" "$wallet_ts" || fail "wallet_forward: prefix missing"
+# path_canonical: every request and upgrade target is checked once, before
+# routing, in src/http/request-target.ts (README, "Request paths").
+rt="$request_target_ts"
+grep -Fq "const path = requestPath(url).toLowerCase();" "$wallet_ts" || fail "path_canonical: wallet decision must be case-insensitive"
+grep -q 'export function canonicalRequestTarget' "$rt" || fail "path_canonical: canonical target helper missing"
+grep -q 'export function isSafePath' "$rt" || fail "path_canonical: safe path check missing"
+grep -Fq 'const ENCODED_SEPARATOR = /%(2f|2e|5c)/i;' "$rt" || fail "path_canonical: %2f/%2e/%5c in any case must be rejected"
+grep -Fq "if (!path.startsWith('/')) return false;" "$rt" || fail "path_canonical: absolute request targets must be rejected"
+grep -Fq "if (path.includes('//')) return false;" "$rt" || fail "path_canonical: // must be rejected"
+grep -Fq "if (path.includes('\\\\')) return false;" "$rt" || fail "path_canonical: backslash must be rejected"
+grep -Fq "if (path.includes('#')) return false;" "$rt" || fail "path_canonical: # must be rejected"
+grep -Fq "if (path.includes(';')) return false;" "$rt" || fail "path_canonical: ; must be rejected"
+grep -Fq "const PATH_CHARS = /^[A-Za-z0-9\\-._~!\$&'()*+,=:@%/]*\$/;" "$rt" || fail "path_canonical: only RFC 3986 path characters without ; may pass"
+grep -Fq 'if (!PATH_CHARS.test(path)) return false;' "$rt" || fail "path_canonical: isSafePath must reject characters outside the path set"
+grep -Fq "if (ENCODED_SEPARATOR.test(path)) return false;" "$rt" || fail "path_canonical: isSafePath must reject encoded separators"
+grep -Fq "segment !== '.' && segment !== '..'" "$rt" || fail "path_canonical: dot segments must be rejected"
+grep -Fq 'const MALFORMED_ESCAPE = /%(?![0-9A-Fa-f]{2})/;' "$rt" || fail "path_canonical: a % without two hex digits must be rejected"
+grep -Fq 'if (MALFORMED_ESCAPE.test(path)) return false;' "$rt" || fail "path_canonical: isSafePath must reject malformed escapes"
+grep -Fq 'if (!isSafePath(path) || !isSafePath(decoded) || hasUnreservedEscape(decoded)) return null;' "$rt" || fail "path_canonical: decoded path must be checked again and decoded exactly once"
+grep -Fq "message: 'invalid path'" "$rt" || fail "path_canonical: 400 JSON body missing"
+grep -Fq "sendJson(res, 400, { statusCode: 400, message: 'invalid path' }, 'local');" "$rt" || fail "path_canonical: the 400 must be a local answer"
+grep -q 'export function applyCanonicalTarget' "$rt" || fail "path_canonical: single canonical target step missing"
+grep -Fq 'const canonicalTarget = canonicalRequestTarget(req.url);' "$rt" || fail "path_canonical: check must run before routing"
+grep -Fq 'req.url = canonicalTarget;' "$rt" || fail "path_canonical: routing and forwarding must use the same target"
+[ "$(grep -roF 'canonicalRequestTarget(req.url)' "$src" | wc -l)" -eq 1 ] || fail "path_canonical: request targets are checked in exactly one place"
+handle_request_rt=$(awk '/^  handleRequest\(/,/^  }$/' "$front_server")
+canonical_line=$(echo "$handle_request_rt" | grep -n 'if (!applyCanonicalTarget(req)) {' | cut -d: -f1)
+[ -n "$canonical_line" ] || fail "path_canonical: handleRequest must check the path"
+echo "$handle_request_rt" | sed -n "$((canonical_line + 1))p" | grep -Fq 'rejectInvalidPath(res);' || fail "path_canonical: an unsafe request must get the local 400"
+[ "$canonical_line" -gt "$(echo "$handle_request_rt" | grep -n 'if (this.draining) closeConnectionAfter(res);' | cut -d: -f1)" ] || fail "path_canonical: the in-flight and drain bookkeeping runs before the check"
+[ "$canonical_line" -lt "$(echo "$handle_request_rt" | grep -n 'isWalletPath(' | cut -d: -f1)" ] || fail "path_canonical: the path check must come before every routing decision"
+if ! awk '/^  handleUpgrade\(/,/^  }$/' "$front_server" | head -n 3 | grep -Fq 'if (!applyCanonicalTarget(req)) {'; then
+  fail "path_canonical: the path check must be the first step of the upgrade handler"
+fi
+[ "$(grep -roF "?? '/'" "$src" | wc -l)" -eq 1 ] || fail "path_canonical: routing after applyCanonicalTarget must not re-add a missing-url fallback"
+grep -Fq "const raw = url ?? '/';" "$rt" || fail "path_canonical: the one missing-url fallback (in splitRequestTarget) must use ??"
+grep -q 'path_canonical' "$test_js" || fail "path_canonical: pin missing"
+grep -Fq "'/v1/%%377allet/config'" "$test_js" || fail "path_canonical: decode-built wallet escape test missing"
+grep -Fq "'/v1/%%361sset'" "$test_js" || fail "path_canonical: decode-built listed escape test missing"
+grep -Fq "'/v1/wallet#x'" "$test_js" || fail "path_canonical: fragment wallet test missing"
+grep -Fq "'/v1/asset#'" "$test_js" || fail "path_canonical: fragment listed test missing"
+grep -Fq "'/v1/wallet;x'" "$test_js" || fail "path_canonical: path parameter wallet test missing"
+grep -Fq "'/v1/telemetry%2fwallet-login'" "$repo_root/test/wallet-login-metrics.test.js" || fail "path_canonical: non-canonical wallet login records path test missing"
+grep -Fq 'const INVALID_PATHS = new Set([SWAGGER_TEMPLATE]);' "$repo_root/test/routing-matrix.test.js" || fail "path_canonical: the routing matrix must expect the literal template as a local 400"
+grep -Fq "upgrade X-Forwarded-For from socket" "$test_js" || fail "forwarded_for: upgrade header test missing"
+grep -Fq "wallet stream X-Forwarded-For from socket" "$test_js" || fail "forwarded_for: wallet stream header test missing"
+grep -Fq "const CLIENT_FORWARDING_HEADERS = ['x-forwarded-for', 'x-real-ip', 'forwarded'];" "$rt" || fail "forwarded_for: client forwarding headers must be dropped"
+grep -Fq "headers['x-forwarded-for'] = remoteAddress;" "$rt" || fail "forwarded_for: X-Forwarded-For must come from the socket"
+if grep -rqi "delete headers\['cf-connecting-ip'\]" "$src"; then
+  fail "forwarded_for: CF-Connecting-IP must pass unchanged"
+fi
+[ "$(grep -roF 'headers: forwardHeaders(req, target.host),' "$src" | wc -l)" -eq 2 ] || fail "forwarded_for: backend and wallet forwarding must both use forwardHeaders"
+grep -Fq 'headers: forwardHeaders(req, target.host),' "$forward_ts" || fail "forwarded_for: the backend forward must use forwardHeaders"
+grep -Fq 'headers: forwardHeaders(req, target.host),' "$wallet_ts" || fail "forwarded_for: the wallet forward must use forwardHeaders"
+if ! awk '/^  tunnel\(/,/^  }$/' "$forward_ts" | grep -Fq 'const headers = forwardHeaders(req, target.host);'; then
+  fail "forwarded_for: the upgrade tunnel must build its headers with forwardHeaders"
+fi
+if grep -rFq '...req.headers, host: target.host' "$src"; then
+  fail "forwarded_for: no forwarded request may copy the client headers past forwardHeaders"
+fi
+grep -q 'forwarded_for' "$test_js" || fail "forwarded_for: pin missing"
+forward_test_js="$repo_root/test/forward-headers.test.js"
+[ -f "$forward_test_js" ] || fail "forward_headers: missing $forward_test_js"
+connection_headers_ts="$src/http/connection-headers.ts"
+grep -Fq "const HOP_BY_HOP_HEADERS = ['connection', 'proxy-connection', 'keep-alive', 'te', 'trailer', 'upgrade'];" "$connection_headers_ts" || fail "forward_headers: headers of one connection and Trailer must be dropped"
+grep -Fq "const KEPT_CONNECTION_OPTIONS = ['content-length', 'transfer-encoding', 'cf-connecting-ip'];" "$connection_headers_ts" || fail "forward_headers: Connection must not drop the framing of the body or CF-Connecting-IP"
+grep -Fq 'dropConnectionHeaders(headers, req.headers.connection);' "$rt" || fail "forward_headers: forwardHeaders must drop the headers of the client's connection"
+grep -Fq 'dropConnectionHeaders(headers, up.headers.connection);' "$src/http/response.ts" || fail "forward_headers: answerHeaders must drop the headers of the upstream's connection"
+if grep -rFq '...up.headers' "$src" --include='*.service.ts'; then
+  fail "forward_headers: an answer must get its headers from answerHeaders"
+fi
+for forward_file in "$forward_ts" "$wallet_ts"; do
+  grep -Fq 'containSend(p);' "$forward_file" || fail "forward_contained: $forward_file must contain exceptions while sending"
+  grep -Fq 'answerHeaders(up)' "$forward_file" || fail "forward_headers: $forward_file must use answerHeaders"
+  [ "$(grep -Fc 'discardRestAfterAnswer(req, res);' "$forward_file")" -eq 1 ] || fail "forward_headers: $forward_file must read the rest of a request body after its answer, with one call"
+done
+[ "$(grep -Ec 'forward\([A-Za-z]*\)\.end\(\)' "$forward_ts")" -eq 1 ] || fail "forward_contained: a request is sent again only through sendAgain"
+response_ts="$src/http/response.ts"
+grep -Fq 'export function onUpstreamBreak(up: IncomingMessage, res: ServerResponse, answerUnavailable: () => void): void {' "$response_ts" || fail "upstream_break: the break handler is missing"
+grep -Fq 'if (up.complete) return;' "$response_ts" || fail "upstream_break: only an answer that did not end may count as broken"
+[ "$(grep -roF 'onUpstreamBreak(up, res, () => {' "$src" | wc -l)" -eq 2 ] || fail "upstream_break: both buffered paths (backend and wallet) must handle a broken answer"
+grep -Fq 'onUpstreamBreak(up, res, () => {' "$forward_ts" || fail "upstream_break: the backend forward must handle a broken answer"
+grep -Fq 'onUpstreamBreak(up, res, () => {' "$wallet_ts" || fail "upstream_break: the wallet forward must handle a broken answer"
+grep -q 'upstream_break' "$test_js" || fail "upstream_break: pin missing"
+grep -Fq 'await walletRegtestChecks(port, seen, s);' "$test_js" || fail "wallet_regtest_forward: pin missing"
+grep -Fq "'/v1/wallet/waystone/regtest/prepare'" "$test_js" || fail "wallet_regtest_forward: prepare route pin missing"
+grep -Fq "'/v1/wallet/waystone/regtest/verify'" "$test_js" || fail "wallet_regtest_forward: verify route pin missing"
+for live in address faucet account prepare submit; do
+  grep -Fq "'/v1/wallet/waystone/regtest/live/${live}'" "$test_js" || fail "wallet_regtest_forward: live ${live} route pin missing"
+done
+grep -Fq "'ab'.repeat(50000)" "$test_js" || fail "wallet_regtest_forward: large submit body pin missing"
+grep -Fq 'WALLET_LARGE_BODY, WALLET_MALFORMED_BODY]' "$test_js" || fail "wallet_regtest_forward: large submit body not used"
+grep -Fq "bodies: ['{\"to\":\"bcrt1pexample\",\"amount\":5000}', WALLET_MALFORMED_BODY]," "$test_js" || fail "wallet_regtest_forward: malformed body not used for live prepare"
+grep -Fq "bodies: ['{\"signedTx\":\"0200000001aa\"}', WALLET_LARGE_BODY, WALLET_MALFORMED_BODY]," "$test_js" || fail "wallet_regtest_forward: malformed body not used for live submit"
 grep -Fq 'never named' "$repo_root/CONTRIBUTING.md" || fail "unknown_forward: CONTRIBUTING must forbid naming unknown routes"
-grep -Fq 'maxMs === undefined ? 100 : maxMs' "$test_js" || fail "known_local: helper 100ms cap is known routes only"
+request_helper=$(sed -n '/^function request(port, method, urlPath, body, headers) {$/,/^}$/p' "$test_js")
+[ -n "$request_helper" ] || fail "known_local: the request helper of the pin tests is missing"
+if grep -Eq 'Date\.now|performance\.now|hrtime' <<<"$request_helper"; then
+  fail "known_local: the request helper must take no time (the measurement of the response times alone judges the maximum)"
+fi
 grep -q 'ttl_expire' "$test_js" || fail "ttl_expire: pin missing"
 grep -Fq "CACHE_TTL_MS = '2000'" "$test_js" || fail "ttl_expire: CACHE_TTL_MS pin missing"
-grep -Fq 'empty: true' "$server_js" || fail "empty_body_cache: empty upstream body must be cached as empty"
-grep -Fq 'orFallback(process.env.CACHE_TTL_MS, 300000)' "$server_js" || fail "cache_ttl_default: 5 minutes missing"
+grep -Fq 'empty: true' "$upstream_client" || fail "empty_body_cache: empty upstream body must be cached as empty"
+grep -Fq 'orFallback(process.env.CACHE_TTL_MS, 300000)' "$config_ts" || fail "cache_ttl_default: 5 minutes missing"
 grep -q 'upstream_status' "$test_js" || fail "upstream_status: pin missing"
-grep -Fq 'orFallback(process.env.UPSTREAM_STALE_MS, 30000)' "$server_js" || fail "upstream_status: stale default missing"
-grep -Fq 'orFallback(process.env.UPSTREAM_CHECK_INTERVAL_MS, 10000)' "$server_js" || fail "upstream_status: interval default missing"
-grep -Fq "{ name: 'backend', url: BACKEND }," "$server_js" || fail "upstream_status: backend check missing"
-grep -Fq "getUpstreamJson(check.url, '/version')" "$server_js" || fail "upstream_status: probe must read the upstream /version"
-grep -Fq 'setInterval(checkUpstreams, UPSTREAM_CHECK_INTERVAL_MS).unref();' "$server_js" || fail "upstream_status: probe must run in the background"
+grep -Fq 'orFallback(process.env.UPSTREAM_STALE_MS, 30000)' "$config_ts" || fail "upstream_status: stale default missing"
+grep -Fq 'orFallback(process.env.UPSTREAM_CHECK_INTERVAL_MS, 10000)' "$config_ts" || fail "upstream_status: interval default missing"
+grep -Fq "{ name: 'backend', url: config.backendUrl }," "$upstream_status" || fail "upstream_status: backend check missing"
+grep -Fq "getUpstreamJson(check.url, '/version')" "$upstream_status" || fail "upstream_status: probe must read the upstream /version"
+grep -Fq 'setInterval(this.checkUpstreams.bind(this), this.config.upstreamCheckIntervalMs).unref();' "$upstream_status" || fail "upstream_status: probe must run in the background"
+grep -Fq 'commit: commitFrom(process.env.GIT_COMMIT),' "$config_ts" || fail "version_commit: /version must report GIT_COMMIT"
+grep -Fq 'return { commit: this.config.commit, startedAt: this.config.startedAt,' "$upstream_status" || fail "version_commit: localVersion must report the build commit and the start time"
+grep -q 'version_commit' "$test_js" || fail "version_commit: pin missing"
+grep -Fxq 'ARG GIT_COMMIT=""' "$repo_root/Dockerfile" || fail "version_commit: Dockerfile must take the build argument GIT_COMMIT"
+grep -Fxq 'ENV GIT_COMMIT=${GIT_COMMIT}' "$repo_root/Dockerfile" || fail "version_commit: Dockerfile must pass GIT_COMMIT to the process"
+grep -Fxq 'LABEL org.opencontainers.image.revision=${GIT_COMMIT}' "$repo_root/Dockerfile" || fail "version_commit: Dockerfile must label the image with GIT_COMMIT"
 
 c8rc="$repo_root/.c8rc.json"
 [ -f "$c8rc" ] || fail "coverage_100: missing .c8rc.json"
@@ -92,71 +257,114 @@ grep -q '"functions": 100' "$c8rc" || fail "coverage_100: functions 100 missing 
 grep -q '"branches": 100' "$c8rc" || fail "coverage_100: branches 100 missing from .c8rc.json"
 grep -q '"statements": 100' "$c8rc" || fail "coverage_100: statements 100 missing from .c8rc.json"
 grep -q '"all": true' "$c8rc" || fail "coverage_all: all missing from .c8rc.json"
-grep -Fq '"**/*.js"' "$c8rc" || fail "coverage_all: include **/*.js missing from .c8rc.json"
+grep -Fq '"include": ["dist/**/*.js"]' "$c8rc" || fail "coverage_all: include dist/**/*.js (every compiled src/ file) missing from .c8rc.json"
 grep -Fq '"test/**"' "$c8rc" || fail "coverage_all: test exclude missing from .c8rc.json"
 grep -Fq '"coverage/**"' "$c8rc" || fail "coverage_all: coverage exclude missing from .c8rc.json"
 grep -Fq '"node_modules/**"' "$c8rc" || fail "coverage_all: node_modules exclude missing from .c8rc.json"
-if grep -q 'server.js' "$c8rc"; then
-  fail "coverage_all: production server.js must not be excluded"
+grep -Fq '"exclude": ["test/**", "coverage/**", "node_modules/**", "scripts/**", "packages/**"],' "$c8rc" || fail "coverage_all: the exclude list must stay test, coverage, node_modules, scripts and packages only"
+grep -Fq '"sourceMap": true' "$repo_root/tsconfig.json" || fail "coverage_all: source maps are needed to report src/*.ts"
+grep -Fq '"rootDir": "src"' "$repo_root/tsconfig.json" || fail "coverage_all: every production source file must live in src/"
+grep -Fq '"outDir": "dist"' "$repo_root/tsconfig.json" || fail "coverage_all: compiled output must be dist/"
+if find "$repo_root" -maxdepth 1 -name '*.js' | grep -q .; then
+  fail "coverage_all: production code lives in src/, not as a .js file in the repository root"
 fi
 grep -q '"c8"' "$pkg" || fail "coverage_100: c8 missing from package.json"
 grep -q 'npm ci' "$wf" || fail "coverage_100: CI must npm ci"
 grep -q 'package-lock.json' "$repo_root/Dockerfile" || fail "coverage_100: image must use lockfile"
 grep -q 'npm ci --omit=dev' "$repo_root/Dockerfile" || fail "coverage_100: image must npm ci omit dev"
-grep -q 'require.main === module' "$server_js" || fail "boot only when main"
-grep -Fq 'MAX_RESPONSE_MS = 100' "$server_js" || fail "max_response_100: constant missing"
-grep -q 'response deadline exceeded' "$server_js" || fail "max_response_100: deadline 503 missing"
-grep -Fq 'REQUEST_TIMEOUT_MS = outboundTimeoutMs(' "$server_js" || fail "max_response_100: REQUEST_TIMEOUT_MS must cap at MAX_RESPONSE_MS"
-grep -Fq 'if (!Number.isFinite(n) || n <= 0)' "$server_js" || fail "max_response_100: outbound timeout 0/NaN must not disable the cap"
-grep -q 'connectionTimeoutMillis: 90' "$server_js" || fail "max_response_100: pool acquire must not outlive the deadline"
-grep -Fq 'orFallback(process.env.REQUEST_TIMEOUT_MS, MAX_RESPONSE_MS)' "$server_js" || fail "REQUEST_TIMEOUT_MS default cap"
-grep -q 'attachResponseBudget(req, res)' "$server_js" || fail "max_response_100: inbound budget missing on known routes"
-grep -q 'function isKnownLocalRequest' "$server_js" || fail "known_local: must distinguish known GET routes from unknown"
-if ! grep -q 'function proxy' "$server_js"; then
+grep -q 'require.main === module' "$main_ts" || fail "boot only when main"
+[ "$(grep -rhoE 'MAX_RESPONSE_MS = [0-9]+;' "$src")" = 'MAX_RESPONSE_MS = 500;' ] || fail "max_response: src/config/response-time.ts must be the one place with the default maximum"
+grep -Fq 'export const DEFAULT_MAX_RESPONSE_MS = 500;' "$response_time_ts" || fail "max_response: the default maximum is missing"
+grep -q 'response deadline exceeded' "$deadline_ts" || fail "max_response: deadline 503 missing"
+grep -Fq 'requestTimeoutMs: outboundTimeoutMs(' "$config_ts" || fail "max_response: REQUEST_TIMEOUT_MS must cap at the default maximum"
+grep -Fq 'if (!Number.isFinite(n) || n <= 0)' "$config_ts" || fail "max_response: outbound timeout 0/NaN must not disable the cap"
+grep -Fq 'DB_CONNECTION_TIMEOUT_MS = DEFAULT_MAX_RESPONSE_MS;' "$data_source_ts" || fail "max_response: pool acquire must keep to the default maximum"
+grep -Fq 'connectionTimeoutMillis: DB_CONNECTION_TIMEOUT_MS,' "$data_source_ts" || fail "max_response: pool acquire must use its limit"
+grep -Fq 'orFallback(process.env.REQUEST_TIMEOUT_MS, DEFAULT_MAX_RESPONSE_MS)' "$config_ts" || fail "REQUEST_TIMEOUT_MS default cap"
+grep -Fq 'attachResponseBudget(req, res, maxResponseMs(requestTime.endpoint));' "$front_server" || fail "max_response: a known route must get the maximum of its endpoint as deadline"
+grep -Fq 'isKnownLocalRequest(req: RequestLine): boolean {' "$swagger_allowlist" || fail "known_local: must distinguish known GET routes from unknown"
+if ! grep -Fq 'proxy(req: http.IncomingMessage, res: http.ServerResponse): void {' "$forward_ts"; then
   fail "unknown_forward: unknown requests must be forwarded"
 fi
-grep -q 'req.pipe' "$server_js" || fail "unknown_forward: must pipe unknown requests outbound"
-grep -q 'net.connect' "$server_js" || fail "unknown_forward: upgrades must be tunnelled"
-if ! awk '/server.on\('\''upgrade'\''/,/^}\);$/' "$server_js" | grep -q 'isKnownLocalRequest'; then
+grep -q 'req.pipe' "$forward_ts" || fail "unknown_forward: must pipe unknown requests outbound"
+for cleanup in "res.on('finish', () => p.destroy());" "res.on('close', () => p.destroy());" "req.on('aborted', () => p.destroy());"; do
+  grep -Fq "$cleanup" "$wallet_ts" || fail "wallet_forward: $wallet_ts must destroy the upstream request when the client goes away ($cleanup)"
+done
+# The backend forward also marks a client that went away (client_gone_quiet),
+# so its close and aborted handlers are blocks that end with p.destroy().
+grep -Fq "res.on('finish', () => p.destroy());" "$forward_ts" || fail "unknown_forward: $forward_ts must destroy the upstream request when the response finished"
+for handler in "res.on('close', () => {" "req.on('aborted', () => {"; do
+  awk -v h="$handler" 'index($0, h) { inside = 1; next } inside && /^    }\);$/ { exit } inside && /^      p\.destroy\(\);$/ { found = 1 } END { exit !found }' "$forward_ts" \
+    || fail "unknown_forward: $forward_ts must destroy the upstream request when the client goes away ($handler ... p.destroy())"
+done
+for pin in "expectUpstreamDestroyed('unknown_forward finish'" "expectUpstreamDestroyed('unknown_forward close'" "expectUpstreamDestroyed('unknown_forward aborted'" "expectUpstreamDestroyed('wallet_forward finish'" "expectUpstreamDestroyed('wallet_forward close'" "expectUpstreamDestroyed('wallet_forward aborted'"; do
+  grep -Fq "$pin" "$test_js" || fail "unknown_forward/wallet_forward: client-gone pin missing ($pin)"
+done
+grep -q 'net.connect' "$forward_ts" || fail "unknown_forward: upgrades must be tunnelled"
+grep -Fq "this.server.on('upgrade', (req, socket, head) => this.handleUpgrade(req, socket, head));" "$front_server" || fail "known_local: upgrades must go through handleUpgrade"
+if ! awk '/^  handleUpgrade\(/,/^  }$/' "$front_server" | grep -q 'isKnownLocalRequest'; then
   fail "known_local: listed upgrades must not be tunnelled"
 fi
-grep -Fq 'ERROR response exceeded' "$server_js" || fail "max_response_100: production must ERROR-log a deadline miss"
-grep -q "SET statement_timeout TO 90" "$server_js" || fail "max_response_100: pool queries must not outlive the deadline"
-grep -q 'limit - 10' "$server_js" || fail "max_response_100: fire before 100ms so the 503 still finishes in budget"
-grep -Fq 'if (!canWrite(res)) return;' "$server_js" || fail "max_response_100: writers must refuse after the deadline"
-grep -Fq 'if (!res.destroyed) req.destroy();' "$server_js" || fail "max_response_100: deadline must cut an unfinished drain"
-grep -Fq "connection: 'close'" "$server_js" || fail "max_response_100: deadline 503 must close the connection"
-grep -q 'function rejectUnserved' "$server_js" || fail "known_local: uncached known GETs must 503 not served"
-grep -q 'refreshCache' "$server_js" || fail "known_local: GET cache must fill off the request path"
-grep -Fq "GET /v1/statistic/status" "$server_js" || fail "known_local: statistic status must fan-out from the list root"
-grep -q 'function embeddedStatisticStatus' "$server_js" || fail "known_local: statistic status fan-out helper missing"
-grep -Fq "location: 'swagger'" "$server_js" || fail "known_local: GET / must 302 to swagger"
-grep -Fq 'const roots = [...CACHE_PREFIXES];' "$server_js" || fail "known_local: background refresh must not include GET /"
-grep -q 'function cacheRefreshPaths' "$server_js" || fail "known_local: GET cache refresh set must include roots and listed swagger paths"
-grep -Fq "req.method !== 'GET' && req.method !== 'HEAD'" "$server_js" || fail "known_local: GET and HEAD must be listed and cacheable"
-grep -Fq "startsWith(prefix + '/')" "$server_js" || fail "known_local: CACHE_PREFIXES must scope nested paths for the swagger allowlist"
-grep -q 'function isLocallyFilledPath' "$server_js" || fail "nested_unfillable_forward: listed check must be limited to paths this process can fill"
-grep -Fq 'return isLocallyFilledPath(url);' "$server_js" || fail "nested_unfillable_forward: isKnownLocalRequest must use isLocallyFilledPath"
-grep -Fq 'return swaggerListsGet(p);' "$server_js" || fail "nested_unfillable_forward: nested paths are listed only from the loaded swagger snapshot"
-grep -Fq "'/v1/statistic/status'," "$server_js" || fail "nested_unfillable_forward: derived statistic status must be enumerated"
+# Forwarded requests bypass Nest: the raw request listener forwards before
+# the request is handed to the Nest (Express) handler, and Nest adds no body
+# parser, x-powered-by or ETag of its own.
+handle_request=$(awk '/^  handleRequest\(/,/^  }$/' "$front_server")
+echo "$handle_request" | grep -q 'this.walletForward.proxyWallet(req, res);' || fail "unknown_forward: wallet paths must be forwarded in the raw request listener"
+echo "$handle_request" | grep -q 'this.backendForward.proxy(req, res);' || fail "unknown_forward: unlisted requests must be forwarded in the raw request listener"
+[ "$(echo "$handle_request" | grep -n 'this.backendForward.proxy(req, res);' | cut -d: -f1)" -lt "$(echo "$handle_request" | grep -n 'getInstance()(req, res);' | cut -d: -f1)" ] || fail "unknown_forward: forwarding must happen before the request reaches Nest"
+[ "$(echo "$handle_request" | grep -n 'attachResponseBudget(req, res, ' | cut -d: -f1)" -gt "$(echo "$handle_request" | grep -n 'this.backendForward.proxy(req, res);' | cut -d: -f1)" ] || fail "max_response: the budget must not wrap forwarded requests"
+grep -Fq 'http.createServer((req, res) => this.handleRequest(req, res));' "$front_server" || fail "unknown_forward: the raw request listener must be the server's only request handler"
+grep -Fq 'bodyParser: false' "$app_ts" || fail "unknown_forward: Nest must not parse request bodies"
+grep -Fq "disable('x-powered-by')" "$app_ts" || fail "known_local: Express must not add x-powered-by"
+grep -Fq "disable('etag')" "$app_ts" || fail "known_local: Express must not add an ETag"
+grep -Fq 'ERROR response exceeded' "$deadline_ts" || fail "max_response: production must ERROR-log a deadline miss"
+grep -Fq 'DB_STATEMENT_TIMEOUT_MS = DEFAULT_MAX_RESPONSE_MS;' "$data_source_ts" || fail "max_response: every statement must keep to the default maximum"
+grep -Fq 'statement_timeout: DB_STATEMENT_TIMEOUT_MS,' "$data_source_ts" || fail "max_response: every connection must start with its statement_timeout"
+grep -q 'limit - 10' "$deadline_ts" || fail "max_response: fire before the maximum so the 503 still finishes within it"
+src_has 'if (!canWrite(res)) return;' || fail "max_response: writers must refuse after the deadline"
+grep -Fq 'if (!res.destroyed) req.destroy();' "$deadline_ts" || fail "max_response: deadline must cut an unfinished drain"
+grep -Fq "connection: 'close'" "$deadline_ts" || fail "max_response: deadline 503 must close the connection"
+src_has 'export function rejectUnserved' || fail "known_local: uncached known GETs must 503 not served"
+grep -q 'refreshCache' "$cache_refresh" || fail "known_local: GET cache must fill off the request path"
+src_has "GET /v1/statistic/status" || fail "known_local: statistic status must fan-out from the list root"
+src_has 'export function embeddedStatisticStatus' || fail "known_local: statistic status fan-out helper missing"
+grep -Fq "location: 'swagger'" "$listed_controller" || fail "known_local: GET / must 302 to swagger"
+grep -Fq 'const roots = [...CACHE_PREFIXES];' "$cache_refresh" || fail "known_local: background refresh must not include GET /"
+grep -Fq 'cacheRefreshPaths(): string[] {' "$cache_refresh" || fail "known_local: GET cache refresh set must include roots and listed swagger paths"
+grep -Fq "req.method !== 'GET' && req.method !== 'HEAD'" "$swagger_allowlist" || fail "known_local: GET and HEAD must be listed and cacheable"
+grep -Fq "startsWith(prefix + '/')" "$allowlist_ts" || fail "known_local: CACHE_PREFIXES must scope nested paths for the swagger allowlist"
+grep -Fq 'isLocallyFilledPath(path: string): boolean {' "$swagger_allowlist" || fail "nested_unfillable_forward: listed check must be limited to paths this process can fill"
+grep -Fq 'return this.isLocallyFilledPath(url);' "$swagger_allowlist" || fail "nested_unfillable_forward: isKnownLocalRequest must use isLocallyFilledPath"
+grep -Fq 'return this.swaggerListsGet(p);' "$swagger_allowlist" || fail "nested_unfillable_forward: nested paths are listed only from the loaded swagger snapshot"
+grep -Fq "'/v1/statistic/status'," "$allowlist_ts" || fail "nested_unfillable_forward: derived statistic status must be enumerated"
 grep -q 'nested_unfillable_forward' "$test_js" || fail "nested_unfillable_forward: pin missing"
 grep -Fq 'otherwise forwarded' "$repo_root/README.md" || fail "nested_unfillable_forward: README must say unfillable nested paths are forwarded"
 grep -Fq 'otherwise forwarded' "$repo_root/CONTRIBUTING.md" || fail "nested_unfillable_forward: CONTRIBUTING must say unfillable nested paths are forwarded"
-grep -Fq 'if (req.headers.authorization !== undefined) return false;' "$server_js" || fail "listed_auth_query_forward: any Authorization header must make a listed request unlisted"
-grep -Fq "url.includes('?')" "$server_js" || fail "listed_auth_query_forward: a query string must make a listed request unlisted"
-if grep -Fq 'function swaggerHtml' "$server_js"; then
+grep -Fq "if ((req.headers.authorization ?? '').trim() !== '') return false;" "$swagger_allowlist" || fail "listed_auth_query_forward: a non-empty Authorization header must make a listed request unlisted; an empty or whitespace-only one counts as absent"
+if grep -Fq 'req.headers.authorization !== undefined' "$swagger_allowlist"; then
+  fail "listed_auth_query_forward: an empty Authorization header must not make a listed request unlisted"
+fi
+grep -Fq "url.includes('?')" "$swagger_allowlist" || fail "listed_auth_query_forward: a query string must make a listed request unlisted"
+if src_has 'function swaggerHtml'; then
   fail "listed_auth_query_forward: swagger HTML must not be served locally"
 fi
-if grep -Fq "'/v1/app'" "$server_js"; then
+if src_has "'/v1/app'"; then
   fail "listed_auth_query_forward: /v1/app must not be listed"
 fi
-if grep -Fq 'return isCacheable(req)' "$server_js"; then
+if src_has 'return isCacheable(req)' || src_has 'return this.isCacheable(req)'; then
   fail "known_local: listed check must not reuse isCacheable"
 fi
-grep -Fq "(req.url ?? '/')" "$server_js" || fail "known_local: request path fallback must use ??"
-grep -Fq "if (!isKnownLocalRequest(req))" "$server_js" || fail "known_local: budget must not wrap forwarded requests"
+grep -Fq "if (!this.allowlist.isKnownLocalRequest(req))" "$front_server" || fail "known_local: budget must not wrap forwarded requests"
 grep -Fq "forbidden** to" "$repo_root/CONTRIBUTING.md" || fail "known_local: CONTRIBUTING must forbid waiting on the backend for known routes"
-grep -Fq "no** 100ms" "$repo_root/CONTRIBUTING.md" || fail "unknown_forward: CONTRIBUTING must say forwarded requests have no 100ms rule"
+grep -Fq "no** deadline" "$repo_root/CONTRIBUTING.md" || fail "unknown_forward: CONTRIBUTING must say forwarded requests have no deadline in this process"
+rule_doc="$repo_root/docs/response-time-rule.md"
+test -f "$rule_doc" || fail "max_response: docs/response-time-rule.md missing"
+[ ! -e "$repo_root/docs/100-ms-rule.md" ] || fail "max_response: the rule stands in docs/response-time-rule.md alone"
+for doc in README.md CONTRIBUTING.md REVIEW.md docs/target.md docs/wallet-login-metrics.md; do
+  if grep -Eq '100-ms-(rule|inventory)|100 ?ms (rule|bound|budget)' "$repo_root/$doc"; then
+    fail "max_response: $doc must not name the former bound"
+  fi
+done
 grep -Fq 'Those routes are **not** endpoints of this process; they belong to the upstream HTTP backend.' "$repo_root/CONTRIBUTING.md" || fail "unknown_forward: CONTRIBUTING process bullet must say those routes are not endpoints of this process"
 grep -Fq 'Forwarding an unknown route does not make it a listed route.' "$repo_root/CONTRIBUTING.md" || fail "unknown_forward: CONTRIBUTING process bullet must say forwarding an unknown route does not list it"
 grep -Fq 'Unlisted traffic is forwarded to the upstream HTTP backend and is **not** an endpoint of this process.' "$repo_root/README.md" || fail "unknown_forward: README must say unlisted routes are not this process"
@@ -181,10 +389,10 @@ grep -Fq 'The worker, a background process of the backend, executes each command
 grep -Fq 'This process never calls an outside service.' "$target_doc" || fail "target: no outside call from this process"
 grep -Fq 'Money moves only when the worker executes a command.' "$target_doc" || fail "target: money moves only in the worker"
 grep -Fq 'A client follows its command through two generic endpoints of this process, the same for every command.' "$target_doc" || fail "target: one generic status and wait endpoint"
-grep -Fq 'A customer call finishes within 100 ms.' "$target_doc" || fail "target: customer calls finish within 100 ms"
+grep -Fq 'A customer call finishes within the maximum response time of its endpoint' "$target_doc" || fail "target: customer calls finish within the maximum of their endpoint"
 grep -Fq 'The call needs only this process and the database.' "$target_doc" || fail "target: calls need only this process and the database"
 grep -Fq 'It does not wait on the upstream for that answer.' "$target_doc" || fail "target: the call does not wait on the upstream"
-grep -Fq 'A route that stays open while it waits for an event is allowed only as a wait endpoint under the wait-endpoint exception on the front page.' "$target_doc" || fail "target: waiting only under the wait-endpoint exception"
+grep -Fq 'A route that stays open while it waits for an event is an endpoint with a row of its own whose maximum covers its documented wait.' "$target_doc" || fail "target: a waiting endpoint has a maximum of its own"
 grep -Fq 'An update of the backend or of the worker is not visible to the customer.' "$target_doc" || fail "target: backend and worker updates are invisible to customers"
 grep -Fq 'While the worker is down, a new command stays in the database as `pending` and is executed when the worker runs again.' "$target_doc" || fail "target: commands wait for the worker"
 grep -Fq 'What one endpoint does when such a value is too old is decided by that endpoint' "$target_doc" || fail "target: each endpoint decides about stale values"
@@ -200,63 +408,196 @@ grep -Fq 'must **never wait** on `BACKEND_URL`' "$repo_root/CONTRIBUTING.md" || 
 grep -Fq 'Forwarding a listed route is a hard fail' "$repo_root/REVIEW.md" || fail "known_local: REVIEW must fail listed forwarding"
 grep -q 'Unknown routes' "$repo_root/REVIEW.md" || fail "unknown_forward: REVIEW must require forwarding unknown routes"
 grep -Fq 'They are not endpoints of this process; they belong to the upstream HTTP backend.' "$repo_root/REVIEW.md" || fail "unknown_forward: REVIEW must say unknown routes are not endpoints of this process"
-grep -q 'forbidden' "$repo_root/CONTRIBUTING.md" || fail "max_response_100: CONTRIBUTING must forbid code that cannot meet 100ms on known routes"
-grep -q 'ERROR' "$repo_root/CONTRIBUTING.md" || fail "max_response_100: CONTRIBUTING must require an ERROR log on a deadline miss"
+grep -q 'forbidden' "$repo_root/CONTRIBUTING.md" || fail "max_response: CONTRIBUTING must forbid code that cannot meet the maximum on known routes"
+grep -q 'ERROR' "$repo_root/CONTRIBUTING.md" || fail "max_response: CONTRIBUTING must require an ERROR log on a deadline miss"
 grep -q 'FRONT_API_EXIT_AFTER_BOOT=1' "$repo_root/test/run-main-coverage.sh" || fail "coverage_100: require.main collection missing"
+grep -Fq 'node dist/main.js' "$repo_root/test/run-main-coverage.sh" || fail "coverage_100: require.main collection must run the compiled entry"
 grep -q 'coverage:report' "$pkg" || fail "coverage_100: coverage:report script missing"
 grep -q -- '--check-coverage' "$pkg" || fail "coverage_100: check-coverage missing from package.json"
 
 grep -Fq '"start": "node scripts/start-local.js"' "$repo_root/package.json" || fail "local_start: package.json must define npm start"
+grep -Fq '"prestart": "npm run build"' "$repo_root/package.json" || fail "local_start: npm start must build dist/ first"
 test -f "$repo_root/scripts/start-local.js" || fail "local_start: scripts/start-local.js missing"
 test -f "$repo_root/scripts/local-backend.js" || fail "local_start: scripts/local-backend.js missing"
 grep -Fq '"scripts/**"' "$repo_root/.c8rc.json" || fail "local_start: scripts must be excluded from production coverage"
-if grep -q 'server.js' "$repo_root/.c8rc.json"; then fail "coverage_all: production server.js must not be excluded"; fi
 if grep -q scripts "$repo_root/Dockerfile"; then fail "local_start: Dockerfile must not copy scripts/"; fi
 grep -Fq 'npm start' "$repo_root/README.md" || fail "local_start: README must document npm start"
 grep -Fq 'npm start' "$repo_root/CONTRIBUTING.md" || fail "local_start: CONTRIBUTING must document npm start"
 grep -Fq 'scripts/**' "$repo_root/CONTRIBUTING.md" || fail "local_start: CONTRIBUTING must document scripts coverage"
-if grep -Eq 'createLocalBackend|shouldStartLocalBackend|applyLocalDefaults' "$repo_root/server.js"; then
-  fail "local_start: stub helpers must not be added to production server.js"
+if grep -rEq 'createLocalBackend|shouldStartLocalBackend|applyLocalDefaults' "$src"; then
+  fail "local_start: stub helpers must not be added to production code in src/"
 fi
 test -f "$repo_root/test/local-start.test.js" || fail "local_start: test/local-start.test.js missing"
 
-features_js="$repo_root/features.js"
+features_ts="$src/feature/features.ts"
+feature_service="$src/feature/feature.service.ts"
 features_test="$repo_root/test/features.test.js"
-test -f "$features_js" || fail "feature_config: features.js missing"
+test -f "$features_ts" || fail "feature_config: src/feature/features.ts missing"
+test -f "$feature_service" || fail "feature_config: src/feature/feature.service.ts missing"
 test -f "$features_test" || fail "feature_config: test/features.test.js missing"
-for env in loc dev stg prd; do
+for env in loc dev stg prd test; do
   test -f "$repo_root/config/features/${env}.json" || fail "feature_config: config/features/${env}.json missing"
 done
-grep -Fq "const FEATURE_ENVIRONMENTS = ['loc', 'dev', 'stg', 'prd'];" "$features_js" || fail "feature_config: environment list changed"
-grep -Fq 'selectFeatureConfig(process.env.FEATURE_ENV)' "$server_js" || fail "feature_config: server.js must select the configuration once from FEATURE_ENV"
-[ "$(grep -c 'selectFeatureConfig(' "$server_js")" -eq 1 ] || fail "feature_config: server.js must select the configuration exactly once"
-[ "$(grep -c 'createFeatureAccessor(' "$server_js")" -eq 1 ] || fail "feature_config: server.js must create exactly one accessor"
-if grep -Eq 'config/features|readFeatureConfig|readFileSync' "$server_js"; then
-  fail "feature_config: server.js must read switches only through the accessor, never the files"
+grep -Fq "const FEATURE_ENVIRONMENTS = ['loc', 'dev', 'stg', 'prd', 'test'];" "$features_ts" || fail "feature_config: environment list changed"
+grep -Fq 'test.json must switch every feature on' "$features_test" || fail "feature_config: the test switch set must turn every feature on"
+grep -Fq 'selectFeatureConfig(process.env.FEATURE_ENV)' "$main_ts" || fail "feature_config: src/main.ts must select the configuration once from FEATURE_ENV"
+[ "$(grep -c 'selectFeatureConfig(' "$main_ts")" -eq 1 ] || fail "feature_config: src/main.ts must select the configuration exactly once"
+[ "$(grep -rl 'selectFeatureConfig(' "$src" | grep -vxF -e "$main_ts" -e "$features_ts" | wc -l)" -eq 0 ] || fail "feature_config: only src/main.ts may select the configuration"
+[ "$(grep -c 'createFeatureAccessor(' "$feature_service")" -eq 1 ] || fail "feature_config: FeatureService must create exactly one accessor"
+[ "$(grep -rl 'createFeatureAccessor(' "$src" | grep -vxF -e "$feature_service" -e "$features_ts" | wc -l)" -eq 0 ] || fail "feature_config: only FeatureService may create an accessor"
+if grep -rlE 'config/features|readFeatureConfig|readFileSync' "$src" | grep -vxF "$features_ts" | grep -q .; then
+  fail "feature_config: production code must read switches only through the accessor, never the files"
 fi
-grep -Fq 'COPY package.json package-lock.json server.js features.js ./' "$repo_root/Dockerfile" || fail "feature_config: image must contain features.js"
+grep -Fxq 'COPY src ./src' "$repo_root/Dockerfile" || fail "feature_config: image build must compile src/ (with src/feature/features.ts)"
+grep -Fxq 'COPY --from=0 /app/dist ./dist' "$repo_root/Dockerfile" || fail "feature_config: image must contain the compiled dist/"
 grep -Fxq 'COPY config/features ./config/features' "$repo_root/Dockerfile" || fail "feature_config: image must contain config/features"
-if grep -Eq '^config|^features' "$repo_root/.dockerignore"; then
-  fail "feature_config: .dockerignore must not drop the feature configuration"
+if grep -Eq '^config|^features|^src' "$repo_root/.dockerignore"; then
+  fail "feature_config: .dockerignore must not drop the feature configuration or the sources"
 fi
 grep -Fq '`FEATURE_ENV`' "$repo_root/README.md" || fail "feature_config: README must name FEATURE_ENV"
 grep -Fq 'the DFX feature configuration model' "$repo_root/CONTRIBUTING.md" || fail "feature_config: CONTRIBUTING must describe the feature configuration"
 
+# db_routes: read-only TypeORM entities on the core base classes, no schema
+# changes, the core mappers with an explicit projection and the upstream's
+# unordered query, the feature as upper bound, the env list only narrowing,
+# and a request path that never waits on the database.
+grep -Fq "@Entity('country')" "$entities_ts" || fail "db_routes: CountryEntity must be declared on table country"
+grep -Fq 'class CountryEntity extends CountryBase {}' "$entities_ts" || fail "db_routes: CountryEntity must extend CountryBase of @dfx.swiss/api-core"
+grep -Fq "@Entity('language')" "$entities_ts" || fail "db_routes: LanguageEntity must be declared on table language"
+grep -Fq 'class LanguageEntity extends LanguageBase {}' "$entities_ts" || fail "db_routes: LanguageEntity must extend LanguageBase of @dfx.swiss/api-core"
+grep -Fq 'synchronize: false,' "$data_source_ts" || fail "db_routes: the database must never be synchronized"
+grep -Fq 'migrationsRun: false,' "$data_source_ts" || fail "db_routes: no migration may run"
+grep -Fq 'migrations: [],' "$data_source_ts" || fail "db_routes: no migration may be registered"
+grep -Fq 'max: 4,' "$data_source_ts" || fail "db_routes: the pool holds at most 4 connections"
+grep -Fq 'SQL_HOST set but SQL_PORT/SQL_DB/SQL_USERNAME/SQL_PASSWORD missing' "$data_source_ts" || fail "db_routes: an incomplete SQL_* set must stop the boot"
+grep -Fq 'selectColumns<CountryEntity>(COUNTRY_DTO_COLUMNS)' "$db_routes_ts" || fail "db_routes: the country read must select exactly COUNTRY_DTO_COLUMNS"
+grep -Fq 'CountryDtoMapper.entitiesToDto(' "$db_routes_ts" || fail "db_routes: the country body must come from the core mapper"
+grep -Fq 'LanguageDtoMapper.entitiesToDto(' "$db_routes_ts" || fail "db_routes: the language body must come from the core mapper"
+if grep -Eq 'order:|orderBy\(' "$db_routes_ts"; then
+  fail "db_routes: the reads must keep the upstream's unordered query (no order)"
+fi
+if grep -rEq "from 'pg'|require\('pg'\)|SET statement_timeout" "$src"; then
+  fail "db_routes: the raw pg read is replaced by the TypeORM data source"
+fi
+grep -Fq "export const DB_MASTER_DATA_FEATURE = 'dbMasterData';" "$db_read_ts" || fail "db_routes: the feature dbMasterData must gate the database routes"
+grep -Fq 'selectDbRoutes(features.isFeatureEnabled(DB_MASTER_DATA_FEATURE), dataSource !== null, config.dbRoutes)' "$db_read_ts" || fail "db_routes: feature, database and FRONT_API_DB_ROUTES must select the routes"
+grep -Fq "if (!featureOn) return { routes: [], ignored, reason: 'feature dbMasterData off' };" "$db_routes_ts" || fail "db_routes: the list must never switch on a route while the feature is off"
+grep -Fq "dbRoutes: orFallback(process.env.FRONT_API_DB_ROUTES, '')," "$config_ts" || fail "db_routes: FRONT_API_DB_ROUTES unset must name no route"
+grep -Fq 'dbRefreshMs: +(orFallback(process.env.FRONT_API_DB_REFRESH_MS, 30000)),' "$config_ts" || fail "db_routes: background read every 30 s by default"
+grep -Fq 'if (now - snapshot.readAt > this.config.cacheTtlMs) return null;' "$db_read_ts" || fail "db_routes: a database body older than CACHE_TTL_MS must not be served"
+grep -Fq 'setInterval(() => void this.refresh(), this.config.dbRefreshMs).unref();' "$db_read_ts" || fail "db_routes: the database is read in the background only"
+grep -Fq 'this.dbRead.startBackgroundRefresh();' "$front_server" || fail "db_routes: the background read starts after listen"
+answer_listed=$(awk '/^  answerListed\(/,/^  }$/' "$listed_controller")
+[ "$(echo "$answer_listed" | grep -n 'this.dbRead.servesPath(path)' | cut -d: -f1)" -lt "$(echo "$answer_listed" | grep -n 'this.listedCache.getCached(key)' | cut -d: -f1)" ] || fail "db_routes: a database route must not answer from the upstream cache"
+echo "$answer_listed" | grep -Fq "sendJson(res, 200, body, 'db');" || fail "db_routes: database answers carry x-front-api: db"
+if echo "$answer_listed" | grep -Eq 'await|\.then\('; then
+  fail "db_routes: a request must never wait on the database"
+fi
+grep -Fq 'const buf = Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body, null, 2) ' "$src/http/response.ts" || fail "db_routes: a serialized body must be sent byte for byte (compact like the upstream)"
+grep -Fq '"typeorm": "0.3.27"' "$pkg" || fail "db_routes: typeorm must be 0.3.27 like the core peer"
+grep -Fq '"@dfx.swiss/api-core": "0.4.0"' "$pkg" || fail "db_routes: the process must depend on the core package"
+grep -Fq '`FRONT_API_DB_ROUTES`' "$repo_root/README.md" || fail "db_routes: README must document FRONT_API_DB_ROUTES"
+grep -Fq 'only narrow' "$repo_root/README.md" || fail "db_routes: README must say the list only narrows the feature"
+grep -Fq 'Database routes' "$repo_root/CONTRIBUTING.md" || fail "db_routes: CONTRIBUTING must state the rules of the database routes"
+test -f "$repo_root/test/db-routes.test.js" || fail "db_routes: test/db-routes.test.js missing"
+# The shadow comparison is tooling under test/ (outside the coverage gate and
+# the image, like scripts/) and compares all four master-data prefixes.
+shadow_js="$repo_root/test/shadow/compare-master-data.js"
+test -f "$shadow_js" || fail "db_routes: test/shadow/compare-master-data.js missing"
+grep -Fq "const PREFIXES = ['/v1/asset', '/v1/fiat', '/v1/country', '/v1/language'];" "$shadow_js" || fail "db_routes: the shadow comparison must cover asset, fiat, country and language"
+grep -Fq "'/swagger-json'" "$shadow_js" || fail "db_routes: the shadow comparison must read the nested paths from the upstream swagger snapshot"
+grep -Fq 'test/shadow/' "$repo_root/CONTRIBUTING.md" || fail "db_routes: CONTRIBUTING must document the shadow tooling exclude"
+if grep -q 'test' "$repo_root/Dockerfile"; then fail "db_routes: the image must not contain test/ (shadow tooling)"; fi
+# db_routes_pg: the integration test against a real Postgres is the heavy run
+# `db routes pg` of test/heavy-runs.json, which runs outside the CI only. This
+# script never starts it, and the light job test.yml has no service.
+if grep -Eq '^\s+(services|container):' "$wf"; then fail "db_routes_pg: the light job test.yml must not start a service"; fi
+test -f "$repo_root/test/db-routes.pg.test.js" || fail "db_routes_pg: test/db-routes.pg.test.js missing"
+grep -Fq '"test/db-routes.pg.test.js"' "$repo_root/test/heavy-runs.json" || fail "db_routes_pg: test/heavy-runs.json must run test/db-routes.pg.test.js"
+# The image builds and contains the core package the process loads.
+grep -Fxq 'COPY packages/core ./packages/core' "$repo_root/Dockerfile" || fail "db_routes: the image build must build packages/core"
+grep -Fxq 'COPY --from=0 /app/packages/core/dist ./packages/core/dist' "$repo_root/Dockerfile" || fail "db_routes: the image must contain the built core package"
+
+shutdown_ts="$src/shutdown/shutdown.service.ts"
+shutdown_test="$repo_root/test/shutdown.test.js"
+test -f "$shutdown_ts" || fail "graceful_shutdown: src/shutdown/shutdown.service.ts missing"
+test -f "$shutdown_test" || fail "graceful_shutdown: test/shutdown.test.js missing"
+grep -Fq 'orFallback(process.env.SHUTDOWN_GRACE_MS, 5000)' "$config_ts" || fail "graceful_shutdown: SHUTDOWN_GRACE_MS default 5000 missing"
+grep -Fq "export const SHUTDOWN_SIGNALS = ['SIGTERM', 'SIGINT'];" "$shutdown_ts" || fail "graceful_shutdown: SIGTERM and SIGINT must be handled"
+grep -Fq 'app.get(ShutdownService).install();' "$main_ts" || fail "graceful_shutdown: src/main.ts must install the signal handlers"
+if grep -Eq 'server\.close\(|server\.closeIdleConnections\(' "$shutdown_ts"; then
+  fail "graceful_shutdown: http.Server.close()/closeIdleConnections() destroy just-accepted connections; use FrontServerService.stopListening()/closeIdleConnections()"
+fi
+grep -Fq 'setImmediate(() => NetServer.prototype.close.call(this.server));' "$front_server" || fail "graceful_shutdown: the listener must close without destroying connections"
+grep -Fq 'if (state.active === 0 && state.bytesAtIdle === socket.bytesRead && !socket.writableEnded) socket.destroy();' "$front_server" || fail "graceful_shutdown: only a connection that served a request, received nothing since and is not ended is idle"
+grep -Fq "fail('a wallet login ' + method + ' during the drain must be answered locally with Connection: close: '" "$shutdown_test" || fail "graceful_shutdown: local answers of the wallet login records must carry Connection: close during the drain"
+grep -Fq 'export const SHUTDOWN_QUIET_MS = 100;' "$shutdown_ts" || fail "graceful_shutdown: quiet window of 100 ms missing"
+grep -Fq 'if (!closing && front.inFlight === 0 && Date.now() - front.lastActivityAt >= SHUTDOWN_QUIET_MS) {' "$shutdown_ts" || fail "graceful_shutdown: a single instance keeps listening until the quiet window"
+grep -Fq 'if (this.draining) closeConnectionAfter(res);' "$front_server" || fail "graceful_shutdown: responses during the drain must carry Connection: close"
+grep -Fq "writeHead(status, { ...headers, connection: 'close' })" "$front_server" || fail "graceful_shutdown: Connection: close must win over a forwarded connection header"
+grep -Fq 'if (forced) server.closeAllConnections();' "$shutdown_ts" || fail "graceful_shutdown: connections open after the grace must be cut"
+grep -Fq 'void this.dbRead.stopBackgroundRefresh();' "$shutdown_ts" || fail "graceful_shutdown: the drain must stop the database read and close its pool"
+grep -Fq 'await dataSource.destroy();' "$db_read_ts" || fail "graceful_shutdown: stopping the database read must close the connection pool"
+grep -Fq 'streams += this.walletForward.endStreams();' "$shutdown_ts" || fail "graceful_shutdown: event streams started during the drain must be ended"
+awk '/^  endStreams\(\): number \{$/,/^  \}$/' "$wallet_ts" | grep -Fq 'this.streams.delete(res);' || fail "graceful_shutdown: endStreams must remove each stream it ends, or a client that does not read is ended and counted on every tick"
+grep -Fq 'SHUTDOWN_GRACE_MS' "$repo_root/README.md" || fail "graceful_shutdown: README must document SHUTDOWN_GRACE_MS"
+grep -Fxq 'CMD ["node", "dist/main.js"]' "$repo_root/Dockerfile" || fail "graceful_shutdown: node must be the container's main process to get the signal"
+
 cd "$repo_root"
-if [ ! -d node_modules/c8 ]; then
+if [ ! -d node_modules/c8 ] || [ ! -d node_modules/typescript ]; then
   npm ci
 fi
 
-npx c8 --reporter=text --reporter=text-summary node test/server.test.js || fail "server tests failed"
+npm run build || fail "coverage_100: npm run build failed"
+
+# runs_to_end: Node ends with 0 also in the middle of a check, so every script
+# test below starts through test/run-test.sh, which asks for its last line.
+if bash "$repo_root/test/run-test.sh" 'ok' node -e 'new Promise(() => {}).then(() => console.log("ok"))' >/dev/null 2>&1; then
+  fail "runs_to_end: a test that stops before its last line must fail"
+fi
+if bash "$repo_root/test/run-test.sh" 'ok' node -e 'console.log("ok"); process.exit(3)' >/dev/null 2>&1; then
+  fail "runs_to_end: a test that ends with an error must fail"
+fi
+bash "$repo_root/test/run-test.sh" 'ok' node -e 'console.log("ok")' >/dev/null || fail "runs_to_end: a test that ran to its end must pass"
+
+bash "$repo_root/test/run-test.sh" 'ok front-api server' npx c8 --reporter=text --reporter=text-summary node test/server.test.js || fail "server tests failed"
 
 bash "$repo_root/test/run-main-coverage.sh" || fail "require.main coverage run failed"
 
-npx c8 --clean=false --reporter=none node test/features.test.js || fail "feature_config: node test/features.test.js failed"
+bash "$repo_root/test/run-test.sh" 'ok front-api features' npx c8 --clean=false --reporter=none node test/features.test.js || fail "feature_config: node test/features.test.js failed"
+
+bash "$repo_root/test/run-test.sh" 'ok front-api db routes' npx c8 --clean=false --reporter=none node test/db-routes.test.js || fail "db_routes: node test/db-routes.test.js failed"
+
+
+grep -F -A1 'handleRequest(req: http.IncomingMessage, res: http.ServerResponse): void {' "$front_server" | grep -Fq 'const requestTime = recordRequestTime(req, res);' || fail "request_time: every request must be recorded from its arrival"
+bash "$repo_root/test/run-test.sh" 'ok request-time' npx c8 --clean=false --reporter=none node test/request-time.test.js || fail "request_time: node test/request-time.test.js failed"
+
+bash "$repo_root/test/run-test.sh" 'ok proxy_cancel_retry' npx c8 --clean=false --reporter=none node "$retry_test_js" || fail "proxy_cancel_retry: node test/proxy-retry.test.js failed"
+
+bash "$repo_root/test/run-test.sh" 'ok forward_headers' npx c8 --clean=false --reporter=none node "$forward_test_js" || fail "forward_headers: node test/forward-headers.test.js failed"
+
+bash "$repo_root/test/run-test.sh" 'ok graceful_shutdown' npx c8 --clean=false --reporter=none node "$shutdown_test" || fail "graceful_shutdown: node test/shutdown.test.js failed"
+metrics_dir="$src/wallet-login-metrics"
+metrics_service="$metrics_dir/wallet-login-metrics.service.ts"
+metrics_controller="$metrics_dir/wallet-login-metrics.controller.ts"
+for f in "$metrics_dir/wallet-login-metrics.ts" "$metrics_service" "$metrics_controller" "$metrics_dir/wallet-login-metrics.module.ts"; do
+  [ -f "$f" ] || fail "wallet_login_metrics: missing $f"
+done
+grep -Fq "if (!this.features.isFeatureEnabled('walletLoginMetrics')) return false;" "$metrics_service" || fail "wallet_login_metrics: the route must be answered only while the feature is on"
+grep -Fq "console.error('wallet-login ' + JSON.stringify(record));" "$metrics_service" || fail "wallet_login_metrics: only the checked record may be logged"
+if grep -Fq '|= "wallet-login "' "$repo_root/docs/wallet-login-metrics.md"; then fail "wallet_login_metrics: a query must filter on 'wallet-login {', the response-time record of an aborted request also holds 'wallet-login '"; fi
+grep -Fq 'if (this.walletLoginMetrics.isWalletLoginMetricsRequest(req)) return true;' "$swagger_allowlist" || fail "wallet_login_metrics: the records path must be part of isKnownLocalRequest (budget, never forwarded while on)"
+grep -Fq 'WalletLoginMetricsModule,' "$src/app.module.ts" || fail "wallet_login_metrics: the application must contain the module (the image compiles src/)"
+bash "$repo_root/test/run-test.sh" 'ok wallet-login-metrics' npx c8 --clean=false --reporter=none node test/wallet-login-metrics.test.js || fail "wallet_login_metrics: node test/wallet-login-metrics.test.js failed"
 
 npm run coverage:report || fail "coverage 100% gate failed"
 
-node "$repo_root/test/local-start.test.js" || fail "local_start: node test/local-start.test.js failed"
+bash "$repo_root/test/run-test.sh" 'ok local-start' node "$repo_root/test/local-start.test.js" || fail "local_start: node test/local-start.test.js failed"
 
-node "$repo_root/test/routing-matrix.test.js" || fail "routing_matrix: node test/routing-matrix.test.js failed"
+# The run with every feature off starts the second one and prints its line first.
+bash "$repo_root/test/run-test.sh" 'ok routing matrix walletLoginMetrics on' node "$repo_root/test/routing-matrix.test.js" || fail "routing_matrix: node test/routing-matrix.test.js failed"
 
-echo "ok front-api server.js"
+# The shared core package (packages/core) has its own suite and 100% gate.
+bash "$repo_root/test/core-suite.sh" || fail "core_package: bash test/core-suite.sh failed"
+
+echo "ok front-api server"

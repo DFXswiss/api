@@ -8,7 +8,7 @@ name: cancel older test run
 # a newer commit or the close cancels the light run at once, within the limits
 # of the cancellers in CONTRIBUTING.md: a pull request with a merge conflict,
 # skip instructions in a commit message, and branches created before this
-# rule. The gate
+# rule. The Hub of agent.dfx.swiss
 # dispatches only for pull requests into develop, whose close uses the branch
 # group. Its only job is skipped by `if: false`
 # and takes no runner. Its name is no required check name (a skipped required

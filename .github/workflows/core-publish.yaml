@@ -1,0 +1,114 @@
+name: core publish
+
+# Publishes packages/core as @dfx.swiss/api-core to npmjs with npm Trusted
+# Publishing (OIDC): no token secret exists for it. The trusted publisher on
+# npmjs names this repository, this workflow file and the environment
+# npm-publish (packages/core/README.md, One-time setup).
+#
+# The build job installs, builds, tests and checks the package without an
+# OIDC token and packs it; only the publish job, which runs no code of the
+# package's dependencies, may request the token and publishes that tarball.
+on:
+  # No paths filter (CONTRIBUTING.md, CI start rule item 4): every push to
+  # main builds the package, and the publish job skips a version that is
+  # already on npmjs.
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # build then publish: 4 + 4 minutes stays under ten (CONTRIBUTING.md, CI runs).
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.24.0"
+      - run: npm ci --no-audit --no-fund
+        working-directory: packages/core
+      - run: npm run build
+        working-directory: packages/core
+      - run: npm test
+        working-directory: packages/core
+      - run: npm run check:architecture
+        working-directory: packages/core
+      # npm pack does not create its destination directory.
+      - run: mkdir -p core-package
+      - run: npm pack --pack-destination ../../core-package
+        working-directory: packages/core
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-package
+          path: core-package/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    # The deployment branch policy of npm-publish admits only main
+    # (README.md, Release environments).
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check publish branch
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [ "${REF}" != "refs/heads/main" ]; then
+            echo "::error::The core package publishes only from refs/heads/main"
+            exit 1
+          fi
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.24.0"
+          registry-url: https://registry.npmjs.org
+      # Trusted publishing needs npm 11.5.1 or newer; the pinned Node ships it.
+      - name: Check npm version
+        run: |
+          set -euo pipefail
+          version=$(npm -v)
+          if ! node -e '
+            const [major, minor, patch] = process.argv[1].split(".").map(Number);
+            const newer = major > 11 || (major === 11 && (minor > 5 || (minor === 5 && patch >= 1)));
+            process.exitCode = newer ? 0 : 1;
+          ' "${version}"; then
+            echo "::error::Trusted publishing needs npm 11.5.1 or newer, found ${version}"
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: core-package
+          path: core-package
+      - name: Publish when the version is new
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          # The leading ./ makes it a file for npm: without it npm reads
+          # "a/b" as the GitHub repository a/b and publishes that instead.
+          tarballs=(./core-package/*.tgz)
+          if [ "${#tarballs[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one package tarball, found ${#tarballs[@]}"
+            exit 1
+          fi
+          tarball=${tarballs[0]}
+          manifest=$(tar -xzOf "${tarball}" package/package.json)
+          name=$(printf '%s' "${manifest}" | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).name")
+          version=$(printf '%s' "${manifest}" | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).version")
+          if npm view "${name}@${version}" version >/dev/null 2>&1; then
+            echo "${name}@${version} is already published"
+            exit 0
+          fi
+          npm publish "${tarball}" --access public --provenance

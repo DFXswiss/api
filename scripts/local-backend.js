@@ -4,7 +4,8 @@ const http = require('http');
 
 const DEFAULT_BIND = '127.0.0.1';
 const DEFAULT_PORT = 3004;
-// Do not require server.js here: it exits when BACKEND_URL is missing.
+// Do not require the production code here: its boot exits when BACKEND_URL
+// is missing. test/local-start.test.js pins this list to CACHE_PREFIXES.
 const PREFIXES = [
   '/v1/asset',
   '/v1/fiat',

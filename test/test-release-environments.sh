@@ -308,6 +308,8 @@ check_image() {
   grep -Fq "\"\${REF}\" != \"refs/heads/${branch}\"" "$wf_dir/$file" || fail "image_workflows: $file must refuse refs other than ${branch}"
   grep -Fq "The ${tag} tag publishes only from refs/heads/${branch}" "$wf_dir/$file" || fail "image_workflows: $file refusal message missing"
   grep -Fq "TAG: ${tag}" "$wf_dir/$file" || fail "image_workflows: $file must publish the ${tag} tag"
+  [ "$(grep -cFx '          build-args: GIT_COMMIT=${{ github.sha }}' "$wf_dir/$file")" -eq 1 ] || fail "image_workflows: $file must pass github.sha as GIT_COMMIT"
+  [ "$(grep -cFx '          labels: org.opencontainers.image.revision=${{ github.sha }}' "$wf_dir/$file")" -eq 1 ] || fail "image_workflows: $file must label the image with github.sha"
   if grep -E '^    environment:' "$wf_dir/$file" | grep -Fvxq "    environment: ${envname}"; then
     fail "image_workflows: $file names another environment"
   fi

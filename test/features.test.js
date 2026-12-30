@@ -1,17 +1,18 @@
 'use strict';
 
-// Pins for the versioned feature configuration (features.js and
-// config/features/*.json) and for its selection at boot in server.js.
+// Pins for the versioned feature configuration (src/feature/features.ts and
+// config/features/*.json) and for its selection at boot in src/main.ts.
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { dist, mainJs } = require('./support/front-api');
 const { isDeepStrictEqual } = require('util');
 
 const repoRoot = path.join(__dirname, '..');
-const serverJs = path.join(repoRoot, 'server.js');
-const features = require('../features.js');
+const features = dist('feature/features.js');
+const { FeatureService } = dist('feature/feature.service.js');
 
 function fail(msg) {
   console.error('FAIL: feature_config:', msg);
@@ -45,7 +46,7 @@ const {
 } = features;
 
 // The environments and the files that hold them.
-if (!sameJson(FEATURE_ENVIRONMENTS, ['loc', 'dev', 'stg', 'prd'])) fail('environments must be loc, dev, stg, prd');
+if (!sameJson(FEATURE_ENVIRONMENTS, ['loc', 'dev', 'stg', 'prd', 'test'])) fail('environments must be loc, dev, stg, prd, test');
 if (FEATURE_CONFIG_DIR !== path.join(repoRoot, 'config', 'features')) fail('config dir must be config/features');
 if (featureFilePath('prd') !== path.join(repoRoot, 'config', 'features', 'prd.json')) fail('default file path');
 const files = fs.readdirSync(FEATURE_CONFIG_DIR).sort();
@@ -53,12 +54,12 @@ if (!sameJson(files, FEATURE_ENVIRONMENTS.map((env) => env + '.json').sort())) {
   fail('config/features must hold exactly one file per environment, got ' + files.join(', '));
 }
 
-// Staging equals Production (decided by the owner on 2026-12-14): stg.json and
-// prd.json are identical in every switch, at every commit of every branch; a
-// difference is a bug. The raw parsed files are compared, not only the keys of
+// Staging equals Production, as the A38 method defines it
+// (https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#feature-switches):
+// stg.json against prd.json. The raw parsed files are compared, not only the keys of
 // FEATURES, so a key in one file only and a switch added later are covered
-// without editing this test. There is no allowlist and no skip. loc.json and
-// dev.json are not compared.
+// without editing this test. There is no allowlist and no skip. loc.json,
+// dev.json and test.json are not compared.
 function featureFileDifferences(stg, prd) {
   const names = [...new Set([...Object.keys(stg), ...Object.keys(prd)])].sort();
   const differences = [];
@@ -93,7 +94,7 @@ function readRawFeatureFile(env) {
 const stgPrdDifferences = featureFileDifferences(readRawFeatureFile('stg'), readRawFeatureFile('prd'));
 if (stgPrdDifferences.length > 0) {
   fail(
-    'stg.json must equal prd.json in every switch (decided by the owner on 2026-12-14, no exception); differing switches: ' +
+    'stg.json must equal prd.json in every switch (CONTRIBUTING.md, Staging equals Production; no exception); differing switches: ' +
       stgPrdDifferences.join('; '),
   );
 }
@@ -103,8 +104,18 @@ const real = {};
 for (const env of FEATURE_ENVIRONMENTS) {
   real[env] = readFeatureConfig(env, FEATURES);
 }
+// test.json is the switch set of test harnesses: every feature is on, so an
+// E2E stack that selects FEATURE_ENV=test exercises every switched path. It is
+// never deployed and is not part of the Staging-equals-Production rule.
+if (!FEATURES.every((name) => real.test[name] === true)) fail('test.json must switch every feature on');
 if (!Array.isArray(FEATURES)) fail('FEATURES must be a list');
 if (new Set(FEATURES).size !== FEATURES.length) fail('FEATURES must not repeat a name');
+
+// The feature list: dbMasterData (database routes, src/db-read/) and
+// walletLoginMetrics (wallet login records, src/wallet-login-metrics/). Their
+// values per environment are not pinned here: switching one is the one-line
+// pull request of CONTRIBUTING.md, Switch changes, and needs no pin.
+if (!sameJson(FEATURES, ['dbMasterData', 'walletLoginMetrics'])) fail('FEATURES must be dbMasterData, walletLoginMetrics');
 
 // The file check: missing key, extra key, non-boolean, not an object.
 const list = ['alpha', 'beta'];
@@ -128,8 +139,8 @@ const empty = selectFeatureConfig('', list);
 if (empty.env !== null || !sameJson(empty.config, { alpha: false, beta: false })) fail('empty must select every feature off');
 const defaultUnset = selectFeatureConfig(undefined);
 if (defaultUnset.env !== null || !sameJson(defaultUnset.config, allFeaturesOff(FEATURES))) fail('unset with the real list');
-for (const bad of ['production', 'PRD', 'Prd', ' prd', 'test', 'local', 'staging', 'develop', '0', 'true']) {
-  throwsWith(() => selectFeatureConfig(bad), 'FEATURE_ENV must be one of loc, dev, stg, prd', 'unknown environment ' + JSON.stringify(bad));
+for (const bad of ['production', 'PRD', 'Prd', ' prd', 'TEST', 'tst', 'tests', 'local', 'staging', 'develop', '0', 'true']) {
+  throwsWith(() => selectFeatureConfig(bad), 'FEATURE_ENV must be one of loc, dev, stg, prd, test', 'unknown environment ' + JSON.stringify(bad));
 }
 for (const env of FEATURE_ENVIRONMENTS) {
   const sel = selectFeatureConfig(env);
@@ -168,20 +179,31 @@ for (const name of FEATURES) {
 }
 throwsWith(() => isOnReal('not-a-feature'), 'unknown feature not-a-feature', 'accessor: unknown real name');
 
-// Boot: server.js selects once from FEATURE_ENV.
+// The service code reads switches through: the selection it was given, one
+// accessor, unknown names throw.
+const service = new FeatureService({ env: 'dev', config: { alpha: true } });
+if (service.featureEnv !== 'dev') fail('FeatureService must keep the selected environment');
+throwsWith(() => service.isFeatureEnabled('alpha'), 'unknown feature alpha', 'FeatureService: names outside FEATURES throw');
+
+// Boot: src/main.ts selects once from FEATURE_ENV.
 function boot(featureEnv) {
-  const env = Object.assign({}, process.env, { BACKEND_URL: 'http://127.0.0.1:9', SQL_HOST: '' });
+  const env = Object.assign({}, process.env, { BACKEND_URL: 'http://127.0.0.1:9', SQL_HOST: '', PORT: '0', BIND: '127.0.0.1' });
   delete env.FEATURE_ENV;
+  delete env.FRONT_API_EXIT_AFTER_BOOT;
   if (featureEnv !== undefined) env.FEATURE_ENV = featureEnv;
   return spawnSync(
     process.execPath,
     [
       '-e',
-      `const s=require(${JSON.stringify(serverJs)});
-process.stdout.write('\\nFEATURE_ENV=' + JSON.stringify(s.FEATURE_ENV) + '\\n');
-process.exit(typeof s.isFeatureEnabled === 'function' ? 0 : 2);`,
+      `const { FeatureService } = require(${JSON.stringify(path.join(path.dirname(mainJs), 'feature', 'feature.service.js'))});
+require(${JSON.stringify(mainJs)}).bootstrap().then((app) => {
+  const s = app.get(FeatureService);
+  process.stdout.write('\\nFEATURE_ENV=' + JSON.stringify(s.featureEnv) + '\\n');
+  process.exit(typeof s.isFeatureEnabled === 'function' ? 0 : 2);
+});`,
     ],
-    { env, encoding: 'utf8', timeout: 5000 },
+    // The watchdog only replaces a hang of the job; a slow start never fails here.
+    { env, encoding: 'utf8', timeout: 30000 },
   );
 }
 
@@ -199,8 +221,8 @@ for (const env of FEATURE_ENVIRONMENTS) {
   if (!run.stdout.includes('FEATURE_ENV="' + env + '"')) fail('boot must select ' + env);
 }
 const bootBad = boot('production');
-if (bootBad.status === 0) fail('boot with an unknown FEATURE_ENV must stop');
-if (!bootBad.stderr.includes('feature config: FEATURE_ENV must be one of loc, dev, stg, prd; got "production"')) {
+if (bootBad.status !== 1) fail('boot with an unknown FEATURE_ENV must stop');
+if (!bootBad.stderr.includes('feature config: FEATURE_ENV must be one of loc, dev, stg, prd, test; got "production"')) {
   fail('boot with an unknown FEATURE_ENV must say why: ' + bootBad.stderr);
 }
 

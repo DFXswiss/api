@@ -22,13 +22,15 @@ The worker, a background process of the backend, executes each command once and 
 
 A client follows its command through two generic endpoints of this process, the same for every command. The status endpoint answers at once with the state `pending`, `done` or `failed`, an error code when the state is `failed`, and a reference to the resource the command concerns. The wait endpoint holds the request until the command has finished or its timeout ends, and then answers like the status endpoint. The data itself comes from the endpoint of that resource, not from the command.
 
-Events from outside, such as an incoming payment, a chain confirmation or an identification result, need no new mechanism. The client reads the status of the resource from this process.
+The finished command itself releases the wait endpoint: the database notifies this process when the result is stored. The endpoint never reads the status in a loop, and a client never asks the status endpoint at an interval.
 
-## One tenth of a second
+Events from outside, such as an incoming payment, a chain confirmation or an identification result, follow the [hard rule on events](../CONTRIBUTING.md#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based). The worker stores the new status, the database notifies this process at once, and this process passes the event on to the app over an open event stream, in less than one second from end to end. After a lost connection the app reconnects and catches up at once. The data itself comes from the endpoint of the resource.
 
-A customer call finishes within 100 ms. The call needs only this process and the database. It does not wait on the upstream for that answer.
+## The maximum response time
 
-A route that stays open while it waits for an event is allowed only as a wait endpoint under the wait-endpoint exception on the front page. It logs its waiting time and answers with the current status when its timeout ends, never with an error because the worker has not finished the command.
+A customer call finishes within the maximum response time of its endpoint, 500 ms by default ([response-time-rule.md](response-time-rule.md)). The call needs only this process and the database. It does not wait on the upstream for that answer.
+
+A route that stays open while it waits for an event is an endpoint with a row of its own whose maximum covers its documented wait. The reason in that row names this nature. It logs its waiting time and answers with the current status when its timeout ends, never with an error because the worker has not finished the command.
 
 ## When the backend or the worker is down
 

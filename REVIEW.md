@@ -1,41 +1,49 @@
 # Review
 
-**Wait-endpoint exception:** API endpoints whose purpose is to wait for an event or status change (including long polling) are exempt from the 100ms response deadline. Their HTTP request may remain open for that wait; it must not be cut off at 100ms or fail review or CI solely because of that duration. This exception applies to the response-deadline rules throughout this document. Every individual wait request must be logged with its actual waiting duration; the response-deadline exception does not remove this documentation duty. All other quality requirements remain applicable. It does not permit forwarding a known endpoint. This is a rule clarification; implementing wait endpoints is separate work.
+**Waiting endpoints:** An API endpoint whose purpose is to wait for an event or status change (including long polling) is an endpoint with a row of its own in [docs/response-times.csv](docs/response-times.csv): its maximum response time covers its documented wait (its timeout), and the reason in that row names this nature. Its HTTP request may remain open for that wait and is not cut before its maximum. No endpoint is exempt from a maximum. Every individual wait request must be logged with its actual waiting duration. All other quality requirements remain applicable, and a known endpoint is not forwarded because it waits. Implementing such endpoints is separate work.
 
 This is the contract for a standard pull-request review in this repository. It
 is not a second copy of [CONTRIBUTING.md](CONTRIBUTING.md). Each item is pass
 or fail. Any fail keeps the pull request as a draft or on changes requested.
 
+**Blocking in every review:** an event that the user sees and that arrives by a
+timer or by polling instead of by an event (item 14).
+
 ## 1. CONTRIBUTING.md applied fully and correctly
 
-Every applicable rule in CONTRIBUTING.md is checked against the diff. A
-declared deviation names the rule and the reason; an undeclared deviation is
-fail. Declared is not granted — only the reviewer grants, in writing on the
-pull request.
+Every applicable rule in CONTRIBUTING.md is checked against the diff.
+Deviations are judged by rule 1 of the
+[pull request quality rules](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#pull-request-quality-rules)
+of the A38 method.
 
-This item includes the EN/DE PR-body form and GitHub-verified commits.
+This item includes the EN/DE PR-body form and GitHub-verified commits. A
+missing `EN:` or `DE:` block is no fail and no finding: the task that owns the
+pull request adds it on the spot, before the pull request is ready.
 
 ## 2. Required CI green on the head SHA
 
 Job `test` is `success` on **exactly this** SHA. That job includes the 100%
 coverage gate (`c8 --check-coverage` on all four metrics), the offered-route
-catalog check (`test/test-offered-routes.sh`), and the 100ms response
-deadline on known routes. A coverage miss, catalog miss, or a known-route
-helper round-trip over 100ms is a red job, not a review note.
+catalog check (`test/test-offered-routes.sh`), and the pins of the
+response deadline on known routes. A coverage miss or a catalog miss is a red
+job, not a review note. No test fails for the time a request took; the
+measurement of the response times alone judges that (item 13).
 
-- `skipped` and a missing `test` check do not count as green. By the CI start
-  rule (CONTRIBUTING.md, no CI before Review 1) a pull request starts no `test`
-  run itself until a Review 1 comment names its current head (a draft also needs the
-  label `ci`). Check runs belong to the commit, so its head may already show a
+- `skipped` and a missing `test` check do not count as green. When a pull
+  request gets its `test` run says CONTRIBUTING.md, CI start rule.
+  Check runs belong to the commit, so its head may already show a
   `test` check of another run of the same commit; that does not count. Green means a real `success` run of `test` on the head as its
-  newest `test` check, dispatched by the gate `ci after review 1` or started
-  by a person for that head. A `test` that failed in its first step because
-  its branch moved after the gate's check is red, not a defect of the change:
-  that head needs its own Review 1 comment. A pull request held Ready whose newest `test` check is skipped must not be merged.
-  It first gets a Review 1 comment for its head (or a person's dispatch of
+  newest `test` check, dispatched by the Hub of agent.dfx.swiss or started
+  by a person for that head. The pull request shows it as the commit status
+  `test (workflow_dispatch)`. A `test` that failed in its first step because
+  its branch moved after the Hub's check is red, not a defect of the change:
+  that head needs its own dispatch. A pull request held Ready whose newest `test` check is skipped must not be merged.
+  It first gets a Review 1 record for its head (or a person's dispatch of
   `test` for that head) and a real `success` run.
-  A release pull request runs `test` on its head once a person approved its
-  held runs; it is not merged before that run is `success`.
+  A release pull request runs `test` on its head only after an event of a
+  person (close and reopen, or a person's commit): the bot opens it with
+  `GITHUB_TOKEN`, whose events start no run. It is not merged before that
+  run is `success`.
 - `cancelled` is not a test failure and also not evidence.
 - Image jobs (`front-api DEV` / `front-api STG` / `front-api PRD`) run on push
   to a branch, not on feature pull requests. They are not a gate for PRs into
@@ -46,13 +54,16 @@ helper round-trip over 100ms is a red job, not a review note.
   `staging`.
 - Job `Release source branch` must be `success` on PRs into `staging` and
   `main`.
+- For a release PR into `main` (stage 3 of the A38 test and review protocol,
+  CONTRIBUTING.md): the check run `release gate` must be `success` on
+  exactly its head. In progress (pending), failure or absent is not green;
+  the check runs `release gate / <item>` name the item that is missing.
 
 ## 3. Target branch and release path
 
-Feature pull requests target `develop`. A pull request into `staging` is
-valid only when the head is this repository's `develop`, one into `main` only
-when the head is this repository's `staging`, and each only as the automatic
-release PR. A manually opened PR into `staging` or `main` is fail — that part
+The target branch and who opens a release pull request follow the A38 method
+([Branch flow](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#branch-flow)).
+A manually opened PR into `staging` or `main` is fail — that part
 is a reviewer check, not CI. Job `Release source branch` enforces only that
 the head is the previous branch of the release path in this repository (not a
 fork), for `main` that `staging` carries no non-merge commit outside
@@ -73,24 +84,22 @@ repository hygiene rule in CONTRIBUTING.md.
 
 ## 6. Tests cover the change
 
-New or changed branches in `server.js` (503 vs 200, cache hit/miss, allowlist,
-timeout, 100ms deadline on known routes, unknown forwarding, poller gate) have a pin in `test/test-server.sh`. Workflow-gate
+New or changed branches in `src/` (503 vs 200, cache hit/miss, allowlist,
+timeout, deadline on known routes, unknown forwarding, poller gate) have a pin in `test/test-server.sh`. Workflow-gate
 changes have a pin in `test/test-release-source-branch.sh`. Automatic
 release-PR changes have a pin in `test/test-auto-release-pr.sh`.
-A38 guard workflow changes have a pin in `test/test-a38-guard.sh`.
+CI workflow, CI start rule and A38 manifest changes have a pin in `test/test-a38-guard.sh`.
 Changes to the image workflows, which jobs read publishing secrets, their
 environments or their branch checks have a pin in
 `test/test-release-environments.sh`.
 A change to which requests are answered here versus forwarded updates the
 expected rule in `test/routing-matrix.test.js`.
-Green CI without a pin for a behaviour change is fail. Every production `*.js` file
-must report 100% statements, branches, functions and lines; a new script
-under the coverage include that is untested fails CI.
+Green CI without a pin for a behaviour change is fail. Every production `*.ts` file
+in `src/` must report 100% statements, branches, functions and lines; a new
+file under the coverage include that is untested fails CI.
 Feature configuration changes (a switch added or removed, its selection) have
-a pin in `test/features.test.js`, and a new feature has tests for both
-positions of its switch. Switching an existing switch on or off needs no pin;
-a new test must not copy the value of a switch per environment
-(CONTRIBUTING.md, Switch changes).
+a pin in `test/features.test.js`. What else tests check of a switch follows the
+A38 method (CONTRIBUTING.md, Switch changes).
 
 ## 7. Secrets and boot config
 
@@ -121,13 +130,9 @@ keeps its `environment:` (`production` / `staging` / `development`) and its
 
 Only what the pull request claims. No drive-by cleanup that violates
 CONTRIBUTING.md or lands untested. A pull request that activates or
-deactivates a feature changes exactly the line of that switch in each
-`config/features/*.json` file the step needs and nothing else, and names the
-explicit order of a person (CONTRIBUTING.md, Switch changes). Review guards
-the value: check each changed line against that order. Until the cleanup of
-existing pins, it may also update a pin its CI would fail on, and nothing
-else; a position statement elsewhere that becomes stale is not a defect of
-that pull request.
+deactivates a feature follows CONTRIBUTING.md, Switch changes. Review guards
+the value: check each changed line of `config/features/*.json` against the
+order of a person that the pull request names.
 
 ## 10. Outward behaviour of this layer
 
@@ -138,7 +143,10 @@ it is said in the PR body, a pin is present, and the swagger allowlist matches.
 
 [offered-routes.json](offered-routes.json) lists every path this process
 answers itself. Each row has `usedIn` and `e2e`. A pointer is either a
-public repo + file, or `unidentified: true` plus a note. CI already fails
+public repo + file (`repo` + `path` on the default branch, `repo` +
+`branch` + `path`, or `repo` + `pullRequest` + `path` for the head of that
+pull request, also from a fork; never both `branch` and `pullRequest`), or
+`unidentified: true` plus a note. CI already fails
 when a served path has no row or a row has empty fields. That is not
 enough to merge.
 
@@ -168,31 +176,72 @@ Any fail on this item keeps the pull request as a draft or on changes
 requested. There is no "follow-up E2E" for a new or changed offered
 function unless the reviewer grants that in writing.
 
-## 12. Known routes: 100ms. Unknown routes: forwarded
+## 12. Known routes: the maximum of their endpoint. Unknown routes: forwarded
 
 This process knows a fixed listed set of local GET/HEAD routes (GET/HEAD `/`
 302 to swagger, version, fresh GET/HEAD cache, optional
 Postgres). Every **known**
-HTTP response must finish within 100ms. Fail if `MAX_RESPONSE_MS` is not 100,
-if `REQUEST_TIMEOUT_MS` can exceed 100 for background refresh, if the inbound
-budget is missing on a known route, if a listed route is forwarded or waits on
+HTTP response must finish within the maximum response time of its endpoint.
+Fail if `DEFAULT_MAX_RESPONSE_MS` is not 500 or the default is defined a second
+time, if `REQUEST_TIMEOUT_MS` can exceed it for background refresh, if the
+inbound deadline is missing on a known route or is not the maximum of its
+endpoint, if a listed route is forwarded or waits on
 `BACKEND_URL` on the request path, if a deadline miss on a known route does not
 emit an `ERROR` log, if the change adds a known path that cannot finish in
-100ms, or if a **known-route** test round-trip is allowed to take longer.
-Forwarding a listed route is a hard fail.
+its maximum. Forwarding a listed route is a hard fail.
 
 Fail if the code forwards a listed GET/HEAD (a listed prefix itself, `/`,
 `/version`, `/v1/statistic/status`, or a nested path known from the loaded
-swagger snapshot) that has no `Authorization` and no query string, or if it
-answers a request with `Authorization` or a query string from the local cache
-instead of forwarding it. Fail if a nested path under a listed prefix that this
+swagger snapshot) that has no non-empty `Authorization` and no query string, or if it
+answers a request with a non-empty `Authorization` or a query string from the
+local cache instead of forwarding it. An empty or whitespace-only
+`Authorization` counts as absent (the app's SDK sends an empty header for
+visitors without a session); fail if such a request is
+forwarded instead of answered locally. Fail if a nested path under a listed prefix that this
 process cannot fill (not in the loaded swagger snapshot) is answered `503`
 `not served` instead of being forwarded.
 
 Unknown routes (everything this process does not list) **must**
 be forwarded to `BACKEND_URL`. They are not endpoints of this process; they belong to the upstream HTTP backend.
-They have no 100ms rule. This
+They have no deadline here. This
 repository never names them. Fail if an unknown request is answered with
-`503` `not served` instead of being forwarded, if the 100ms budget is
+`503` `not served` instead of being forwarded, if a deadline is
 attached to the forward path, or if the diff names a route outside the
 known allowlist in docs, comments, catalog notes, or PR text.
+
+## 13. The maximum response time of every endpoint
+
+See [docs/response-time-rule.md](docs/response-time-rule.md). Fail if a change
+makes forwarding slower, if it adds or changes a listed route without figures
+that show every single request holds the maximum of its endpoint, or if it
+raises the default, exempts an endpoint, or explains a slow request with the
+test machine. Judge the reason of every maximum above the default
+(`max_reason` in `docs/response-times.csv`): fail if it does not follow from
+the nature of the endpoint, or says only that the endpoint is slow today.
+This item measures; it attaches no deadline to the forward path
+(item 12). The measurement of the response times (`scripts/response-times/`,
+`docs/response-times.csv`) alone judges a time: fail if a test or a heavy
+test run fails because a request or a statement took longer than a time
+bound, or if a row of `docs/test-results.csv` is red or ignored for such a
+time.
+
+## 14. Every event reaches the user in under one second, event-based
+
+The [hard rule](CONTRIBUTING.md#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based)
+of CONTRIBUTING.md. Ask of every diff: does it add or change a path by which
+an event that the user sees (a transaction, a status, a balance, a message, an
+approval, a changed answer of a listed route) reaches the system or the user,
+and is that path a cron job, a timer, a polling loop or the end of a time to
+live instead of an event? If yes, it is a blocking defect, also when the
+interval is short and when existing code does the same.
+
+Fail as well if the diff
+
+- holds back, buffers or cuts an event stream between the app and a service
+  behind this process, or hides from the client that it broke;
+- answers a reload only with what was stored last, without starting a real
+  comparison with the source;
+- adds a periodic comparison that is the only way to a change, or that does
+  not log what it finds as a defect of the event path;
+- relies on a source without events, and the pull request does not name the
+  source, the evidence, the fastest possible way and the owner's decision.
