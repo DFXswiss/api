@@ -96,7 +96,9 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          tarballs=(core-package/*.tgz)
+          # The leading ./ makes it a file for npm: without it npm reads
+          # "a/b" as the GitHub repository a/b and publishes that instead.
+          tarballs=(./core-package/*.tgz)
           if [ "${#tarballs[@]}" -ne 1 ]; then
             echo "::error::Expected exactly one package tarball, found ${#tarballs[@]}"
             exit 1
