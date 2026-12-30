@@ -255,6 +255,9 @@ describe('renewing the file', () => {
     refused(['GET /v1/b', '5000', '  '], /without a reason/);
     for (const text of ['one, two', 'a "quote"', 'two\nlines']) refused(['GET /v1/b', '5000', text], /a comma, a quote or a line break/);
     for (const max of ['0', '-1', '1.5', 'x']) refused(['GET /v1/b', max], /not a positive whole number/);
+    // Node.js runs a timer with a longer delay after 1 ms.
+    assert.match(set('GET /v1/b', '2147483647', 'waits').own, /,2147483647,waits\n/);
+    refused(['GET /v1/b', '2147483648', 'waits'], /above 2147483647 ms, the longest delay of a Node\.js timer/);
     refused(['GET /v1/c', '50'], /no row for GET \/v1\/c/);
     refused(['GET /v1/b'], /usage/);
     refused(['GET /v1/b', '5000', 'slow', 'x'], /usage/);

@@ -45,8 +45,9 @@ Here it means:
   endpoint gets its row there with the default. A maximum other than the default
   of an endpoint this process answers itself goes into
   `ENDPOINT_MAX_RESPONSE_MS` (`src/config/response-time.ts`) as well.
-  `check.js` is red for any row without a maximum, for one above the default
-  without a reason, and when the row and that table differ.
+  `check.js` is red, whatever a change touches, for any row without a valid
+  maximum, for one above the default without a reason, for an endpoint without
+  a row, and when the row and that table differ.
 - `node scripts/response-times/measure.js ['<endpoint>' ... | --base <commit>]`
   measures them after `npm run build`. The rows `ANY ...` go to a local
   upstream that answers at once, so their time holds only the route and the
