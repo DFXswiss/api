@@ -221,7 +221,7 @@ for (const env of FEATURE_ENVIRONMENTS) {
   if (!run.stdout.includes('FEATURE_ENV="' + env + '"')) fail('boot must select ' + env);
 }
 const bootBad = boot('production');
-if (bootBad.status === 0) fail('boot with an unknown FEATURE_ENV must stop');
+if (bootBad.status !== 1) fail('boot with an unknown FEATURE_ENV must stop');
 if (!bootBad.stderr.includes('feature config: FEATURE_ENV must be one of loc, dev, stg, prd, test; got "production"')) {
   fail('boot with an unknown FEATURE_ENV must say why: ' + bootBad.stderr);
 }
