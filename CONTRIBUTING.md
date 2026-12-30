@@ -694,9 +694,10 @@ This is the only place of this repository that says it, and it is a pointer:
 - The value of the organization's merge setting for this repository and a base branch is read on the page
   `/o/<org>/settings/merge-rules` of agent.dfx.swiss or with `agent-platform repo merge-rule list --org <org>`.
   No file of this repository repeats that value.
-- The list `one_review_authors` of `.github/pr-guard.json` waives no review on agent.dfx.swiss, neither for Ready nor for
-  a merge. Only the local command line tool `agent` acts on it: for a pull request opened by an account of the list, its
-  own task records and steps can go on without the second review.
+- The reviews of this repository are review records of agent.dfx.swiss. While these records decide, the list
+  `one_review_authors` of `.github/pr-guard.json` waives no review there, neither for Ready nor for a merge, and only the
+  local command line tool `agent` acts on it: for a pull request opened by an account of the list, its own task records
+  and steps can go on without the second review.
 
 ## Test and review protocol (A38)
 
