@@ -17,9 +17,8 @@ starts, including the runs of the release pull request it opens or updates. The
 No measured push is over budget, so no trigger changed. Staging is partial until the held runs of the release pull
 request into `main` are approved. The release pull request into `main` also runs `release gate verdict` of
 [release-gate-main.yml](../.github/workflows/release-gate-main.yml) (stage 3 of the release, CONTRIBUTING.md), which
-has no run yet: it checks out nothing and judges in well under a minute; while the gate is pending it cancels its own
-run, and its job fails after at most 300 more seconds if that cancel does not land (job limit 6 minutes). Measure the
-staging push again with its first run. Main is unknown until `core publish` runs on its first push to `main`. A pull request
+has no run yet: it checks out nothing and judges in well under a minute, also while the gate is pending (job limit 3
+minutes). Measure the staging push again with its first run. Main is unknown until `core publish` runs on its first push to `main`. A pull request
 into `develop` runs `test` only after Review 1 (131 and 156 s for the two dispatches on
 [#82](https://github.com/DFXswiss/front-api/pull/82)). A head that meets the CI start rule but has no `test` run since
 its Review 1 record is a blocker, not evidence (open for [#98](https://github.com/DFXswiss/front-api/pull/98)).
@@ -48,7 +47,7 @@ estimate for every event that starts `test`, no measurement. Its basis:
 | push to `main`                                       | test 147, reports 2 × 60, PRD 21                                             | 288   | `core publish`: 312                                        |
 
 The push to `staging` is the one event this estimate does not show to be within 600 s: `release gate verdict` may take
-longer than 22 s, up to its limit of 360 s when its run is not cancelled. With 10 s for each report job it has 222 s.
+longer than 22 s, up to its limit of 180 s. With 10 s for each report job it has 222 s.
 Measure this push first.
 
 ## Reproduce a total

@@ -6,6 +6,9 @@ This is the contract for a standard pull-request review in this repository. It
 is not a second copy of [CONTRIBUTING.md](CONTRIBUTING.md). Each item is pass
 or fail. Any fail keeps the pull request as a draft or on changes requested.
 
+**Blocking in every review:** an event that the user sees and that arrives by a
+timer or by polling instead of by an event (item 14).
+
 ## 1. CONTRIBUTING.md applied fully and correctly
 
 Every applicable rule in CONTRIBUTING.md is checked against the diff.
@@ -221,3 +224,24 @@ This item measures; it attaches no deadline to the forward path
 test run fails because a request or a statement took longer than a time
 bound, or if a row of `docs/test-results.csv` is red or ignored for such a
 time.
+
+## 14. Every event reaches the user in under one second, event-based
+
+The [hard rule](CONTRIBUTING.md#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based)
+of CONTRIBUTING.md. Ask of every diff: does it add or change a path by which
+an event that the user sees (a transaction, a status, a balance, a message, an
+approval, a changed answer of a listed route) reaches the system or the user,
+and is that path a cron job, a timer, a polling loop or the end of a time to
+live instead of an event? If yes, it is a blocking defect, also when the
+interval is short and when existing code does the same.
+
+Fail as well if the diff
+
+- holds back, buffers or cuts an event stream between the app and a service
+  behind this process, or hides from the client that it broke;
+- answers a reload only with what was stored last, without starting a real
+  comparison with the source;
+- adds a periodic comparison that is the only way to a change, or that does
+  not log what it finds as a defect of the event path;
+- relies on a source without events, and the pull request does not name the
+  source, the evidence, the fastest possible way and the owner's decision.

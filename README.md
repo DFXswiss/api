@@ -1,5 +1,7 @@
 # front-api
 
+> **Hard rule: every event reaches the user in under one second, event-based.** Whatever happens that concerns what the user sees is visible in the open app in less than 1 second after our systems can know of it, passed on by events from end to end and never by a cron job, a timer or a polling loop. The binding text is in [CONTRIBUTING.md](CONTRIBUTING.md#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based); a path that breaks it is a defect.
+
 **Waiting endpoints:** An API endpoint whose purpose is to wait for an event or status change (including long polling) is an endpoint with a row of its own in [docs/response-times.csv](docs/response-times.csv): its maximum response time covers its documented wait (its timeout), and the reason in that row names this nature. Its HTTP request may remain open for that wait and is not cut before its maximum. No endpoint is exempt from a maximum. Every individual wait request must be logged with its actual waiting duration. All other quality requirements remain applicable, and a known endpoint is not forwarded because it waits. Implementing such endpoints is separate work.
 
 Public HTTP layer in front of the DFX backend. Listed routes (`GET`/`HEAD /` 302 to swagger, `/version`, GET/HEAD cache, optional database routes for country/language) are completed locally within the maximum response time of their endpoint (500 ms by default), never forwarded, and never wait on `BACKEND_URL` for that client request. Background cache and swagger refresh may ping the upstream HTTP backend. Unlisted traffic is forwarded to the upstream HTTP backend and is **not** an endpoint of this process.
@@ -60,6 +62,12 @@ Only fresh cache hits are served for known GETs. The cache is filled in the
 background, not during a client request. After the TTL the next known GET
 is `503` `not served` until a background refresh succeeds — never an
 expired cache body, never a live backend wait on that request.
+
+Timers fill this cache today: every listed path once a minute, the swagger
+snapshot every 10 minutes. A change at the upstream therefore reaches the user
+only with the next refresh. This is a defect against the
+[hard rule on events](CONTRIBUTING.md#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based),
+not the intended design.
 
 Everything this process does not list is forwarded to `BACKEND_URL` with
 no deadline of this process: a forwarded request is never cut. It is still measured end to end here, against the
@@ -164,6 +172,11 @@ statement (`statement_timeout`). The
 database user needs `SELECT` on `country` and `language` only; nothing is
 written, synchronized or migrated.
 
+That a timer starts these reads, and not a change in the database, is a defect
+against the
+[hard rule on events](CONTRIBUTING.md#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based),
+not the intended design.
+
 The row order is the upstream's: it reads both tables without an order, so
 Postgres returns the rows in the order of a sequential scan, and the database
 routes issue the same unordered query. Against the same database (or a
@@ -204,7 +217,7 @@ Each publishing job names its environment and first runs `Check publish branch`,
 4. Delete `DOCKER_USERNAME`, `DOCKER_PASSWORD`, `DISPATCH_TOKEN` and `DISPATCH_REPO` from the repository secrets, and make sure no organization secret of the same names is available to this repository. A job without an environment, for example one in a pushed branch that removed `environment:`, then gets none of them.
 5. Branch protection: keep `develop`, `staging` and `main` behind pull-request rulesets and protect them against direct pushes and force pushes. `develop` takes changes only through pull requests with at least one required approval, so a push to it (which publishes `beta`) needs reviewed code. `staging` and `main` take changes only through the release pull requests, with `Release source branch` as a required check; no workflow pushes to them. A write collaborator can still run a workflow of their own branch with `contents: write` and `actions: write` (a `push` trigger for that branch, or a changed copy of a dispatchable workflow dispatched with `--ref` of their branch).
 6. Optional for `production`: add required reviewers and turn on "Prevent self-review".
-7. Release gate of `main` (stage 3 of the A38 test and review protocol, CONTRIBUTING.md): in the ruleset of `main`, rule "Require status checks to pass", add the check `release gate` (instead of the former `Release gate (main)`) with the expected source GitHub Actions, next to `Release source branch`. The workflow `release gate` (`release-gate-main.yml`) writes that check run, with one check run `release gate / <item>` per item, on the head of the release pull request; until it is required, the person who merges checks stage 3 on the head. Required as well: a ruleset "Require workflows to pass" for pull requests into `main` that pins `.github/workflows/release-gate-main.yml` and `.github/workflows/release-source-branch.yml` on the default branch (better at a reviewed commit SHA). The second one is needed because the gate's job is skipped for a pull request into `main` from any head other than this repository's `staging`, and a skipped required workflow counts as passed; `Release source branch` runs its one job on every pull request into `main` and fails such a head. Any account that can push a branch can add a workflow that writes a forged `release gate` check run or status with the source GitHub Actions; only the pinned required workflow's own result holds against that. Where that ruleset is not available, the gate does not hold against such a forgery and the person who merges checks stage 3 on the head. The results of the release review and the Cloudflare security review come from agent.dfx.swiss as commit statuses of its GitHub App (CONTRIBUTING.md, Release records); who may have them recorded is kept there, so this repository needs no variable for it. Without both the gate stays red.
+7. Release gate of `main` (stage 3 of the A38 test and review protocol, CONTRIBUTING.md): in the ruleset of `main`, rule "Require status checks to pass", add the check `release gate` (instead of the former `Release gate (main)`) with the expected source GitHub Actions, next to `Release source branch`. The workflow `release gate` (`release-gate-main.yml`) writes that check run, with one check run `release gate / <item>` per item, on the head of the release pull request; until it is required, the person who merges checks stage 3 on the head. Required as well: a ruleset "Require workflows to pass" for pull requests into `main` that pins `.github/workflows/release-source-branch.yml` on the default branch (better at a reviewed commit SHA); it runs its one job on every pull request into `main` and fails every head other than this repository's `staging`. Never require the job `release gate verdict` and never pin `.github/workflows/release-gate-main.yml` in such a ruleset: its job ends green while the gate is pending, so that rule would let the merge through; where a rule names either of them today, take it out. Any account that can push a branch can add a workflow that writes a forged `release gate` check run or status with the source GitHub Actions; no setting here holds against that, so the person who merges checks stage 3 on the head (CONTRIBUTING.md). The results of the release review and the Cloudflare security review come from agent.dfx.swiss as commit statuses of its GitHub App (CONTRIBUTING.md, Release records); who may have them recorded is kept there, so this repository needs no variable for it. Until both are recorded the gate stays pending; a failed one makes it red.
 
 Until steps 1 to 4 are done, a write collaborator can still start the PRD workflow from any branch with the repository secrets. Steps 1 to 5 together close the finding for `:latest` only once `stg` and `beta` are published to repositories of their own, each with Docker Hub credentials that reach only its repository, and each environment has its own `DISPATCH_TOKEN` whose tags the infrastructure repository checks (step 3); until then the `staging` and `development` credentials can still overwrite `:latest` or announce it, and the limit of step 5 stays in any case.
 

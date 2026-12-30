@@ -282,14 +282,18 @@ for named in "$gate_wf" "$contrib" "$repo_root/README.md" "$manifest"; do
   fi
 done
 [ "$(grep -Fxc -- "          RECORDER='dfx-agent[bot]'" "$gate_wf")" = "2" ] || fail "release_gate_main: the records must be those of dfx-agent[bot], in the script of each of the two jobs"
-grep -Fq 'Without a passed record of both reviews on the head the check run `release gate` is red.' "$contrib" || fail "release_gate_main: CONTRIBUTING must say the gate is red without the records"
+grep -Fq 'Without a passed record of both reviews on the head the check run `release gate` is never `success`: a missing record keeps it pending, a failed one makes it red.' "$contrib" || fail "release_gate_main: CONTRIBUTING must say the gate never passes without the records"
 grep -Fq 'Admin settings, all required:' "$contrib" || fail "release_gate_main: CONTRIBUTING must name the required admin settings"
-# A pull request into main from another head skips the gate job, and a
-# skipped required workflow counts as passed: Release source branch, a job
-# without job-level condition that fails every other head, is the second
-# required workflow, named in CONTRIBUTING and README.
-grep -Fq '`.github/workflows/release-source-branch.yml`: its one job has no' "$contrib" || fail "release_gate_main: CONTRIBUTING must name Release source branch as the second required workflow"
-grep -Fq 'pins `.github/workflows/release-gate-main.yml` and `.github/workflows/release-source-branch.yml`' "$repo_root/README.md" || fail "release_gate_main: README step 7 must pin both required workflows"
+# The verdict job ends green while the gate is pending and is skipped for a
+# pull request into main from another head, so neither the job nor its file may
+# be required: the check run is the only verdict. Release source branch, a job
+# without job-level condition that fails every other head, is the one required
+# workflow, named in CONTRIBUTING and README.
+grep -Fq '`.github/workflows/release-source-branch.yml`: its one job has no' "$contrib" || fail "release_gate_main: CONTRIBUTING must name Release source branch as the required workflow"
+grep -Fq '**A green job is no verdict.**' "$contrib" || fail "release_gate_main: CONTRIBUTING must say a green job of the gate is no verdict"
+grep -Fq '3. No rule requires a job of `release-gate-main.yml`, and no ruleset "Require' "$contrib" || fail "release_gate_main: CONTRIBUTING must forbid requiring the gate's workflow or job"
+grep -Fq 'that pins `.github/workflows/release-source-branch.yml` on the default branch' "$repo_root/README.md" || fail "release_gate_main: README step 7 must pin Release source branch as the required workflow"
+grep -Fq 'never pin `.github/workflows/release-gate-main.yml` in such a ruleset' "$repo_root/README.md" || fail "release_gate_main: README step 7 must forbid pinning the gate's workflow"
 rs_if=$(cd "$repo_root" && node -e 'const Y=require("yaml");const w=Y.parse(require("fs").readFileSync(".github/workflows/release-source-branch.yml","utf8"));process.stdout.write(String(Object.values(w.jobs).length === 1 && !("if" in w.jobs["release-source"])))')
 [ "$rs_if" = "true" ] || fail "release_gate_main: release-source-branch.yml must have exactly one job without a job-level if (it fails every pull request into main from another head)"
 # The mitigation of a crafted pull request into main on the release head's

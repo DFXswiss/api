@@ -6,6 +6,42 @@ commands, checks, workflows, lists and its deviations from the method.
 
 **Waiting endpoints:** An API endpoint whose purpose is to wait for an event or status change (including long polling) is an endpoint with a row of its own in [docs/response-times.csv](docs/response-times.csv): its maximum response time covers its documented wait (its timeout), and the reason in that row names this nature. Its HTTP request may remain open for that wait and is not cut before its maximum. No endpoint is exempt from a maximum. Every individual wait request must be logged with its actual waiting duration. All other quality requirements remain applicable, and a known endpoint is not forwarded because it waits. Implementing such endpoints is separate work.
 
+## Hard rule: every event reaches the user in under one second, event-based
+
+This rule is binding for every change in this repository. It has no silent exceptions.
+
+1. **Instant experience.** Whatever happens that concerns what the user sees (a transaction, a new status of a
+   transaction, a balance, a message, an approval) is visible in the open app in less than 1 second after our systems
+   can know of it.
+2. **Event-based from end to end.** The source reports the event (subscription, stream, webhook, database
+   notification), the service passes it on at once, and the app receives it over an open connection (for example
+   server-sent events or a WebSocket) and shows it.
+3. **Forbidden.** A cron job, a timer or a polling loop is never the way a real event, such as a new transaction or a
+   status change, reaches the system or the user. A comparison once a minute is never good enough, and neither is a
+   shorter interval chosen in place of an available event.
+4. **Reload is a real comparison.** The user can ask for the current state at any time. Reload triggers a real
+   comparison with the source at once, not only a read of what was stored last, and shows that it is running until the
+   result is there.
+5. **Reconnect and catch up.** A lost connection reconnects by itself and catches up on what was missed at once.
+6. **A periodic comparison is only a safety net.** It may exist only in addition, to find events that were lost. It
+   never replaces the event path, a user never depends on it, and every event it finds is logged as a defect of the
+   event path.
+7. **A source without events is no silent exception.** When a source demonstrably offers no events, the pull request
+   names the source, the evidence and the fastest possible way, and the owner decides before the merge.
+8. **Existing violations are defects.** Existing code that breaks this rule is a defect to be repaired, not a
+   precedent. A new or changed path that breaks it is a blocking defect in every review.
+
+**What this means in this repository.** This process is the API the app talks to and the layer in front of the services
+behind it. It subscribes to the sources of its own answers (the upstream HTTP backend for its cache, the database for
+the database routes) and renews an answer when its source reports a change. An event stream between the app and a
+service behind this process passes through event by event, never held back; when it breaks, the client learns it at
+once, so that the app reconnects and catches up. An endpoint that waits for an event is released by that event, never
+by a timer that looks again. A reload starts the real comparison at once, off the request path of a listed route, and
+the app learns that it runs and how it ended. The existing rules on response times, on the authority of the app and on
+allowed connections stay in force: the app opens an event stream only through the API it may use, a listed request
+never waits on `BACKEND_URL`, and a stream is judged by its opening
+([docs/response-time-rule.md](docs/response-time-rule.md), item 4).
+
 ## Affected tests and response times
 
 The rule is defined once, in DFXswiss/agent:
@@ -319,7 +355,7 @@ Each workflow and its decision:
 | `Auto Release PR` (`auto-release-pr.yaml`), control | never (push to `develop`/`staging`, dispatch) | runs on a push to `develop` or `staging` and by hand; no pull request event |
 | `front-api DEV` / `STG` / `PRD`, deploy | never (push, dispatch) | runs on a push to its branch and by hand; `DEV` and `PRD` have no group, so every run goes to its end; `STG` queues in its group `front-api-stg`: no run in progress is cancelled, a newer run (push or dispatch) replaces a still waiting run, and the last run of the group publishes its commit; a dispatch from a ref other than `staging` fails its branch check, so the workflow is then run again on `staging` |
 | `core publish` (`core-publish.yaml`), deploy | never (push, dispatch) | runs on every push to `main` (no paths filter) and by hand; `build` then `publish`, which publishes the shared core package only when its version is new and refuses every branch except `main`; no group, so every run goes to its end |
-| `release gate` (`release-gate-main.yml`), control | the release pull request `staging` → `main` (opened, synchronize, reopened; its verdict job); by hand from the default branch (its gate job); no comment and no schedule | job `if:` skips every other pull request and branch of a dispatch, except a case variant (GitHub compares the condition without case: a branch `Staging` into `main`, or `staging` into `Main`), whose `pull_request` run fails in the verdict step's case-sensitive release check and never ends green; it writes the check runs `release gate / <item>` and `release gate` on the head of a pull request into `main` only (Test and review protocol); it starts no run and reads none, and its job-level queue per pull request number never cancels a run in progress |
+| `release gate` (`release-gate-main.yml`), control | the release pull request `staging` → `main` (opened, synchronize, reopened; its verdict job); by hand from the default branch (its gate job); no comment and no schedule | job `if:` skips every other pull request and branch of a dispatch, except a case variant (GitHub compares the condition without case: a branch `Staging` into `main`, or `staging` into `Main`), whose `pull_request` run fails in the verdict step's case-sensitive release check and never ends green; it writes the check runs `release gate / <item>` and `release gate` on the head of a pull request into `main` only (Test and review protocol); it starts and cancels no run and reads none, and its verdict job ends green while the gate is pending, which is no verdict; its job-level queue per pull request number never cancels a run in progress |
 
 Light checks of this repository:
 
@@ -747,23 +783,25 @@ gate judges, and was created by the account `dfx-agent[bot]` of type `Bot`, as
 GitHub names its creator. No other account, no other App and no workflow of
 this repository can write a status with that creator; a status of anyone else
 neither passes nor blocks. Per name the newest such status decides (time, then
-id), so a new result replaces an older one: `success` passes; `failure`, any
-other state and no status at all are a failure of the item (`release gate /
-release review`, `release gate / Cloudflare security review`). A failed read of
+id), so a new result replaces an older one: `success` passes; `failure` and any
+other state are a failure of the item (`release gate / release review`,
+`release gate / Cloudflare security review`); no status yet leaves the item
+pending, because a review that is not recorded has not failed. A failed read of
 the statuses stops the evaluation, which fails the gate. The gate never prints
 the text of a status. No comment on the pull request is a record.
 
-Without a passed record of both reviews on the head the check run `release gate` is red.
+Without a passed record of both reviews on the head the check run `release gate` is never `success`: a missing record keeps it pending, a failed one makes it red.
 The gate does not judge the content of the reviews.
 
 **The release gate.** The workflow `release gate` (`release-gate-main.yml`)
 judges stage 3 on the head and writes one check run per item on that
 commit, `release gate / release
 review` (item 3) and `release gate / Cloudflare security review` (item 4),
-each `success` or `failure`, and the
+each `success`, `failure` or pending (a check run in progress), and the
 overall check run `release gate`, the required check: `success` only when
 every item is `success` and the head is this repository's `staging`,
-`failure` when any item fails (or the head is another one). Each check run links the run of the
+`failure` when any item fails (or the head is another one), pending
+otherwise. An item is pending until its record is there. Each check run links the run of the
 gate that wrote it (the first one with its text); its text is fixed, printable ASCII and at most 140 characters. The
 items are posted first and the overall check run last. An evaluation that
 stops before it judged posts the overall check run as `failure`. Its gate
@@ -788,10 +826,10 @@ green without judging once it runs: a closed pull request, or a case variant
 of the release pull request that passes the job condition (`Staging` into
 `main`, `staging` into `Main`, compared case-sensitively in the step), fails
 the job. A pull request into `main` from any other head does not run the
-verdict job at all: its job condition skips it, and GitHub counts a skipped
-required workflow as passed. Such a pull request is failed by the second
-required workflow, `Release source branch` (admin settings below), and it
-gets no check run `release gate`, so the required check stays missing. This
+verdict job at all: its job condition skips it, and a skipped job shows as
+passed. Such a pull request gets no check run `release gate`, so the required
+check stays missing, and the required workflow `Release source branch` (admin
+settings below) fails it. This
 also covers a crafted pull request into `main` whose head is the release
 head's commit under another branch name: its skipped gate run is green on
 that commit, but `Release source branch` runs on it too and fails on the
@@ -804,14 +842,19 @@ group `release-gate-main-pr-<number>`, which never cancels a run in
 progress; the gate job judges the pull request of its input `pr`, and the
 verdict job joins the same group. Items 1 and 2 stay with the required
 checks `test` and `Release source branch`.
-The verdict job ends the release pull request's own run (`pull_request`) by
-the overall state, so that run's result carries the verdict: green only on
-`success`, red on a `failure`. Such a run judges exactly
+The verdict job ends the release pull request's own run (`pull_request`) red
+on a `failure` and green otherwise, also while the gate is pending: an open
+item is no failed check, so the release pull request shows no red job for it.
+It does not cancel itself and does not wait; its log names the open items.
+**A green job is no verdict.** It says only that the run judged the head
+without a failure. The verdict is the check run `release gate` alone, which
+stays pending until every item holds and so keeps the merge out once it is
+required. Only that check run may be required on `main`, never the job
+`release gate verdict` and never a rule "Require workflows to pass" with
+this file. Such a run judges exactly
 the head of its event and fails without judging when the pull request has
 moved on (the run of the new head decides); manual runs end green and leave
-the verdict in the check runs. Once stage 3 holds, a
-person re-runs that failed `pull_request` run (Actions → the
-run → Re-run jobs) or a new head starts a new one.
+the verdict in the check runs.
 
 The release pull request has no such run by itself: the release automation
 opens it with `GITHUB_TOKEN`, and GitHub starts no workflow for an event
@@ -824,18 +867,19 @@ the release pull request into `main` is therefore:
    request and reopen it (`reopened`), or a new commit that a person brings
    to `staging` (`synchronize`). Editing its title or body does not do it:
    this gate starts on `pull_request` only for `opened`, `synchronize` and
-   `reopened` (`test/ci-start-rule.test.js` pins that set), and a workflow
-   that a ruleset requires runs only on those three types as well. The run
-   of that event judges the head; it fails while a review has no passed
-   record.
+   `reopened` (`test/ci-start-rule.test.js` pins that set). The run
+   of that event judges the head; it fails when a review has a failed record,
+   and ends green while a review only has no record yet. The check run
+   `release gate` is pending then.
 2. The records come in: the release
    review and the Cloudflare security review are recorded on agent.dfx.swiss.
    Nothing starts the gate on them: after the reviews are recorded, a person
    runs the gate by hand (`gh workflow run
-   release-gate-main.yml -f pr=<number>`) to update the check runs.
-3. A person re-runs that `pull_request` run (Actions → the run → Re-run
-   jobs), or closes and reopens the release pull request for a new one. Its
-   result is the verdict the required workflow of `main` reads.
+   release-gate-main.yml -f pr=<number>`) to update the check runs. The merge
+   needs the check run `release gate` as `success`.
+3. Only when the `pull_request` run ended red, a person also re-runs it
+   (Actions → the run → Re-run jobs), or closes and reopens the release pull
+   request for a new one, so no red job of an older state stays on the head.
 
 The same holds after every head the bot pushes: a person closes and reopens
 the release pull request to get a `pull_request` run of that head (only
@@ -848,8 +892,13 @@ run or status named `release gate` on the release head, and GitHub
 shows its source as GitHub Actions, the same as the real gate. The expected
 source GitHub Actions does not tell the two apart. Rule j of
 `test/ci-start-rule.test.js` and the default-branch-only dispatch bind only
-the reviewed files, never a branch's own workflow file. The check run alone
-therefore does not hold against a writer.
+the reviewed files, never a branch's own workflow file. The check run
+therefore does not hold against a writer, and the result of the verdict job
+is no substitute, because it is green for a pending head too. What holds is
+that a person merges into `main`: before the merge that person opens the link
+of the check run `release gate` on the head, checks that it is a run of
+`release-gate-main.yml` in this repository, and checks the items and the
+release records of the head themselves.
 
 Admin settings, all required:
 
@@ -860,54 +909,45 @@ Admin settings, all required:
    need not be required: the overall check run is success only when all of
    them are.
 2. A ruleset "Require workflows to pass" for pull requests into `main` of
-   this repository that pins two workflows on the default branch (better: at
-   a reviewed commit SHA, so a later change of `develop` does not change
-   them):
-   - `.github/workflows/release-gate-main.yml`: GitHub runs that pinned file
-     for the release pull request and blocks the merge until its run passed;
-     a branch's own workflow file cannot stand in for that result, because
-     GitHub runs the pinned file, not the branch's. Another run of the same
-     pinned file can, if GitHub matches required runs by commit (see "Crafted
-     pull request on the release head's commit" below). This is the setting
-     that makes the gate hold against a forged check run.
+   this repository that pins exactly one workflow on the default branch
+   (better: at a reviewed commit SHA, so a later change of `develop` does not
+   change it):
    - `.github/workflows/release-source-branch.yml`: its one job has no
      job-level condition and runs on every pull request into `main`, and its
      first step fails, case-sensitively and before any checkout, every head
-     other than this repository's `staging`. The gate's verdict job is skipped
-     for such a pull request, and a skipped required workflow counts as
-     passed; this second workflow is what fails it.
+     other than this repository's `staging`.
+3. No rule requires a job of `release-gate-main.yml`, and no ruleset "Require
+   workflows to pass" names that file. Its verdict job ends green while the
+   gate is pending and is skipped for any other head, so such a rule would
+   let a merge through that the gate still holds back. A rule that names the
+   file or the job today is taken out.
 
-Crafted pull request on the release head's commit (unverified GitHub
-behaviour): a person with write access opens a pull request into `main` from
-another branch that points at the same commit as the release head. The
-verdict job skips it, and that skipped, green run of `release-gate-main.yml` is on
-the same commit as the release pull request's failed verdict run. If "Require
-workflows to pass" matches required runs by commit rather than by pull
-request (not verified), the green run could stand in for the failed one. The
-mitigation in place: `release-source-branch.yml`, the second pinned required
-workflow, has no job-level condition, runs on that crafted pull request too
-and fails on the same commit (its head is not `staging`). So whichever run is
-newest on that commit, at least one required workflow on it is red, and the
-merge stays blocked. Only a fail-closed run of the gate on every pull request
-into `main` (a run of a few seconds, an exception to "no CI before Review 1"
-and therefore not made here) would close the case fully;
+Crafted pull request on the release head's commit: a person with write access
+opens a pull request into `main` from another branch that points at the same
+commit as the release head. Check runs belong to the commit, so it carries
+the same check run `release gate` as the release pull request, pending or
+failed as well, and never an earlier `success`. The verdict job skips it;
+that green run proves nothing, like every green run of this workflow.
+`release-source-branch.yml` has no job-level condition, runs on that crafted
+pull request too and fails (its head is not `staging`);
 `test/test-a38-guard.sh` checks the part this repository controls
 (`release-source-branch.yml` has one job without a job-level condition), and
 `test/ci-start-rule.test.js` fails a job-level condition there (mutation
 `release-source-job-if`).
 
 Re-runs and order: every run of the gate, the release pull request's own
-`pull_request` run, its re-run and the run of the pinned required workflow
-included, judges in the same job-level group `release-gate-main-pr-<number>`,
+`pull_request` run and its re-run included, judges in the same job-level group `release-gate-main-pr-<number>`,
 which never runs two judgements of one pull request at once. So no
 `pull_request` run can post a `success` over a newer `failure` of a manual
 run; each run judges the state at its own time and posts after the
 runs before it.
 
-Where the ruleset "Require workflows to pass" is not available (it is an
-organization ruleset, and not every GitHub plan offers it), the gate does not hold against
-a writer who forges the check run: the person who merges then checks stage 3
-on the head themselves, and the check run is only an aid.
+Even with all of these settings the gate does not hold against
+a writer who forges the check run ("Forging" above): the person who merges
+checks stage 3 on the head themselves. Where the ruleset "Require workflows to
+pass" is not available (it is an organization ruleset, and not every GitHub
+plan offers it), `Release source branch` is a required check only (README.md,
+Release environments, step 5).
 
 The records need no setting in this repository: the installation of the App
 DFX Agent covers it with the permission to write commit statuses, and who may
@@ -915,19 +955,20 @@ have a review recorded is changed on agent.dfx.swiss.
 
 Limits of the gate:
 
-- After the verdict: once the required workflow's `pull_request` run has
-  passed, later records change only the check run
-  `release gate`, which is forgeable; the passed required run stays
-  passed. The person who merges checks that check run on the head at merge
-  time, or closes and reopens the release pull request for a fresh required
-  run.
+- The verdict job: a green run of it may stand for a pending gate and stays
+  green whatever later records say. The person who
+  merges reads the check run `release gate` on the head at merge time, never
+  the job.
+- Pending check runs (unverified GitHub behaviour): a pending item is a
+  check run in progress written with `GITHUB_TOKEN`; the gate replaces it by a
+  newer check run of the same name, and GitHub shows the newest one.
 - Records: write access to this repository forges no record, since GitHub names
   the creator of a status and only the platform's App carries the name
   `dfx-agent[bot]`. It can still forge the check run `release gate` itself
   (above). Whoever can act as that App can write a record; the gate trusts it.
 - A record that comes late: the platform writes a result to GitHub shortly
   after the review finished and tries again when GitHub does not take it.
-  Until the status is there, the item fails.
+  Until the status is there, the item is pending.
 - Staleness: a `success` stays on its head until the gate runs again: a
   manual run, or a `pull_request` run after a person closes and reopens the
   release pull request. No status, comment or schedule
@@ -938,8 +979,7 @@ Limits of the gate:
   posts nothing, so the previous verdict of that head stays until the next
   judgement (a manual run, or the run after a close and reopen).
   An error the script sees posts the overall check run as `failure`. The
-  required workflow's own `pull_request` run still fails when its runner
-  dies.
+  job itself is red when its runner dies.
 
 Where two rules meet (each kept):
 
@@ -1043,7 +1083,10 @@ Missing any applicable item = changes requested.
 - A listed client request must **never wait** on `BACKEND_URL`. A cache miss
   or missing database row is `503` `not served`
   immediately. Background refresh may ping `BACKEND_URL` off the request path
-  and must not delay the response. GET/HEAD `/` is local `302` `Location: swagger`
+  and must not delay the response. That a timer starts this refresh, and not a
+  change reported by the upstream, is a defect against the
+  [hard rule on events](#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based).
+  GET/HEAD `/` is local `302` `Location: swagger`
   and is not a JSON cache root.
 - Listed GET/HEAD paths are exact `/`, `/version`, each `CACHE_PREFIXES`
   entry itself, and `/v1/statistic/status` (derived from the cached list
@@ -1139,7 +1182,10 @@ Missing any applicable item = changes requested.
   maximum of their endpoint by never touching the database on the request path: a request
   reads only the body of the last background read, which is at most
   `CACHE_TTL_MS` old, or gets `503` `not served` at once. Reads run only in
-  the background timer, one pass at a time; there is no read on a miss, no
+  the background, one pass at a time. Today a timer starts them; that is a
+  defect against the
+  [hard rule on events](#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based):
+  a change in the database has to start the read. There is no read on a miss, no
   await on the request path and no fallback to the upstream cache or to
   `BACKEND_URL`. Every connection is capped (acquire and
   `statement_timeout` at the default maximum of 500 ms, at most 4 connections),
