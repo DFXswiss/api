@@ -27,6 +27,23 @@ function fail(msg) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Waits for an event. The watchdog names an event that never comes; it only
+// replaces a hang of the job, so a slow run never fails here.
+const WATCHDOG_MS = 30000;
+async function until(check, what) {
+  const t0 = Date.now();
+  while (!check()) {
+    if (Date.now() - t0 > WATCHDOG_MS) fail('never happened: ' + what);
+    await sleep(5);
+  }
+}
+
+// The grace of every case that must end by the quiet window: far beyond the
+// case, so a slow run never reaches it. The log line tells which one ended it.
+const LONG_GRACE_MS = 60000;
+// The cases with this grace turn the idle close of Node's server off
+// (keepAliveTimeout 0), so only the shutdown can close an idle connection.
+
 function listen(srv, port) {
   return new Promise((resolve, reject) => {
     srv.once('error', reject);
@@ -41,17 +58,28 @@ async function freePort() {
   return port;
 }
 
-// Backend stub: /v1/slow answers after `slowMs`, /v1/hang never, rest at once.
-function backendStub(slowMs) {
+// Backend stub: /v1/slow answers when the test calls `srv.release()`, /v1/hang
+// never, the rest at once. `srv.held` and `srv.hanging` count the requests that
+// arrived there.
+function backendStub() {
+  const answers = [];
   const srv = http.createServer((req, res) => {
-    if (req.url === '/v1/hang') return;
     const answer = () => {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end('{"slow":true}');
     };
-    if (req.url === '/v1/slow') setTimeout(answer, slowMs);
-    else answer();
+    if (req.url === '/v1/hang') {
+      srv.hanging += 1;
+    } else if (req.url === '/v1/slow') {
+      answers.push(answer);
+      srv.held += 1;
+    } else {
+      answer();
+    }
   });
+  srv.held = 0;
+  srv.hanging = 0;
+  srv.release = () => answers.splice(0).forEach((answer) => answer());
   srv.keepAliveTimeout = 60000;
   return srv;
 }
@@ -124,14 +152,14 @@ function getHead(port, path) {
 }
 
 async function inProcess() {
-  const slow = backendStub(400);
+  const slow = backendStub();
   const backendPort = await listen(slow);
   const walletState = { upstreamClosed: false };
   const wallet = walletStub(walletState);
   const walletPort = await listen(wallet);
   process.env.BACKEND_URL = 'http://127.0.0.1:' + backendPort;
   process.env.WALLET_API_URL = 'http://127.0.0.1:' + walletPort;
-  process.env.SHUTDOWN_GRACE_MS = '3000';
+  process.env.SHUTDOWN_GRACE_MS = String(LONG_GRACE_MS);
   delete process.env.SQL_HOST;
   const lines = [];
   console.error = (...args) => lines.push(args.join(' '));
@@ -140,7 +168,7 @@ async function inProcess() {
   //    cleanly, an idle keep-alive connection is closed, timers stop, exit 0.
   //    The wallet login records are on, so their local answers are drained too.
   let s = await loadFrontApi({ featureSelection: { env: 'fixture', config: { walletLoginMetrics: true } } });
-  if (s.config.shutdownGraceMs !== 3000) fail('SHUTDOWN_GRACE_MS env');
+  if (s.config.shutdownGraceMs !== LONG_GRACE_MS) fail('SHUTDOWN_GRACE_MS env');
   let shutdown = s.app.get(ShutdownService);
   const refresh = s.app.get(CacheRefreshService);
   const probes = s.app.get(UpstreamStatusService);
@@ -152,6 +180,7 @@ async function inProcess() {
   const proc = new EventEmitter();
   shutdown.install(proc);
   if (JSON.stringify(SHUTDOWN_SIGNALS) !== '["SIGTERM","SIGINT"]') fail('signals');
+  s.server.keepAliveTimeout = 0;
   const port = await listen(s.server);
   const keepAlive = new http.Agent({ keepAlive: true });
   await get(port, '/version', keepAlive);
@@ -159,15 +188,19 @@ async function inProcess() {
   let idleClosed = false;
   idleSocket.on('close', () => (idleClosed = true));
   const inFlight = get(port, '/v1/slow');
+  let isStreaming = false;
   const stream = new Promise((resolve) => {
     http.get({ hostname: '127.0.0.1', port, path: '/v1/wallet/events', agent: false }, (res) => {
       let body = '';
-      res.on('data', (c) => (body += c));
+      res.on('data', (c) => {
+        body += c;
+        isStreaming = true;
+      });
       res.on('end', () => resolve({ complete: res.complete, body }));
       res.on('error', () => resolve({ complete: false, body }));
     });
   });
-  await sleep(150);
+  await until(() => slow.held === 1 && isStreaming, 'the slow request and the first event before the signal');
   proc.emit('SIGTERM');
   // The listener stays open: new requests during the drain are served, with Connection: close.
   const local = await getHead(port, '/version');
@@ -185,22 +218,25 @@ async function inProcess() {
   // An event stream that starts during the drain is ended as well.
   const lateStream = await getHead(port, '/v1/wallet/events');
   if (!lateStream.complete) fail('an event stream started during the drain must end at once: ' + JSON.stringify(lateStream));
-  const done = await inFlight;
-  const doneAt = Date.now();
-  if (done.status !== 200 || done.body !== '{"slow":true}' || !done.complete) fail('in-flight request must complete: ' + JSON.stringify(done));
+  // Longer than the quiet window: only the request in flight holds the exit.
+  await sleep(3 * SHUTDOWN_QUIET_MS);
   if (exits.length !== 0) fail('no exit while a request is in flight');
-  // The grace (3000 ms) ends the drain at the latest, so the wait needs no bound
-  // of its own. Lower bounds only: a test never fails because the run was slow.
-  // The log line below tells the quiet window from the grace.
-  while (exits.length === 0) await sleep(5);
-  if (exits.length !== 1 || exits[0].at - doneAt < 90) {
-    fail('exit must follow the quiet window after the last request: ' + JSON.stringify(exits) + ' done ' + doneAt);
+  // The last request ends after its release, so the quiet window starts after it.
+  const releasedAt = Date.now();
+  slow.release();
+  const done = await inFlight;
+  if (done.status !== 200 || done.body !== '{"slow":true}' || !done.complete) fail('in-flight request must complete: ' + JSON.stringify(done));
+  // Lower bounds only: a test never fails because the run was slow. The log line
+  // below tells the quiet window from the grace.
+  await until(() => exits.length > 0, 'the exit after the last request');
+  if (exits.length !== 1 || exits[0].at - releasedAt < SHUTDOWN_QUIET_MS) {
+    fail('exit must follow the quiet window after the last request: ' + JSON.stringify(exits) + ' released ' + releasedAt);
   }
-  if (!idleClosed) fail('an idle keep-alive connection must be closed');
-  if (!walletState.upstreamClosed) fail('the wallet upstream request must be closed');
+  await until(() => idleClosed, 'an idle keep-alive connection must be closed');
+  await until(() => walletState.upstreamClosed, 'the wallet upstream request must be closed');
   if (refresh.timers.length !== 0 || probes.timers.length !== 0) fail('background timers must stop');
   if (exits.length !== 1 || exits[0].code !== 0) fail('one exit 0 expected, got ' + JSON.stringify(exits));
-  if (!lines.some((l) => l.startsWith('shutdown: SIGTERM received, draining, grace 3000ms'))) fail('signal log line');
+  if (!lines.some((l) => l.startsWith('shutdown: SIGTERM received, draining, grace ' + LONG_GRACE_MS + 'ms'))) fail('signal log line');
   if (!lines.some((l) => l.includes('quiet, all requests finished') && l.includes('2 event stream(s) ended'))) fail('finish log line: ' + lines.join(' | '));
   if (SHUTDOWN_QUIET_MS !== 100) fail('quiet window must be 100 ms');
   // A second signal exits at once with 1.
@@ -218,12 +254,12 @@ async function inProcess() {
   shutdown.exit = (code) => exits.push({ code, at: Date.now() });
   const port2 = await listen(s.server);
   const hanging = get(port2, '/v1/hang');
-  await sleep(100);
+  await until(() => slow.hanging === 1, 'the request the backend never answers');
   const t0 = Date.now();
   shutdown.onSignal('SIGTERM');
   const cut = await hanging;
   if (!cut.error) fail('a request still open after the grace must be cut: ' + JSON.stringify(cut));
-  while (exits.length === 0) await sleep(5);
+  await until(() => exits.length > 0, 'the exit');
   if (exits.length !== 1 || exits[0].code !== 0) fail('grace expiry must exit 0 once: ' + JSON.stringify(exits));
   if (exits[0].at - t0 < 280) fail('grace expiry must exit after the grace: ' + (exits[0].at - t0) + 'ms');
   if (!lines.some((l) => l.includes('grace expired, open connections cut') && l.includes('0 event stream(s) ended'))) fail('grace log line');
@@ -233,19 +269,18 @@ async function inProcess() {
   //    window closes the listener and sends its request only afterwards (as a
   //    proxy does on its keep-alive pool). It gets a full response with
   //    Connection: close, and the process exits only after that connection ended.
-  process.env.SHUTDOWN_GRACE_MS = '3000';
+  process.env.SHUTDOWN_GRACE_MS = String(LONG_GRACE_MS);
   s = await loadFrontApi();
   shutdown = s.app.get(ShutdownService);
   exits.length = 0;
   shutdown.exit = (code) => exits.push({ code, at: Date.now() });
+  s.server.keepAliveTimeout = 0;
   const port3 = await listen(s.server);
+  const accepted3 = new Promise((resolve) => s.server.once('connection', resolve));
   const raw = net.connect(port3, '127.0.0.1');
-  await new Promise((resolve) => raw.once('connect', resolve));
-  await sleep(20);
+  await accepted3;
   shutdown.onSignal('SIGTERM');
-  // The quiet window closes the listener, so the wait needs no bound of its own.
-  while (s.server.listening) await sleep(5);
-  if (s.server.listening) fail('the listener must close after the quiet window');
+  await until(() => !s.server.listening, 'the listener must close after the quiet window');
   const lateNew = await get(port3, '/version');
   if (lateNew.error !== 'ECONNREFUSED') fail('a new connection after the quiet window must be refused: ' + JSON.stringify(lateNew));
   await sleep(150);
@@ -259,8 +294,7 @@ async function inProcess() {
   if (!rawData.startsWith('HTTP/1.1 200') || !/\r\nconnection: close\r\n/i.test(rawData) || !rawData.includes('"startedAt": ')) {
     fail('the late request must get a full response with Connection: close: ' + JSON.stringify(rawData.slice(0, 200)));
   }
-  // The grace (3000 ms) ends the drain at the latest, so the wait needs no bound of its own.
-  while (exits.length === 0) await sleep(5);
+  await until(() => exits.length > 0, 'the exit');
   if (exits.length !== 1 || exits[0].code !== 0 || exits[0].at < writeAt) fail('exit 0 only after the last connection was answered: ' + JSON.stringify(exits));
   await s.app.close();
 
@@ -295,9 +329,9 @@ async function inProcess() {
   const [pausedRes] = walletForward.streams.keys();
   while (!pausedRes.writableNeedDrain) await sleep(10);
   shutdown.onSignal('SIGTERM');
-  // The grace (300 ms) ends the drain, so the wait needs no bound of its own;
-  // the pause after the exit lets a wrong second count show in the log.
-  while (exits.length === 0) await sleep(5);
+  // The grace (300 ms) ends the drain; the pause after the exit lets a wrong
+  // second count show in the log.
+  await until(() => exits.length > 0, 'the exit');
   await sleep(100);
   if (exits.length !== 1 || exits[0].code !== 0) fail('a paused event stream must end in one exit 0: ' + JSON.stringify(exits));
   if (!lines.some((l) => l.includes('grace expired, open connections cut') && l.includes(', 1 event stream(s) ended'))) fail('a paused event stream must be counted once: ' + lines.join(' | '));
@@ -309,11 +343,12 @@ async function inProcess() {
 
   // 5. A connection whose request body ended only after its answer is idle: it
   //    is closed at once and does not hold the exit until the grace.
-  process.env.SHUTDOWN_GRACE_MS = '3000';
+  process.env.SHUTDOWN_GRACE_MS = String(LONG_GRACE_MS);
   s = await loadFrontApi();
   shutdown = s.app.get(ShutdownService);
   exits.length = 0;
   shutdown.exit = (code) => exits.push({ code, at: Date.now() });
+  s.server.keepAliveTimeout = 0;
   const port5 = await listen(s.server);
   const uploader = net.connect(port5, '127.0.0.1');
   uploader.on('error', () => {});
@@ -328,8 +363,8 @@ async function inProcess() {
   if (uploader.destroyed) fail('the connection must stay open after the rest of the body');
   lines.length = 0;
   shutdown.onSignal('SIGTERM');
-  while (exits.length === 0) await sleep(5);
-  // The quiet window, not the grace (3000 ms), must end it: told by the log line, not by a time.
+  await until(() => exits.length > 0, 'the exit');
+  // The quiet window, not the grace, must end it: told by the log line, not by a time.
   if (exits.length !== 1 || exits[0].code !== 0 || !lines.some((l) => l.includes('quiet, all requests finished'))) {
     fail('a body that ended after its answer must not hold the exit: ' + JSON.stringify(exits) + ' ' + lines.join(' | '));
   }
@@ -344,6 +379,7 @@ async function inProcess() {
   shutdown = s.app.get(ShutdownService);
   exits.length = 0;
   shutdown.exit = (code) => exits.push({ code, at: Date.now() });
+  s.server.keepAliveTimeout = 0;
   const port6 = await listen(s.server);
   const accepted6 = new Promise((resolve) => s.server.once('connection', resolve));
   const sender = net.connect({ port: port6, host: '127.0.0.1', allowHalfOpen: true });
@@ -387,9 +423,8 @@ async function inProcess() {
   if (!answered.startsWith('HTTP/1.1 200') || !/\r\nconnection: close\r\n/i.test(answered) || !answered.includes('{"slow":true}')) {
     fail('an early answer during the shutdown must arrive: ' + JSON.stringify(answered));
   }
-  // The grace (3000 ms) ends the drain at the latest, so the wait needs no bound of its own.
-  while (exits.length === 0) await sleep(5);
-  // The close after the rest of the body, not the grace (3000 ms), must end it: told by the log line.
+  await until(() => exits.length > 0, 'the exit');
+  // The close after the rest of the body, not the grace, must end it: told by the log line.
   if (exits.length !== 1 || exits[0].code !== 0 || !lines.some((l) => l.includes('quiet, all requests finished'))) {
     fail('the exit must follow the last connection: ' + JSON.stringify(exits) + ' ' + lines.join(' | '));
   }
@@ -408,7 +443,7 @@ function startMain(env) {
   child.out = '';
   child.stdout.on('data', (c) => (child.out += c));
   child.stderr.on('data', (c) => (child.out += c));
-  child.exited = new Promise((resolve) => child.on('exit', (code) => resolve({ code })));
+  child.exited = new Promise((resolve) => child.on('close', (code) => resolve({ code })));
   return new Promise((resolve, reject) => {
     const t = setInterval(() => {
       if (child.out.includes('front-api listening on')) {
@@ -416,38 +451,39 @@ function startMain(env) {
         resolve(child);
       }
     }, 10);
-    setTimeout(() => reject(new Error('main did not listen: ' + child.out)), 10000);
+    setTimeout(() => reject(new Error('main did not listen: ' + child.out)), WATCHDOG_MS);
   });
 }
 
 async function processLevel() {
-  const slow = backendStub(800);
+  const slow = backendStub();
   const backendPort = await listen(slow);
   const base = { BACKEND_URL: 'http://127.0.0.1:' + backendPort, BIND: '127.0.0.1', SQL_HOST: '', WALLET_API_URL: '', FRONT_API_EXIT_AFTER_BOOT: '' };
 
-  // SIGTERM during an in-flight 800 ms request: it completes, exit 0 well before the grace.
+  // SIGTERM during an in-flight request: it completes, exit 0 by the quiet window.
   let port = await freePort();
-  let child = await startMain({ ...base, PORT: String(port), SHUTDOWN_GRACE_MS: '5000' });
+  let child = await startMain({ ...base, PORT: String(port), SHUTDOWN_GRACE_MS: String(LONG_GRACE_MS) });
   const inFlight = get(port, '/v1/slow');
-  await sleep(150);
+  await until(() => slow.held === 1, 'process: the request in flight');
   child.kill('SIGTERM');
-  await sleep(100);
+  await until(() => child.out.includes('shutdown: SIGTERM received'), 'process: the drain after SIGTERM');
   const during = await getHead(port, '/v1/fast');
   if (during.status !== 200 || during.connection !== 'close') fail('process: a request during the drain must be served: ' + JSON.stringify(during));
+  slow.release();
   const got = await inFlight;
   const exited = await child.exited;
   if (got.status !== 200 || got.body !== '{"slow":true}') fail('process: in-flight request must complete: ' + JSON.stringify(got) + ' ' + child.out);
   if (exited.code !== 0) fail('process: exit code ' + exited.code + ' ' + child.out);
   if (!child.out.includes('quiet, all requests finished')) fail('process: the exit must follow the last request, not the grace: ' + child.out);
-  if (!child.out.includes('shutdown: SIGTERM received, draining, grace 5000ms')) fail('process: log ' + child.out);
+  if (!child.out.includes('shutdown: SIGTERM received, draining, grace ' + LONG_GRACE_MS + 'ms')) fail('process: log ' + child.out);
 
   // A second signal exits at once with 1, while a request still hangs.
   port = await freePort();
-  child = await startMain({ ...base, PORT: String(port), SHUTDOWN_GRACE_MS: '5000' });
+  child = await startMain({ ...base, PORT: String(port), SHUTDOWN_GRACE_MS: String(LONG_GRACE_MS) });
   const hang = get(port, '/v1/hang');
-  await sleep(150);
+  await until(() => slow.hanging === 1, 'process: the hanging request');
   child.kill('SIGTERM');
-  await sleep(100);
+  await until(() => child.out.includes('shutdown: SIGTERM received'), 'process: the drain before the second signal');
   child.kill('SIGINT');
   const second = await child.exited;
   await hang;

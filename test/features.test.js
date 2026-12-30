@@ -202,7 +202,8 @@ require(${JSON.stringify(mainJs)}).bootstrap().then((app) => {
   process.exit(typeof s.isFeatureEnabled === 'function' ? 0 : 2);
 });`,
     ],
-    { env, encoding: 'utf8', timeout: 5000 },
+    // The watchdog only replaces a hang of the job; a slow start never fails here.
+    { env, encoding: 'utf8', timeout: 30000 },
   );
 }
 
