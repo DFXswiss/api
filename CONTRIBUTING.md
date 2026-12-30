@@ -23,6 +23,10 @@ Here it means:
   line or the recorded timer, never with an upper bound on elapsed time. A
   watchdog of several seconds that names an event that never arrives (a
   stream event, a child process that hangs) only replaces a hang of the job.
+- A test that stops before its last check is no passed test. Node ends with
+  exit code 0 also in the middle of a check, so the light suites start each
+  script test with `bash test/run-test.sh '<its last line>' <command>`
+  (arm `runs_to_end` of `test/test-server.sh`).
 - The list of the endpoints is `docs/response-times.csv` with the entries in
   `docs/response-times/`. A renewed row is a new file there, so two pull
   requests that renew one row do not conflict
