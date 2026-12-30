@@ -29,8 +29,8 @@ function sameJson(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-// A software test never fails for the time a request took: the 100 ms rule is
-// judged only by the measurement of the response times (scripts/response-times/).
+// A software test never fails for the time a request took: the maximum response
+// time is judged only by the measurement of the response times (scripts/response-times/).
 function request(port, method, urlPath) {
   return new Promise((resolve, reject) => {
     const req = http.request({ hostname: '127.0.0.1', port, path: urlPath, method, agent: false }, (res) => {

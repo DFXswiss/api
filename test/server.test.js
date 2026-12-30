@@ -43,8 +43,8 @@ function close(srv) {
   });
 }
 
-// A software test never fails for the time a request took: the 100 ms rule is
-// judged only by the measurement of the response times (scripts/response-times/).
+// A software test never fails for the time a request took: the maximum response
+// time is judged only by the measurement of the response times (scripts/response-times/).
 function request(port, method, urlPath, body, headers) {
   return new Promise((resolve, reject) => {
     const payload =
@@ -188,7 +188,7 @@ function fakeRes() {
 // The upstream sends its next event only once the client has the one before, so
 // a forward that waits for a later event or the end never passes. How long head
 // and first event take is judged only by the measurement of the response times,
-// never by this test (docs/100-ms-rule.md).
+// never by this test (docs/response-time-rule.md).
 
 async function walletStreamChecks(frontPort) {
   const { isEventStream } = dist('wallet/wallet-forward.service.js');
@@ -782,7 +782,9 @@ async function main() {
     rejectUnserved,
     proxy,
     canWrite,
-    MAX_RESPONSE_MS,
+    DEFAULT_MAX_RESPONSE_MS,
+    ENDPOINT_MAX_RESPONSE_MS,
+    maxResponseMs,
     outboundTimeoutMs,
     setSwaggerSpec,
     getSwaggerSpec,
@@ -811,7 +813,8 @@ async function main() {
   } = s;
 
   if (maybeExitAfterBoot() !== false) fail('maybeExitAfterBoot off');
-  if (MAX_RESPONSE_MS !== 100) fail('MAX_RESPONSE_MS');
+  // The one place that repeats the number of the rule on purpose.
+  if (DEFAULT_MAX_RESPONSE_MS !== 500) fail('DEFAULT_MAX_RESPONSE_MS');
   const endedRes = fakeRes();
   endedRes.writableEnded = true;
   if (canWrite(endedRes)) fail('canWrite ended');
@@ -819,7 +822,7 @@ async function main() {
   deadRes.destroyed = true;
   if (canWrite(deadRes)) fail('canWrite destroyed');
   if (REQUEST_TIMEOUT_MS !== 50) fail('REQUEST_TIMEOUT_MS env');
-  if (REQUEST_TIMEOUT_MS > MAX_RESPONSE_MS) fail('REQUEST_TIMEOUT_MS cap');
+  if (REQUEST_TIMEOUT_MS > DEFAULT_MAX_RESPONSE_MS) fail('REQUEST_TIMEOUT_MS cap');
   if (s.config.requestTimeoutMs !== 50 || s.config.cacheTtlMs !== 2000) fail('REQUEST_TIMEOUT_MS / CACHE_TTL_MS config');
   // Runs a read that only the configured deadline can end.
   const endedByDeadline = async (what, run) => {
@@ -833,10 +836,8 @@ async function main() {
   // where a check is about the limit itself and sets the configured one.
   s.config.requestTimeoutMs = FAR_MS;
   s.config.cacheTtlMs = FAR_MS;
-  if (outboundTimeoutMs(0) !== 100 || outboundTimeoutMs(-1) !== 100 || outboundTimeoutMs('nope') !== 100) {
-    fail('outboundTimeoutMs invalid');
-  }
-  if (outboundTimeoutMs(50) !== 50 || outboundTimeoutMs(20000) !== 100) fail('outboundTimeoutMs cap');
+  if ([0, -1, 'nope'].some((raw) => outboundTimeoutMs(raw) !== DEFAULT_MAX_RESPONSE_MS)) fail('outboundTimeoutMs invalid');
+  if (outboundTimeoutMs(50) !== 50 || outboundTimeoutMs(20000) !== DEFAULT_MAX_RESPONSE_MS) fail('outboundTimeoutMs cap');
 
   if (orFallback('', 'x') !== 'x' || orFallback('a', 'x') !== 'a') fail('orFallback');
   if (orFallback(undefined, 'x') !== 'x' || orFallback(null, 'x') !== 'x') fail('orFallback nullish');
@@ -1619,6 +1620,28 @@ async function main() {
       fail('app query must reach the stub backend');
     }
 
+    // max_response: the deadline of a listed route is the maximum of its own
+    // endpoint, the default without one of its own; a HEAD has that of the GET.
+    const deadlineOf = async (method, path, maxMs) => {
+      const delays = await recordedDelays(() => request(port, method, path));
+      if (!delays.includes(maxMs - 10) || !delays.includes(maxMs)) fail(method + ' ' + path + ': the deadline must be ' + maxMs + ' ms, got ' + delays);
+      return delays;
+    };
+    await deadlineOf('GET', '/version', DEFAULT_MAX_RESPONSE_MS);
+    ENDPOINT_MAX_RESPONSE_MS['GET /version'] = 1700;
+    ENDPOINT_MAX_RESPONSE_MS['GET /v1/asset/*'] = 300;
+    try {
+      for (const method of ['GET', 'HEAD']) {
+        const delays = await deadlineOf(method, '/version', 1700);
+        if (delays.includes(DEFAULT_MAX_RESPONSE_MS)) fail(method + ' /version: the default must not cut a route with a higher maximum');
+      }
+      await deadlineOf('GET', '/', DEFAULT_MAX_RESPONSE_MS);
+      if (maxResponseMs('GET /v1/asset/*') !== 300 || maxResponseMs('GET /v1/asset') !== DEFAULT_MAX_RESPONSE_MS) fail('max_response: a maximum belongs to one endpoint');
+    } finally {
+      delete ENDPOINT_MAX_RESPONSE_MS['GET /version'];
+      delete ENDPOINT_MAX_RESPONSE_MS['GET /v1/asset/*'];
+    }
+
     got = await request(port, 'GET', '/version');
     if (got.status !== 200 || JSON.parse(got.body).commit !== TEST_COMMIT) fail('version json');
     if (JSON.parse(got.body).upstreams.backend.commit !== 'backend-sha') fail('upstream_status in version json');
@@ -2105,7 +2128,7 @@ async function main() {
     if (o.type !== 'postgres' || o.host !== '127.0.0.1' || o.port !== 5432 || o.database !== 'db' || o.username !== 'u' || o.password !== '') fail('sql connection options');
     if (!o.ssl || o.ssl.rejectUnauthorized !== false) fail('sql ssl option');
     if (o.synchronize !== false || o.migrationsRun !== false || o.migrations.length !== 0) fail('the database must never be synchronized or migrated');
-    if (o.extra.max !== 4 || o.extra.connectionTimeoutMillis !== 90 || o.extra.statement_timeout !== 90) fail('sql pool limits');
+    if (o.extra.max !== 4 || o.extra.connectionTimeoutMillis !== DEFAULT_MAX_RESPONSE_MS || o.extra.statement_timeout !== DEFAULT_MAX_RESPONSE_MS) fail('sql pool limits');
     if (o.entities.map((e) => e.name).join(',') !== 'CountryEntity,LanguageEntity') fail('sql entities');
   });
   await withEnv({ ...sqlEnv, SQL_PASSWORD: 'p', SQL_SSL: undefined }, () => {
@@ -2179,26 +2202,25 @@ async function main() {
     logged.push(args.join(' '));
   };
   const { req: sReq, res: sRes } = mockReqRes();
-  const defaultDelays = await recordedDelays(() => attachResponseBudget(sReq, sRes));
+  const defaultDelays = await recordedDelays(() => attachResponseBudget(sReq, sRes, DEFAULT_MAX_RESPONSE_MS));
   await waitFor(() => sRes.status !== undefined);
   console.error = origErr;
-  if (defaultDelays.join(',') !== '90,100') fail('default deadline timers: ' + defaultDelays);
+  if (defaultDelays.join(',') !== [DEFAULT_MAX_RESPONSE_MS - 10, DEFAULT_MAX_RESPONSE_MS].join(',')) fail('default deadline timers: ' + defaultDelays);
   if (sRes.status !== 503) fail('default deadline 503');
-  if (!logged.some((line) => line.indexOf('ERROR response exceeded') >= 0)) fail('over budget ERROR log');
+  if (!logged.includes('ERROR response exceeded ' + DEFAULT_MAX_RESPONSE_MS + 'ms GET /x')) fail('over budget ERROR log with its maximum: ' + logged);
 
   const { readConfig } = dist('config/config.js');
   await withEnv({ REQUEST_TIMEOUT_MS: undefined }, () => {
-    if (MAX_RESPONSE_MS !== 100) fail('MAX_RESPONSE_MS cap default');
-    if (readConfig().requestTimeoutMs !== 100) fail('MAX_RESPONSE_MS cap default: REQUEST_TIMEOUT_MS unset');
+    if (readConfig().requestTimeoutMs !== DEFAULT_MAX_RESPONSE_MS) fail('REQUEST_TIMEOUT_MS unset');
   });
   await withEnv({ REQUEST_TIMEOUT_MS: '' }, () => {
-    if (readConfig().requestTimeoutMs !== 100) fail('MAX_RESPONSE_MS cap default: REQUEST_TIMEOUT_MS empty');
+    if (readConfig().requestTimeoutMs !== DEFAULT_MAX_RESPONSE_MS) fail('REQUEST_TIMEOUT_MS empty');
   });
   await withEnv({ REQUEST_TIMEOUT_MS: '20000' }, () => {
-    if (readConfig().requestTimeoutMs !== 100) fail('REQUEST_TIMEOUT_MS must not exceed 100');
+    if (readConfig().requestTimeoutMs !== DEFAULT_MAX_RESPONSE_MS) fail('REQUEST_TIMEOUT_MS must not exceed the default maximum');
   });
   await withEnv({ REQUEST_TIMEOUT_MS: '0' }, () => {
-    if (readConfig().requestTimeoutMs !== 100) fail('REQUEST_TIMEOUT_MS=0 must not disable timeout');
+    if (readConfig().requestTimeoutMs !== DEFAULT_MAX_RESPONSE_MS) fail('REQUEST_TIMEOUT_MS=0 must not disable timeout');
   });
   await withEnv({ CACHE_TTL_MS: undefined, CACHE_MAX: undefined, UPSTREAM_STALE_MS: undefined, UPSTREAM_CHECK_INTERVAL_MS: undefined, PORT: undefined, BIND: undefined }, () => {
     const defaults = readConfig();

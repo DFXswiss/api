@@ -5,6 +5,7 @@ import { Server as NetServer, Socket } from 'net';
 import { Duplex } from 'stream';
 import { FRONT_API_CONFIG } from '../config/boot.module';
 import { FrontApiConfig } from '../config/config';
+import { maxResponseMs } from '../config/response-time';
 import { DbReadService } from '../db-read/db-read.service';
 import { DeadlineService } from '../deadline/deadline.service';
 import { BackendForwardService } from '../forward/backend-forward.service';
@@ -25,8 +26,8 @@ export function closeConnectionAfter(res: http.ServerResponse): void {
 
 // The HTTP server of this process. Its request listener runs before any Nest
 // routing or parsing: wallet paths and every unlisted request are forwarded
-// untouched from here. Only a known (listed) request gets the 100 ms budget
-// and is handed to the Nest controllers.
+// untouched from here. Only a known (listed) request gets a deadline, the
+// maximum of its endpoint, and is handed to the Nest controllers.
 @Injectable()
 export class FrontServerService {
   readonly server: http.Server;
@@ -120,7 +121,7 @@ export class FrontServerService {
       return;
     }
     requestTime.endpoint = listedEndpoint(req);
-    this.deadline.attachResponseBudget(req, res);
+    this.deadline.attachResponseBudget(req, res, maxResponseMs(requestTime.endpoint));
     this.adapterHost.httpAdapter.getInstance()(req, res);
   }
 

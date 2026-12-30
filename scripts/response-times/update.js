@@ -1,8 +1,9 @@
 'use strict';
 
 /*
- * Renews the list of docs/response-times.csv: one row per endpoint with its last measured response time. What changes
- * is added as a new file beside it, so that two branches never conflict there (scripts/heavy-runs/entries.js).
+ * Renews the list of docs/response-times.csv: one row per endpoint with its last measured response time and its maximum
+ * (docs/response-time-rule.md). A measured time is added as a new file beside it, so that two branches never conflict
+ * there (scripts/heavy-runs/entries.js); the maximum and its reason stand in the CSV file alone.
  *
  *   node scripts/response-times/update.js [file ...]   renew the file from recorded requests ("-" reads stdin)
  *   node scripts/response-times/update.js --keep-production [file ...]   the same for records of a test VM (below)
@@ -13,6 +14,9 @@
  *   node scripts/response-times/update.js --new        likewise: give it a row for each only an entry has
  *   node scripts/response-times/update.js --ignore '<endpoint>' <time>   ignores the row until then, at most 30 days ahead
  *   node scripts/response-times/update.js --unignore '<endpoint>'        ends that
+ *   node scripts/response-times/update.js --max '<endpoint>' <ms> ['<reason>']   sets the maximum of the endpoint; one
+ *                                                      above the default needs a reason, without comma and quote. One this
+ *                                                      process answers itself has it in src/config/response-time.ts too
  *
  * A record starts a log line or stands directly behind what the server itself writes there (BEFORE); the line may be
  * plain text or one JSON object per line with the text in `line`, as a log store exports it:
@@ -23,33 +27,35 @@
  * never the path that was opened.
  *
  * A newer record replaces the row (of two of the same millisecond the slower one counts), a row without a newer one
- * stays, an endpoint the code adds gets a row, and a row whose endpoint left the code goes. An endpoint without a
- * record keeps `0,0`. Only endpoints the code registers (routes.js) reach the file, so no path a client sent can. Not
+ * stays, an endpoint the code adds gets a row with the default maximum, and a row whose endpoint left the code goes. An
+ * endpoint without a record keeps `0,0`. Only endpoints the code registers (routes.js) reach the file, so no path a client sent can. Not
  * taken, but counted in the output: a refused or failed request (a status below 200 or from 400), which did not do the
  * work of its endpoint, one that ended `aborted` or was an open `stream`, a name without a row (a HEAD request,
  * `<method> unmatched`, a removed endpoint) and a time that does not exist or is still to come (the clock of the server
- * ahead of this one). How many of them took longer than the bound is a line of its own, so the file never hides them
- * silently; an open stream is not among those, its time is no answer time.
+ * ahead of this one). How many of them took longer than the maximum of their endpoint (the default without a row) is a
+ * line of its own, so the file never hides them silently; an open stream is not among those, its time is no answer time.
  *
- * With --keep-production, as the nightly measuring run enters its records (.agent/measuring.json), a value over the bound
- * that Production gave stays: a test VM answers from stand-ins, so a faster value there says nothing against it.
- * docs/production-values.csv holds these values in the form of the first three columns, entered by hand from the log of
- * Production. Such a row stays as it is, also its `ignored_until`, unless the record was slower than Production, and the
+ * With --keep-production, as the nightly measuring run enters its records (.agent/measuring.json), a value over the
+ * maximum of its row that Production gave stays: a test VM answers from stand-ins, so a faster value there says nothing
+ * against it. docs/production-values.csv holds these values in the form of the first three columns, entered by hand from
+ * the log of Production. Such a row stays as it is, also its `ignored_until`, unless the record was slower than Production, and the
  * output names it with both values. A record entered without this option replaces it as before.
  */
 
 const fs = require('node:fs');
 const path = require('node:path');
 const { TIMES, readList, write } = require('../heavy-runs/entries');
-const { fold, giveLines } = require('../heavy-runs/fold');
+const { fold, giveLines, giveOwn } = require('../heavy-runs/fold');
 const { ignoreOf, isHeader } = require('../heavy-runs/run');
+const { defaultMaximum, maximumOf, problemOf } = require('./maximum');
 const { listEndpoints } = require('./routes');
 
 const ROOT = path.resolve(__dirname, '../..');
 const FILE = path.join(ROOT, 'docs', 'response-times.csv');
-const HEADER = 'endpoint,duration_ms,measured_at,ignored_until';
+const HEADER = TIMES.header;
+// The columns without the maximum: the form of PRODUCTION, and of a list from before 2026-12-30.
+const RUNS = 'endpoint,duration_ms,measured_at,ignored_until';
 const PRODUCTION = 'production-values.csv'; // beside the file
-const BOUND_MS = 100;
 const LOCK_WAIT_MS = 10_000;
 
 const TIME = String.raw`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z`;
@@ -65,21 +71,24 @@ const RECORD = new RegExp(
 );
 // eslint-disable-next-line no-control-regex -- the colour codes of a terminal
 const COLOUR = /\x1b\[[0-9;]*m/g;
-const ROW = new RegExp(`^(${ENDPOINT}),(?:(\\d+\\.\\d),(${TIME})|0,0)(?:,([^,]*))?$`);
+const ROW = new RegExp(`^(${ENDPOINT}),(?:(\\d+\\.\\d),(${TIME})|0,0)(?:,([^,]*)(?:,([1-9]\\d*)?,([^,"]*))?)?$`);
+const EMPTY = { duration: '', measuredAt: '', until: '', max: '', reason: '' };
 
 const pathOf = (endpoint) => endpoint.slice(endpoint.indexOf('/'));
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const byPath = (a, b) => compare(pathOf(a), pathOf(b)) || compare(a, b);
 
-// One decimal, and never a value over the bound that reads as one within it.
-function formatDuration(ms) {
+// One decimal, and never a value over the maximum that reads as one within it.
+function formatDuration(ms, max) {
   const rounded = ms.toFixed(1);
-  return ms > BOUND_MS && Number(rounded) <= BOUND_MS ? (BOUND_MS + 0.1).toFixed(1) : rounded;
+  return ms > max && Number(rounded) <= max ? (max + 0.1).toFixed(1) : rounded;
 }
+
+const isOver = (row) => Number(row.duration) > maximumOf(row.max);
 
 function parseCsv(text) {
   const [header, ...lines] = text.split('\n');
-  if (!isHeader(header, HEADER)) throw new Error(`the first line must be ${HEADER}`);
+  if (header !== HEADER && !isHeader(header, RUNS)) throw new Error(`the first line must be ${HEADER}`);
   if (lines.pop() !== '') throw new Error('the file must end with a line break');
 
   const rows = new Map();
@@ -87,14 +96,16 @@ function parseCsv(text) {
     const match = ROW.exec(line);
     if (!match || (match[3] && !isPastTime(match[3]))) throw new Error(`not a row: ${line}`);
     if (rows.has(match[1])) throw new Error(`two rows for ${match[1]}`);
-    rows.set(match[1], { duration: match[2] ?? '', measuredAt: match[3] ?? '', until: match[4] ?? '' });
+    const [, endpoint, duration = '', measuredAt = '', until = '', max = '', reason = ''] = match;
+    rows.set(endpoint, { duration, measuredAt, until, max, reason });
   }
   return rows;
 }
 
 function formatCsv(rows) {
   const lines = [...rows].map(
-    ([endpoint, row]) => `${endpoint},${row.duration || 0},${row.measuredAt || 0},${row.until}`,
+    ([endpoint, row]) =>
+      `${endpoint},${row.duration || 0},${row.measuredAt || 0},${row.until},${row.max},${row.reason}`,
   );
   return `${[HEADER, ...lines].join('\n')}\n`;
 }
@@ -135,18 +146,19 @@ function parseRecords(text) {
 // Whether the request did the work of its endpoint and ended.
 const isCounted = (record) => record.status >= 200 && record.status < 400 && !record.end;
 
-// The records without those that may not replace a value of Production over the bound: its row still holds that value, or
-// a slower one entered since, and the record is no slower than Production was, both as the file writes them. A record
-// that is not newer than its row, or whose time lies ahead of `now`, replaces nothing anyway, so it is not named either;
-// `renew` gets the same `now`, or a record that is ahead here and past there would replace the value.
+// The records without those that may not replace a value of Production over the maximum of its row: the row still holds
+// that value, or a slower one entered since, and the record is no slower than Production was, both as the file writes
+// them. A record that is not newer than its row, or whose time lies ahead of `now`, replaces nothing anyway, so it is not
+// named either; `renew` gets the same `now`, or a record that is ahead here and past there would replace the value.
 function withoutKept(records, rows, production, { now, log }) {
   return records.filter((record) => {
     const row = rows.get(record.endpoint);
     const real = production.get(record.endpoint);
-    if (!row || !(Number(real?.duration) > BOUND_MS) || !isCounted(record) || !isPastTime(record.measuredAt, now))
-      return true;
+    if (!row || !real || !isCounted(record) || !isPastTime(record.measuredAt, now)) return true;
+    const max = maximumOf(row.max);
+    if (Number(real.duration) <= max) return true;
     const isHeld = row.measuredAt === real.measuredAt || Number(row.duration) > Number(real.duration);
-    const duration = formatDuration(record.ms);
+    const duration = formatDuration(record.ms, max);
     if (!isHeld || record.measuredAt <= row.measuredAt || Number(duration) > Number(real.duration)) return true;
     log(`production value kept: ${record.endpoint}: ${row.duration} ms, test VM ${duration} ms`);
     return false;
@@ -154,9 +166,13 @@ function withoutKept(records, rows, production, { now, log }) {
 }
 
 function renew(rows, endpoints, records, now = Date.now()) {
-  const next = new Map(
-    [...endpoints].sort(byPath).map((e) => [e, rows.get(e) ?? { duration: '', measuredAt: '', until: '' }]),
-  );
+  const rowOf = (endpoint) => {
+    const row = rows.get(endpoint) ?? EMPTY;
+    return { ...row, max: row.max || String(defaultMaximum()) };
+  };
+  const next = new Map([...endpoints].sort(byPath).map((endpoint) => [endpoint, rowOf(endpoint)]));
+  // A HEAD request has no row, but the maximum of the GET.
+  const maximumFor = (endpoint) => maximumOf(next.get(endpoint.replace(/^HEAD /, 'GET '))?.max);
   const renewed = new Set();
   const skipped = { incomplete: 0, slow: 0, time: 0, unknown: 0 };
 
@@ -168,27 +184,26 @@ function renew(rows, endpoints, records, now = Date.now()) {
       // Of two records of one millisecond the slower one counts, whatever the order of the lines.
       const isSameTime = record.measuredAt === row.measuredAt;
       if (record.measuredAt > row.measuredAt || (isSameTime && record.ms > Number(row.duration))) {
-        const value = { duration: formatDuration(record.ms), measuredAt: record.measuredAt };
-        next.set(record.endpoint, { ...value, until: row.until });
+        const duration = formatDuration(record.ms, maximumOf(row.max));
+        next.set(record.endpoint, { ...row, duration, measuredAt: record.measuredAt });
         renewed.add(record.endpoint);
       }
       continue;
     }
     skipped[!isPast ? 'time' : isComplete ? 'unknown' : 'incomplete'] += 1;
-    if (record.end !== 'stream' && record.ms > BOUND_MS) skipped.slow += 1;
+    if (record.end !== 'stream' && record.ms > maximumFor(record.endpoint)) skipped.slow += 1;
   }
-  // A new value within the bound ends the ignoring of its row: the last one, whatever the order of the lines.
+  // A new value within the maximum ends the ignoring of its row: the last one, whatever the order of the lines.
   for (const endpoint of renewed) {
     const row = next.get(endpoint);
-    if (Number(row.duration) <= BOUND_MS) next.set(endpoint, { ...row, until: '' });
+    if (!isOver(row)) next.set(endpoint, { ...row, until: '' });
   }
   return { rows: next, skipped };
 }
 
 function summarize(rows) {
   const measured = [...rows.values()].filter((row) => row.duration !== '');
-  const over = measured.filter((row) => Number(row.duration) > BOUND_MS);
-  return `${rows.size} endpoints, ${measured.length} measured, ${over.length} over ${BOUND_MS} ms`;
+  return `${rows.size} endpoints, ${measured.length} measured, ${measured.filter(isOver).length} over their maximum`;
 }
 
 // Runs that end at the same time enter their rows one after the other, so none loses the row of another.
@@ -215,7 +230,19 @@ function locked(file, work) {
 // The rows of the list `file` with its entries.
 const readRows = (file) => new Map([...parseCsv(readList(TIMES, file))].sort(([a], [b]) => byPath(a, b)));
 
-// Sets or empties the last column of one row and nothing else.
+// Sets the maximum of one row and its reason and nothing else.
+function setMaximum(file, [, name, max, reason = '', ...more], { log }) {
+  if (!name || !max || more.length) throw new Error("usage: --max '<endpoint>' <ms> ['<reason>']");
+  const problem = problemOf(max, reason);
+  if (problem) throw new Error(`${name}: ${problem}`);
+  const row = readRows(file).get(name);
+  if (!row) throw new Error(`no row for ${name}`);
+  giveOwn(TIMES, file, formatCsv(new Map([[name, { ...row, max, reason: reason.trim() }]])));
+  log(`maximum of ${name}: ${max} ms${reason.trim() && ` (${reason.trim()})`}`);
+  return 0;
+}
+
+// Sets or empties `ignored_until` of one row and nothing else.
 function ignore(file, { name, until }, { log, now }) {
   const rows = readRows(file);
   if (!rows.has(name)) throw new Error(`no row for ${name}`);
@@ -228,12 +255,13 @@ function ignore(file, { name, until }, { log, now }) {
 function main(args, { file = FILE, endpoints = listEndpoints(ROOT), log = console.log, now = Date.now() } = {}) {
   const change = ignoreOf(args, now);
   if (change) return locked(file, () => ignore(file, change, { log, now }));
+  if (args[0] === '--max') return locked(file, () => setMaximum(file, args, { log }));
   if (args.length === 1 && args[0] === '--show') {
     log(formatCsv(readRows(file)).trimEnd());
     return 0;
   }
   if (args.length === 1 && args[0] === '--new') {
-    locked(file, () => giveLines(TIMES, file));
+    locked(file, () => giveLines(TIMES, file, [String(defaultMaximum()), '']));
     return 0;
   }
   const isCheck = args.includes('--check');
@@ -243,7 +271,7 @@ function main(args, { file = FILE, endpoints = listEndpoints(ROOT), log = consol
   const option = sources.find((source) => source.startsWith('-') && source !== '-');
   if (option)
     throw new Error(
-      `unknown option ${option}: update.js [--keep-production] [--into-file] [file ...], update.js --check, --show, --new, --ignore or --unignore`,
+      `unknown option ${option}: update.js [--keep-production] [--into-file] [file ...], update.js --check, --show, --new, --ignore, --unignore or --max`,
     );
   if (isCheck && (sources.length || isKept || isIntoFile)) throw new Error('--check takes no file and no other option');
 
@@ -261,7 +289,7 @@ function main(args, { file = FILE, endpoints = listEndpoints(ROOT), log = consol
     log(summarize(rows));
 
     if (isCheck) {
-      // Compared by its rows, so that one without the last column passes.
+      // Compared by its rows, so that one without `ignored_until` passes; one without a maximum does not.
       if (after === formatCsv(old)) return 0;
       log('docs/response-times.csv is not current: run node scripts/response-times/update.js');
       return 1;
@@ -272,17 +300,22 @@ function main(args, { file = FILE, endpoints = listEndpoints(ROOT), log = consol
           `${skipped.unknown} without a row, ${skipped.time} with a time that does not exist or is to come`,
       );
       if (skipped.slow)
-        log(`${skipped.slow} of those not taken took longer than ${BOUND_MS} ms, open streams not counted`);
+        log(`${skipped.slow} of those not taken took longer than the maximum of their endpoint, open streams not counted`);
     }
-    if (isIntoFile) fold(TIMES, file, after);
+    if (isIntoFile) {
+      fold(TIMES, file, after);
+      return 0;
+    }
+    // The maximum of a new endpoint first, which no entry can hold.
+    giveOwn(TIMES, file, after);
     // The time after the reading: a record more than five minutes ahead of its entry would count as none.
-    else write(TIMES, file, after, read);
+    write(TIMES, file, after, read);
     return 0;
   };
   return isCheck ? run() : locked(file, run);
 }
 
-module.exports = { BOUND_MS, FILE, HEADER, ROOT, byPath, formatCsv, formatDuration, main, parseCsv, parseRecords, readRows, renew, summarize };
+module.exports = { FILE, HEADER, ROOT, byPath, formatCsv, formatDuration, main, parseCsv, parseRecords, readRows, renew, summarize };
 
 if (require.main === module) {
   try {

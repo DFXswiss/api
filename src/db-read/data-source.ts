@@ -1,11 +1,13 @@
 import { DataSource } from 'typeorm';
+import { DEFAULT_MAX_RESPONSE_MS } from '../config/response-time';
 import { CountryEntity, LanguageEntity } from './entities';
 
-// Every database wait of this process ends within the 100 ms budget of a
-// listed request, although no request ever waits on the database: acquiring
-// a connection and each statement are capped at 90 ms.
-export const DB_CONNECTION_TIMEOUT_MS = 90;
-export const DB_STATEMENT_TIMEOUT_MS = 90;
+// Every database wait of this process ends within the default maximum response
+// time, although no request ever waits on the database: it caps acquiring a
+// connection and each statement. All statements run in the background, so none
+// stands behind an endpoint with a higher maximum.
+export const DB_CONNECTION_TIMEOUT_MS = DEFAULT_MAX_RESPONSE_MS;
+export const DB_STATEMENT_TIMEOUT_MS = DEFAULT_MAX_RESPONSE_MS;
 
 export function logPoolError(err: Error): void {
   console.error('db pool', err.message);

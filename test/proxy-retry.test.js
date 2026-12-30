@@ -259,9 +259,10 @@ async function main() {
   await close(breaking);
 
   // Refused, then accepted inside the window: the client gets the backend
-  // answer. It comes after 300 ms, so the 100 ms budget does not cut forwards.
+  // answer. It comes after 700 ms, so the default maximum of a listed route does
+  // not cut forwards.
   // The clock moves by what each retry waited, and the backend comes back while
-  // the second retry is due, so it is inside the window however long the run takes.
+  // the third retry is due, so it is inside the window however long the run takes.
   const retried = [
     ['GET', {}],
     ['HEAD', {}],
@@ -279,7 +280,7 @@ async function main() {
     let retries = 0;
     onRetryTimer = (retry, ms) => {
       retries += 1;
-      const isBack = retries === 2;
+      const isBack = retries === 3;
       return setTimer(async () => {
         if (isBack) await listen(late, backendPort);
         now += ms;
@@ -288,11 +289,11 @@ async function main() {
     };
     got = await send(port, method, headers);
     onRetryTimer = waitForReal;
-    assertAttempts(attemptTimes, 3, label);
+    assertAttempts(attemptTimes, 4, label);
     await close(late);
     if (got.status !== 200 || got.headers['x-backend'] !== 'late') fail(label + ': status ' + got.status);
     if (method !== 'HEAD' && got.body !== '{"late":true}') fail(label + ': body ' + got.body);
-    if (got.ms < 290) fail(label + ': answered before the backend was back');
+    if (got.ms < 690) fail(label + ': answered before the backend was back');
     if (errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify(errorLines));
   }
 
