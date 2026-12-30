@@ -151,6 +151,25 @@ grep -Fxq '      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac
 grep -Fxq '          name: core-package' <<<"$publish_job" || fail "core_publish: the publish job must download the core-package artifact"
 grep -Fq 'npm view "${name}@${version}" version' <<<"$publish_job" || fail "core_publish: must skip a version that is already published"
 grep -Fxq '          npm publish "${tarball}" --access public --provenance' <<<"$publish_job" || fail "core_publish: publish command missing"
+# Run the publish step with a stub npm on a small tarball: npm must get the
+# tarball as a ./ path, because it reads "a/b" as the GitHub repository a/b.
+publish_stub=$(mktemp -d)
+mkdir -p "$publish_stub/bin" "$publish_stub/package" "$publish_stub/run/core-package"
+printf '%s\n' '{"name":"@dfx.swiss/api-core","version":"9.9.9"}' >"$publish_stub/package/package.json"
+tar -czf "$publish_stub/run/core-package/dfx.swiss-api-core-9.9.9.tgz" -C "$publish_stub" package
+awk '/^      - name: Publish when the version is new$/ { inside = 1; next } inside && /^      - / { exit } inside { print }' "$publish_wf" |
+  sed -n '/^        run: |$/,$p' | tail -n +2 | sed 's/^          //' >"$publish_stub/publish.sh"
+# The stub knows no published version and records what it is told to publish.
+printf '%s\n' '#!/usr/bin/env bash' '[ "$1" = publish ] || exit 1' 'printf "%s\n" "$*" >>"$NPM_STUB_LOG"' >"$publish_stub/bin/npm"
+chmod +x "$publish_stub/bin/npm"
+if ! (cd "$publish_stub/run" && NPM_STUB_LOG="$publish_stub/log" PATH="$publish_stub/bin:$PATH" bash "$publish_stub/publish.sh" >/dev/null); then
+  rm -rf "$publish_stub"
+  fail "core_publish: the publish step must publish a version that is new"
+fi
+published=$(cat "$publish_stub/log")
+rm -rf "$publish_stub"
+[ "$published" = 'publish ./core-package/dfx.swiss-api-core-9.9.9.tgz --access public --provenance' ] ||
+  fail "core_publish: npm must publish the tarball as a ./ path, got: ${published}"
 
 # publish_branch: like the image workflows, the first step of the publish job
 # refuses every ref except main, before any publish.
