@@ -73,7 +73,6 @@ test('the recorded sample counts and means are the measured ones', () => {
     'auto-release-pr.yaml': 20,
     'cancel-light-test.yml': 0,
     'core-publish.yaml': 0,
-    'db-routes-pg.yml': 0,
     'front-api-dev.yaml': 20,
     'front-api-prd.yaml': 3,
     'front-api-stg.yaml': 4,
