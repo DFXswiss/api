@@ -813,7 +813,9 @@ async function main() {
   } = s;
 
   if (maybeExitAfterBoot() !== false) fail('maybeExitAfterBoot off');
-  // The one place that repeats the number of the rule on purpose.
+  // Repeats the number of the rule on purpose, so that nobody changes it by
+  // accident. test/test-server.sh (max_response) and .agent/measuring.json
+  // (over) repeat it too; every other check of this file reads it from the code.
   if (DEFAULT_MAX_RESPONSE_MS !== 500) fail('DEFAULT_MAX_RESPONSE_MS');
   const endedRes = fakeRes();
   endedRes.writableEnded = true;
@@ -1627,10 +1629,23 @@ async function main() {
       if (!delays.includes(maxMs - 10) || !delays.includes(maxMs)) fail(method + ' ' + path + ': the deadline must be ' + maxMs + ' ms, got ' + delays);
       return delays;
     };
-    await deadlineOf('GET', '/version', DEFAULT_MAX_RESPONSE_MS);
-    ENDPOINT_MAX_RESPONSE_MS['GET /version'] = 1700;
-    ENDPOINT_MAX_RESPONSE_MS['GET /v1/asset/*'] = 300;
+    // With a table of its own, whatever the one of the code holds.
+    const ownMaxima = { ...ENDPOINT_MAX_RESPONSE_MS };
+    const setMaxima = (maxima) => {
+      for (const name of Object.keys(ENDPOINT_MAX_RESPONSE_MS)) delete ENDPOINT_MAX_RESPONSE_MS[name];
+      Object.assign(ENDPOINT_MAX_RESPONSE_MS, maxima);
+    };
+    setMaxima({});
     try {
+      await deadlineOf('GET', '/version', DEFAULT_MAX_RESPONSE_MS);
+      // An entry no timer can keep must not become a deadline after 1 ms.
+      for (const wrong of [2 ** 31, 0, -5, 1.5, NaN]) {
+        setMaxima({ 'GET /version': wrong });
+        if (maxResponseMs('GET /version') !== DEFAULT_MAX_RESPONSE_MS) fail('max_response: ' + wrong + ' must give the default');
+      }
+      setMaxima({ 'GET /version': 2 ** 31 - 1 });
+      if (maxResponseMs('GET /version') !== 2 ** 31 - 1) fail('max_response: the longest delay of a timer is a maximum');
+      setMaxima({ 'GET /version': 1700, 'GET /v1/asset/*': 300 });
       for (const method of ['GET', 'HEAD']) {
         const delays = await deadlineOf(method, '/version', 1700);
         if (delays.includes(DEFAULT_MAX_RESPONSE_MS)) fail(method + ' /version: the default must not cut a route with a higher maximum');
@@ -1638,8 +1653,7 @@ async function main() {
       await deadlineOf('GET', '/', DEFAULT_MAX_RESPONSE_MS);
       if (maxResponseMs('GET /v1/asset/*') !== 300 || maxResponseMs('GET /v1/asset') !== DEFAULT_MAX_RESPONSE_MS) fail('max_response: a maximum belongs to one endpoint');
     } finally {
-      delete ENDPOINT_MAX_RESPONSE_MS['GET /version'];
-      delete ENDPOINT_MAX_RESPONSE_MS['GET /v1/asset/*'];
+      setMaxima(ownMaxima);
     }
 
     got = await request(port, 'GET', '/version');

@@ -6,12 +6,19 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { MAX_AGE_HOURS, judge, main, report } = require('./check');
+const check = require('./check');
 const { SOURCE, defaultMaximum, readMaxima } = require('./maximum');
-const { HEADER } = require('./update');
+const { HEADER, ROOT } = require('./update');
 
+const { MAX_AGE_HOURS, main, report } = check;
 const NOW = Date.parse('2026-01-31T12:00:00.000Z');
 const MAX = defaultMaximum();
+// No test here depends on the maxima the code holds: each has a table of its own, by default an empty one.
+const maximaOf = (...entries) => ({ defaultMs: MAX, endpoints: new Map(entries) });
+const judge = (text, endpoints, now, before, options) =>
+  check.judge(text, endpoints, now, before, { maxima: maximaOf(), ...options });
+const sourceOf = (table = '{}') =>
+  `export const DEFAULT_MAX_RESPONSE_MS = ${MAX};\nexport const ENDPOINT_MAX_RESPONSE_MS: Record<string, number> = ${table};\n`;
 const ago = (ms) => new Date(NOW - ms).toISOString();
 const LIMIT = MAX_AGE_HOURS * 3_600_000;
 const csv = (...rows) => `${[HEADER, ...rows.map((row) => `${row},,${MAX},`)].join('\n')}\n`;
@@ -63,10 +70,14 @@ test('is red for every endpoint when the file has another header or is cut', () 
   }
 });
 
-// What the report says about the maxima of the rows `rows` below the header.
-const wrongOf = (rows, maxima = { defaultMs: MAX, endpoints: new Map() }, touched = []) => {
+// What the report says about the maxima of the rows `rows` below the header, beside a right row of every other endpoint
+// of the code. The change touches none of them.
+const wrongOf = (rows, maxima = maximaOf()) => {
   const all = ['GET /a', 'GET /b', 'ANY /*'];
-  const result = judge(`${[HEADER, ...rows].join('\n')}\n`, touched, NOW, undefined, { maxima, all });
+  const others = all
+    .filter((name) => !rows.some((row) => row.startsWith(`${name},`)))
+    .map((name) => `${name},18.0,${ago(0)},,${maxima.endpoints.get(name) ?? MAX},why`);
+  const result = judge(`${[HEADER, ...rows, ...others].join('\n')}\n`, [], NOW, undefined, { maxima, all });
   return result.maximum.map(({ name, problem }) => `${name}: ${problem}`);
 };
 
@@ -77,7 +88,7 @@ test('is red for a row without a maximum, with no positive whole number, or abov
   assert.deepEqual(wrongOf([`GET /a,18.0,${ago(0)},`]), ['GET /a: no maximum response time (max_ms)']);
   for (const max of ['0', '-5', '1.5', 'x', '0500']) assert.match(wrongOf([row(`${max},why`)])[0], /is not a positive whole/, max);
 
-  const maxima = { defaultMs: MAX, endpoints: new Map([['GET /a', MAX + 1]]) };
+  const maxima = maximaOf(['GET /a', MAX + 1]);
   assert.deepEqual(wrongOf([row(`${MAX + 1},waits by its nature`)], maxima), []);
   for (const reason of ['', '  ']) {
     assert.deepEqual(wrongOf([row(`${MAX + 1},${reason}`)], maxima), [
@@ -95,9 +106,43 @@ test('is red for a row without a maximum, with no positive whole number, or abov
   assert.ok(lines.includes('- GET /a: no maximum response time (max_ms)'));
 });
 
+test('judges the maximum of every row, also of an endpoint the code does not have', () => {
+  const row = (own) => `GET /gone,18.0,${ago(0)},,${own}`;
+  assert.deepEqual(wrongOf([row(`${MAX},`)]), []);
+  assert.deepEqual(wrongOf([row(`${MAX + 1},waits by its nature`)]), []);
+  assert.deepEqual(wrongOf([row(`${MAX + 1},`)]), [
+    `GET /gone: a maximum of ${MAX + 1} ms, above the default of ${MAX} ms, without a reason (max_reason)`,
+  ]);
+  assert.deepEqual(wrongOf([row(',')]), ['GET /gone: no maximum response time (max_ms)']);
+  assert.match(wrongOf([''])[0], /^an empty line: not the columns/);
+  // Each of two rows of one name.
+  assert.equal(wrongOf([row(','), row(`${MAX + 1},`)]).length, 2);
+});
+
+test('is red for an endpoint without a row, also when the change does not touch it', () => {
+  const text = csv(`GET /b,18.0,${ago(0)}`);
+  const all = ['GET /a', 'GET /b'];
+  const untouched = judge(text, ['GET /b'], NOW, () => 0, { all });
+  assert.deepEqual(untouched.due, []);
+  assert.deepEqual(untouched.maximum, [{ name: 'GET /a', problem: 'no row, so no maximum response time (max_ms)' }]);
+  // One that is judged is due for it, and named once.
+  const judged = judge(text, all, NOW, undefined, { all });
+  assert.deepEqual([judged.due.map(({ reason }) => reason), judged.maximum], [['row'], []]);
+});
+
+test('is red for a maximum no timer of Node.js can keep, also when the table agrees', () => {
+  const row = (max) => `GET /a,18.0,${ago(0)},,${max},waits`;
+  assert.deepEqual(wrongOf([row(2147483647)], maximaOf(['GET /a', 2147483647])), []);
+  for (const max of ['2147483648', '9'.repeat(400)]) {
+    assert.deepEqual(wrongOf([row(max)], maximaOf(['GET /a', Number(max)])), [
+      `GET /a: the maximum ${max} is above 2147483647 ms, the longest delay of a Node.js timer`,
+    ]);
+  }
+});
+
 test('is red when the process keeps to another maximum than the row names', () => {
   const row = (name, own) => `${name},18.0,${ago(0)},,${own}`;
-  const with800 = { defaultMs: MAX, endpoints: new Map([['GET /a', 800]]) };
+  const with800 = maximaOf(['GET /a', 800]);
   assert.deepEqual(wrongOf([row('GET /a', '800,waits')], with800), []);
   assert.deepEqual(wrongOf([row('GET /a', `${MAX},`)], with800), [
     `GET /a: a maximum of ${MAX} ms, but the process keeps to 800 ms (${SOURCE})`,
@@ -108,35 +153,33 @@ test('is red when the process keeps to another maximum than the row names', () =
   // What this process forwards has no deadline here, so its row alone holds the maximum.
   assert.deepEqual(wrongOf([row('ANY /*', '800,waits')]), []);
   for (const name of ['ANY /*', 'GET /gone', 'HEAD /a']) {
-    const maxima = { defaultMs: MAX, endpoints: new Map([[name, 800]]) };
-    assert.deepEqual(wrongOf([], maxima), [`${name}: ${SOURCE} names it, but this process answers no such endpoint itself`]);
+    assert.deepEqual(wrongOf([], maximaOf([name, 800])), [`${name}: ${SOURCE} names it, but this process answers no such endpoint itself`]);
   }
 });
 
 test('reads the maxima from the source, and fails loudly when it cannot', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'response-times-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const source = fs.readFileSync(path.join(__dirname, '../..', SOURCE), 'utf8');
   const read = (text) => {
     fs.mkdirSync(path.dirname(path.join(root, SOURCE)), { recursive: true });
     fs.writeFileSync(path.join(root, SOURCE), text);
     return readMaxima(root);
   };
-  const [none, table] = ['number> = {}', (lines) => `number> = {\n${lines}\n}`];
-  assert.ok(source.includes(none));
 
   assert.throws(() => readMaxima(root), /ENOENT/);
-  assert.deepEqual(read(source), { defaultMs: MAX, endpoints: new Map() });
-  const two = table("  // waits by its nature\n  'GET /version': 800,\n  'GET /': 50, // short");
-  assert.deepEqual([...read(source.replace(none, two)).endpoints], [
-    ['GET /version', 800],
-    ['GET /', 50],
-  ]);
-  assert.throws(() => read(source.replace('DEFAULT_MAX_RESPONSE_MS =', 'OTHER =')), /has no DEFAULT_MAX_RESPONSE_MS/);
-  assert.throws(() => read(source.replace('ENDPOINT_MAX_RESPONSE_MS:', 'OTHER:')), /has no ENDPOINT_MAX_RESPONSE_MS/);
+  assert.deepEqual(read(sourceOf()), maximaOf());
+  const two = sourceOf("{\n  // waits by its nature\n  'GET /version': 800,\n  'GET /': 50, // short\n}");
+  assert.deepEqual(read(two), maximaOf(['GET /version', 800], ['GET /', 50]));
+  assert.throws(() => read(sourceOf().replace('DEFAULT_MAX_RESPONSE_MS =', 'OTHER =')), /has no DEFAULT_MAX_RESPONSE_MS/);
+  assert.throws(() => read(sourceOf().replace('ENDPOINT_MAX_RESPONSE_MS:', 'OTHER:')), /has no ENDPOINT_MAX_RESPONSE_MS/);
   for (const line of ["  'GET /': 8 * 100,", "  'GET /': 800, 'GET /version': 800,", '  ...more,']) {
-    assert.throws(() => read(source.replace(none, table(line))), /cannot read an entry/, line);
+    assert.throws(() => read(sourceOf(`{\n${line}\n}`)), /cannot read an entry/, line);
   }
+
+  // The source of this repository has that form, whatever its table holds.
+  const own = readMaxima(ROOT);
+  assert.equal(own.defaultMs, MAX);
+  assert.ok(own.endpoints instanceof Map);
 });
 
 test('ignores the row of an endpoint the code no longer has', () => {
@@ -284,7 +327,7 @@ test('reads the file and the routes below --root, and says so when it cannot', (
     const unread = run('--root', root);
     assert.equal(unread.code, 2);
     assert.match(unread.text, /^not judged: .*maxima[^]*response-time\.ts/);
-    write(SOURCE, fs.readFileSync(path.join(__dirname, '../..', SOURCE), 'utf8'));
+    write(SOURCE, sourceOf());
     const missing = run('--root', root);
     assert.equal(missing.code, 1);
     assert.match(missing.text, /^8 of 8 endpoints due \(8 without a row\); 0 over maximum; 0 ignored\n/);
@@ -302,6 +345,20 @@ test('reads the file and the routes below --root, and says so when it cannot', (
     const wrong = run('--root', root);
     assert.equal(wrong.code, 1);
     assert.match(wrong.text, /^0 of 8 endpoints due; 0 over maximum; 1 with a wrong maximum; 0 ignored\n/);
+
+    // A higher maximum passes with its reason while the table of the code has the same one, and only then.
+    const higher = csv(...names.map((name) => `${name},${value}`)).replace(
+      `GET /v1/asset,${value},,${MAX},`,
+      `GET /v1/asset,${value},,${MAX + 300},waits by its nature`,
+    );
+    assert.ok(higher.includes('waits by its nature'));
+    write('docs/response-times.csv', higher);
+    for (const [ms, code] of [[MAX + 300, 0], [MAX + 400, 1]]) {
+      write(SOURCE, sourceOf(`{\n  'GET /v1/asset': ${ms},\n}`));
+      assert.equal(run('--root', root).code, code, String(ms));
+    }
+    write(SOURCE, sourceOf());
+    assert.match(run('--root', root).text, /- GET \/v1\/asset: a maximum of \d+ ms, but the process keeps to \d+ ms/);
 
     // An entry beside the list renews its row.
     write('docs/response-times.csv', csv(...names.map((name) => `${name},18.0,${ago(LIMIT + 1)}`)));

@@ -24,8 +24,10 @@ Until 2026-12-30 the bound was 100 ms for every call and statement; the owner's 
   no timeout and no error answer hides one.
 - `node scripts/response-times/update.js --max '<endpoint>' <ms> ['<reason>']` sets it. For an endpoint this process
   answers itself, the same maximum stands in `ENDPOINT_MAX_RESPONSE_MS` of `src/config/response-time.ts`, which is the
-  deadline of the route. `scripts/response-times/check.js` is red for a row without a maximum, for one above the default
-  without a reason, and when the two places differ.
+  deadline of the route. `scripts/response-times/check.js` is red for every row of the list without a maximum or with one
+  above the default without a reason, for an endpoint without a row, and when the two places differ.
+- A maximum is a whole number of milliseconds from 1 to 2147483647, the longest delay of a Node.js timer, which runs a
+  longer one after 1 ms. The two scripts refuse any other, and the process gives such an entry the default.
 
 ## Decision
 

@@ -12,6 +12,10 @@ const path = require('node:path');
 const SOURCE = 'src/config/response-time.ts';
 const ROOT = path.resolve(__dirname, '../..');
 const WHOLE = /^[1-9]\d*$/;
+// The longest delay of a timer of Node.js, which runs a longer one after 1 ms: the deadline of a route is such a timer
+// (LONGEST_TIMER_MS of SOURCE). No lower limit: how long an endpoint may take is what its reason has to justify.
+const LONGEST_MS = 2 ** 31 - 1;
+const isMaximum = (max) => WHOLE.test(max) && Number(max) <= LONGEST_MS;
 
 // The default and the endpoints with another maximum at run time.
 function readMaxima(root) {
@@ -35,13 +39,14 @@ let own;
 // The default of this repository, read once.
 const defaultMaximum = () => (own ??= readMaxima(ROOT).defaultMs);
 
-// The maximum a row names, or the default while it names none.
-const maximumOf = (max, defaultMs = defaultMaximum()) => (WHOLE.test(max ?? '') ? Number(max) : defaultMs);
+// The maximum a row names, or the default while it names none that is valid.
+const maximumOf = (max, defaultMs = defaultMaximum()) => (isMaximum(max ?? '') ? Number(max) : defaultMs);
 
 // What is wrong with the maximum of a row, or undefined.
 function problemOf(max, reason, defaultMs = defaultMaximum()) {
   if (!max) return 'no maximum response time (max_ms)';
   if (!WHOLE.test(max)) return `the maximum ${max} is not a positive whole number of milliseconds`;
+  if (!isMaximum(max)) return `the maximum ${max} is above ${LONGEST_MS} ms, the longest delay of a Node.js timer`;
   if (Number(max) > defaultMs && !reason?.trim()) {
     return `a maximum of ${max} ms, above the default of ${defaultMs} ms, without a reason (max_reason)`;
   }

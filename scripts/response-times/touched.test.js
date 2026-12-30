@@ -14,8 +14,16 @@ const { HEADER: COLUMNS, ROOT } = require('./update');
 const ROUTES = 'scripts/response-times/routes.js';
 const HEADER = `${COLUMNS}\n`;
 const OWN = `,,${defaultMaximum()},`; // not ignored, the default maximum, no reason
+// The other endpoints of FILES, each with its row: an endpoint without one is red whatever the change touches.
+const ROOT_ROW = `GET /,0,0${OWN}\n`;
+const REST = ['GET /version', 'POST /v1/login', 'OPTIONS /v1/login', 'ANY /v1/wallet/*', 'ANY /*']
+  .map((endpoint) => `${endpoint},0,0${OWN}\n`)
+  .join('');
 const FILES = {
-  [SOURCE]: fs.readFileSync(path.join(ROOT, SOURCE), 'utf8'),
+  // Its own table of maxima, whatever the one of the code holds.
+  [SOURCE]: `export const DEFAULT_MAX_RESPONSE_MS = ${defaultMaximum()};
+export const ENDPOINT_MAX_RESPONSE_MS: Record<string, number> = {};
+`,
   'src/listed-route/allowlist.ts': `
     export const CACHE_PREFIXES = [];
     export const EXACT_GET_PATHS = ['/', '/version'];
@@ -43,7 +51,7 @@ const FILES = {
   'src/http/send.ts': 'export const send = (n: number) => n;',
   'package-lock.json': '{}',
   [ROUTES]: fs.readFileSync(path.join(ROOT, ROUTES), 'utf8'),
-  'docs/response-times.csv': `${HEADER}GET /,0,0${OWN}\nGET /v1/status,5.0,2026-01-01T00:00:00.000Z${OWN}\n`,
+  'docs/response-times.csv': `${HEADER}${ROOT_ROW}GET /v1/status,5.0,2026-01-01T00:00:00.000Z${OWN}\n${REST}`,
 };
 
 // The endpoints that are due after `edits` (file -> [from, to]) on a branch from `files`, and the report.
@@ -121,7 +129,7 @@ function takeIn({ mine, duration = '750.0', kept, ours = {}, theirs = {}, resolv
   };
   const commit = () => git('add', '.') && git('commit', '-q', '--allow-empty', '-m', 'state');
   const measure = (day, duration = '5.0') =>
-    write('docs/response-times.csv', `${HEADER}GET /v1/status,${duration},2026-01-${day}T00:00:00.000Z${OWN}\n`);
+    write('docs/response-times.csv', `${HEADER}${ROOT_ROW}GET /v1/status,${duration},2026-01-${day}T00:00:00.000Z${OWN}\n${REST}`);
   try {
     git('init', '-q', '-b', 'base');
     for (const [file, text] of Object.entries(FILES)) write(file, text);
@@ -255,7 +263,7 @@ test('a history that is cut after the first commit of the branch is not judged',
   const measure = (day) => {
     const file = path.join(whole, 'docs/response-times.csv');
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, `${HEADER}GET /v1/status,5.0,2026-01-${day}T00:00:00.000Z${OWN}\n`);
+    fs.writeFileSync(file, `${HEADER}${ROOT_ROW}GET /v1/status,5.0,2026-01-${day}T00:00:00.000Z${OWN}\n${REST}`);
   };
   try {
     git('init', '-q', '-b', 'base', whole);
@@ -356,8 +364,18 @@ test('is red for a wrong maximum of an endpoint the change does not touch', () =
 
   const higher = [root, 'GET /,0,0,,800,waits by its nature'];
   assert.match(change({ [list]: higher }).text, /- GET \/: a maximum of 800 ms, but the process keeps to \d+ ms/);
-  const table = ['Record<string, number> = {}', "Record<string, number> = {\n  'GET /': 800,\n}"];
-  assert.equal(change({ [list]: higher, [SOURCE]: table }).code, 0);
+  const table = (ms) => ['Record<string, number> = {}', `Record<string, number> = {\n  'GET /': ${ms},\n}`];
+  assert.equal(change({ [list]: higher, [SOURCE]: table(800) }).code, 0);
+  assert.equal(change({ [list]: higher, [SOURCE]: table(900) }).code, 1);
+
+  // A row of an endpoint the code does not have, and an endpoint that lost its row.
+  const unknown = change({ [list]: [root, `${root}\nGET /gone,0,0,,800,`] });
+  assert.equal(unknown.code, 1);
+  assert.match(unknown.text, /- GET \/gone: a maximum of 800 ms, above the default of \d+ ms, without a reason/);
+  const missing = change({ [list]: [`${root}\n`, ''] });
+  assert.equal(missing.code, 1);
+  assert.match(missing.text, /^0 of 0 touched endpoints due; 0 over maximum; 1 with a wrong maximum; 0 ignored\n/);
+  assert.match(missing.text, /- GET \/: no row, so no maximum response time \(max_ms\)/);
 });
 
 test('reads the base with its own list of controllers', () => {

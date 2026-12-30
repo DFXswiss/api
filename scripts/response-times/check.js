@@ -9,8 +9,9 @@
  *   ... --due                                                         only the due endpoints, one per line
  *
  * The rule it checks: https://github.com/DFXswiss/agent/blob/develop/images/harness/RULES.md#what-a-pull-request-tests-and-measures
- * Any endpoint that is due makes the check red. So does a wrong maximum of any row, also of one the change does not touch:
- * none, one above the default without a reason, or one that is not what the process keeps to (maximum.js). A value over
+ * Any endpoint that is due makes the check red. So does a wrong maximum of any row, also of one the change does not touch
+ * or the code does not have: none, one above the default without a reason, one no timer can keep, or one that is not what
+ * the process keeps to (maximum.js). An endpoint of the code without a row has none. A value over
  * the maximum of its row and a changed shared file do not make it red; the report always names both. A row that is ignored
  * (`ignored_until`, scripts/heavy-runs/run.js) is never due, but the report always names it; a wrong time there is red.
  *
@@ -65,22 +66,24 @@ function reasonOf(lines, now, before) {
 // Whether the line is a row with a value, whatever its age.
 const isMeasured = (line) => !reasonOf([line.split(',')], Infinity, -Infinity);
 
-// What is wrong with the maximum of the rows of the endpoints `all`, and of the table the process reads (`endpoints` of
-// readMaxima). Only a route this process answers itself has a deadline there; what it forwards (`ANY`) has none.
+// What is wrong with the maximum of every row of the list, also one of an endpoint the code (`all`) does not have, and of
+// the table the process reads (`endpoints` of readMaxima). Only a route this process answers itself has a deadline there;
+// what it forwards (`ANY`) has none.
 function wrongMaxima(rows, all, { defaultMs, endpoints }) {
+  const isKnown = (endpoint) => all.includes(endpoint) && !endpoint.startsWith('ANY ');
   const problemIn = (endpoint, cells) => {
     if (!COLUMNS.includes(cells.length)) return `not the columns ${HEADER} (a reason holds no comma)`;
     const [max, reason] = cells.slice(4);
     const problem = problemOf(max, reason, defaultMs);
     const kept = endpoints.get(endpoint) ?? defaultMs;
-    if (problem || endpoint.startsWith('ANY ') || Number(max) === kept) return problem;
+    if (problem || !isKnown(endpoint) || Number(max) === kept) return problem;
     return `a maximum of ${max} ms, but the process keeps to ${kept} ms (${SOURCE})`;
   };
-  const isKnown = (endpoint) => all.includes(endpoint) && !endpoint.startsWith('ANY ');
   return [
-    ...[...all].sort(byPath).flatMap((endpoint) =>
-      (rows.get(endpoint) ?? [])
-        .map((cells) => ({ name: endpoint, problem: problemIn(endpoint, cells) }))
+    ...[...rows.keys()].sort(byPath).flatMap((endpoint) =>
+      rows
+        .get(endpoint)
+        .map((cells) => ({ name: endpoint || 'an empty line', problem: problemIn(endpoint, cells) }))
         .filter(({ problem }) => problem),
     ),
     ...[...endpoints.keys()]
@@ -116,7 +119,12 @@ function judge(text, endpoints, now, before, { maxima = readMaxima(ROOT), all = 
     }
   }
   const unread = isWhole ? [] : [{ name: 'the file', problem: `its first line is not ${HEADER}, or its last line is cut` }];
-  const maximum = [...unread, ...wrongMaxima(rows, all, maxima)];
+  // An endpoint without a row has no maximum either. One of `endpoints` is due for it already.
+  const missing = (isWhole ? [...all] : [])
+    .filter((endpoint) => !rows.has(endpoint) && !endpoints.includes(endpoint))
+    .sort(byPath)
+    .map((name) => ({ name, problem: 'no row, so no maximum response time (max_ms)' }));
+  const maximum = [...unread, ...missing, ...wrongMaxima(rows, all, maxima)];
   return { endpoints, due, over, ignored, wrong, maximum, rows };
 }
 

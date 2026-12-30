@@ -10,7 +10,13 @@ export const DEFAULT_MAX_RESPONSE_MS = 500;
 // scripts/response-times/check.js is red when the two differ.
 export const ENDPOINT_MAX_RESPONSE_MS: Record<string, number> = {};
 
-// A HEAD request has no row of its own: it has the maximum of the GET.
+// The longest delay of a timer of Node.js, which runs a longer one after 1 ms.
+export const LONGEST_TIMER_MS = 2 ** 31 - 1;
+
+// A HEAD request has no row of its own: it has the maximum of the GET. The
+// result is the delay of a timer, so an entry no timer can keep, which check.js
+// refuses, gives the default instead of a deadline after 1 ms.
 export function maxResponseMs(endpoint: string): number {
-  return ENDPOINT_MAX_RESPONSE_MS[endpoint.replace(/^HEAD /, 'GET ')] ?? DEFAULT_MAX_RESPONSE_MS;
+  const own = ENDPOINT_MAX_RESPONSE_MS[endpoint.replace(/^HEAD /, 'GET ')] ?? DEFAULT_MAX_RESPONSE_MS;
+  return Number.isInteger(own) && own > 0 && own <= LONGEST_TIMER_MS ? own : DEFAULT_MAX_RESPONSE_MS;
 }
