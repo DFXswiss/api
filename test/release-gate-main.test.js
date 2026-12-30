@@ -6,13 +6,15 @@
 // release-verdict for the release pull request's own pull_request run),
 // against a fake `gh` and checks the check runs it writes on the head: one per
 // item ("release gate / release review", "release gate / Cloudflare security
-// review") and the overall "release gate", posted last. Each item is success or
-// failure; the overall check run is success only when every item is
+// review") and the overall "release gate", posted last. Each item is success,
+// failure or pending (no record yet; a check run in progress); the overall
+// check run is success only when every item is
 // success, failure when any item fails (or the head is not this repository's
-// staging). Every text is printable ASCII of at most 140
+// staging), pending otherwise. Every text is printable ASCII of at most 140
 // characters, and a check run is posted only when its state or text changed
 // (each case runs a second time against its own posts). The verdict run ends
-// green only on success and red on a failure. The two reviews count only as the commit statuses that the
+// red on a failure and green otherwise, also while the gate is pending: a green
+// run is no verdict, the check run "release gate" is. The two reviews count only as the commit statuses that the
 // App of agent.dfx.swiss wrote on the head. The gate reads no comment, no
 // permission, no repository file and no workflow run, and starts nothing: the
 // fake gh records any call that is not one of the gate's API reads or writes. The job conditions, triggers and the groups are checked in test/ci-start-rule.test.js.
@@ -70,9 +72,10 @@ const ALL = () => [releaseReview(), securityReview()];
 // the expected state of the overall check run "release gate"
 const SUCCESS = 'success';
 const FAILURE = 'failure';
+const PENDING = 'pending';
 // often matched lines
-const RELEASE_NONE = /^release: failure: no record of agent\.dfx\.swiss for a{40}$/m;
-const SECURITY_NONE = /^security: failure: no record of agent\.dfx\.swiss for a{40}$/m;
+const RELEASE_NONE = /^release: pending: no record of agent\.dfx\.swiss for a{40}$/m;
+const SECURITY_NONE = /^security: pending: no record of agent\.dfx\.swiss for a{40}$/m;
 const RELEASE_FAIL = /^release: failure: fail recorded for a{40}$/m;
 const SECURITY_FAIL = /^security: failure: fail recorded for a{40}$/m;
 const RELEASE_OTHER = /^release: failure: the record for a{40} is neither pass nor fail$/m;
@@ -83,13 +86,13 @@ const CASES = [
   { name: 'both items on the head pass', statuses: ALL(), expect: SUCCESS, summary: [RELEASE_OK, SECURITY_OK, /^gate: success: every item passes on a{40}$/m], urls: { release: /actions\/runs\/777$/, gate: /actions\/runs\/777$/ } },
   // the two reviews: per item the newest commit status of its exact name on the
   // head that the platform's App itself created decides; only success passes,
-  // and no record is a failure
-  { name: 'no record at all fails both reviews', statuses: [], expect: FAILURE, summary: [RELEASE_NONE, SECURITY_NONE, /^gate: failure: failed: release review, Cloudflare security review$/m] },
-  { name: 'no release review fails', statuses: [securityReview()], expect: FAILURE, summary: [RELEASE_NONE, SECURITY_OK, /^gate: failure: failed: release review$/m] },
-  { name: 'no Cloudflare security review fails', statuses: [releaseReview()], expect: FAILURE, summary: [RELEASE_OK, SECURITY_NONE, /^gate: failure: failed: Cloudflare security review$/m] },
-  { name: 'a failed release review fails', statuses: [releaseReview({ state: 'failure' }), securityReview()], expect: FAILURE, summary: [RELEASE_FAIL, SECURITY_OK] },
+  // and no record yet is pending, never a pass
+  { name: 'no record at all keeps both reviews pending', statuses: [], expect: PENDING, summary: [RELEASE_NONE, SECURITY_NONE, /^gate: pending: waiting for: release review, Cloudflare security review$/m] },
+  { name: 'no release review is pending', statuses: [securityReview()], expect: PENDING, summary: [RELEASE_NONE, SECURITY_OK, /^gate: pending: waiting for: release review$/m] },
+  { name: 'no Cloudflare security review is pending', statuses: [releaseReview()], expect: PENDING, summary: [RELEASE_OK, SECURITY_NONE, /^gate: pending: waiting for: Cloudflare security review$/m] },
+  { name: 'a failed release review fails', statuses: [releaseReview({ state: 'failure' }), securityReview()], expect: FAILURE, summary: [RELEASE_FAIL, SECURITY_OK, /^gate: failure: failed: release review$/m] },
   { name: 'a failed Cloudflare security review fails', statuses: [releaseReview(), securityReview({ state: 'failure' })], expect: FAILURE, summary: [RELEASE_OK, SECURITY_FAIL] },
-  { name: 'two release reviews do not stand for a security review', statuses: [releaseReview(), releaseReview()], expect: FAILURE, summary: [RELEASE_OK, SECURITY_NONE] },
+  { name: 'two release reviews do not stand for a security review', statuses: [releaseReview(), releaseReview()], expect: PENDING, summary: [RELEASE_OK, SECURITY_NONE] },
   ...['pending', 'error', 'x%0A::error::EVIL-STATE'].map((state) => ({ name: `a record with the state ${state} fails`, statuses: [releaseReview({ state }), securityReview()], expect: FAILURE, summary: [RELEASE_OTHER, SECURITY_OK], printedNot: /EVIL-STATE/ })),
   // the newest record decides, by time and then by id, not by the list order
   { name: 'a later failed review withdraws a pass', statuses: [...ALL(), releaseReview({ state: 'failure' })], expect: FAILURE, summary: [RELEASE_FAIL, SECURITY_OK] },
@@ -100,25 +103,29 @@ const CASES = [
   // the runner sees one page per status: every page is read
   { name: 'a record on a later page counts', statuses: [...Array.from({ length: 3 }, (_, i) => status('x', { context: `other ${i}` })), ...ALL()], expect: SUCCESS },
   // only the platform's App counts: a status of anyone else neither passes nor blocks
-  { name: 'a pass of a workflow token does not count', statuses: [releaseReview({ login: 'github-actions[bot]' }), securityReview()], expect: FAILURE, summary: [RELEASE_NONE, SECURITY_OK] },
-  { name: 'a pass of a person does not count', statuses: [releaseReview({ login: 'alice', type: 'User' }), securityReview()], expect: FAILURE, summary: RELEASE_NONE },
-  { name: 'a pass of another App does not count', statuses: [releaseReview({ login: 'other-app[bot]' }), securityReview()], expect: FAILURE, summary: RELEASE_NONE },
-  { name: "a pass of an account that is no Bot does not count under the App's name", statuses: [releaseReview({ type: 'User' }), securityReview()], expect: FAILURE, summary: RELEASE_NONE },
-  { name: 'a pass without a creator does not count', statuses: [releaseReview({ creator: null }), securityReview()], expect: FAILURE, summary: RELEASE_NONE },
+  { name: 'a pass of a workflow token does not count', statuses: [releaseReview({ login: 'github-actions[bot]' }), securityReview()], expect: PENDING, summary: [RELEASE_NONE, SECURITY_OK] },
+  { name: 'a pass of a person does not count', statuses: [releaseReview({ login: 'alice', type: 'User' }), securityReview()], expect: PENDING, summary: RELEASE_NONE },
+  { name: 'a pass of another App does not count', statuses: [releaseReview({ login: 'other-app[bot]' }), securityReview()], expect: PENDING, summary: RELEASE_NONE },
+  { name: "a pass of an account that is no Bot does not count under the App's name", statuses: [releaseReview({ type: 'User' }), securityReview()], expect: PENDING, summary: RELEASE_NONE },
+  { name: 'a pass without a creator does not count', statuses: [releaseReview({ creator: null }), securityReview()], expect: PENDING, summary: RELEASE_NONE },
   { name: "a stranger's later fail does not block", statuses: [...ALL(), releaseReview({ login: 'mallory', type: 'User', state: 'failure' })], expect: SUCCESS },
   { name: "a stranger's later pass does not replace a fail", statuses: [releaseReview({ state: 'failure' }), securityReview(), releaseReview({ login: 'mallory', type: 'User' })], expect: FAILURE, summary: RELEASE_FAIL },
   // exactly the two names
-  { name: 'a status of the gate item name is no record', statuses: [releaseReview({ context: 'release gate / release review' }), securityReview()], expect: FAILURE, summary: RELEASE_NONE },
-  { name: 'a record name in another case is no record', statuses: [releaseReview({ context: 'Release record / release review' }), securityReview()], expect: FAILURE, summary: RELEASE_NONE },
-  { name: 'a longer record name is no record', statuses: [releaseReview({ context: 'release record / release review 2' }), securityReview()], expect: FAILURE, summary: RELEASE_NONE },
+  { name: 'a status of the gate item name is no record', statuses: [releaseReview({ context: 'release gate / release review' }), securityReview()], expect: PENDING, summary: RELEASE_NONE },
+  { name: 'a record name in another case is no record', statuses: [releaseReview({ context: 'Release record / release review' }), securityReview()], expect: PENDING, summary: RELEASE_NONE },
+  { name: 'a longer record name is no record', statuses: [releaseReview({ context: 'release record / release review 2' }), securityReview()], expect: PENDING, summary: RELEASE_NONE },
   // no text of a status reaches the log or a check run
   { name: 'the text of a status is never printed', statuses: [releaseReview({ description: 'x%0A::error::EVIL-TEXT' }), securityReview({ state: 'failure', description: 'EVIL-TEXT' })], expect: FAILURE, summary: SECURITY_FAIL, printedNot: /EVIL-TEXT/ },
   { name: 'a failed read of the statuses fails closed', statuses: ALL(), fake: 'statuses-down', stopped: true, exit: 1 },
-  // the verdict run (the release pull request's own pull_request run): green
-  // only on success, red on a failure
+  // the verdict run (the release pull request's own pull_request run): red on
+  // a failure, green on success and while pending, when its log names the open
+  // items and the check run "release gate" stays pending
   { name: 'a passing verdict run passes its job', event: 'pull_request', statuses: ALL(), expect: SUCCESS },
   { name: 'a failing verdict run fails its job', event: 'pull_request', statuses: [releaseReview({ state: 'failure' }), securityReview()], expect: FAILURE, exit: 1, stdout: /The release gate fails on a{40}: failed: release review/ },
-  { name: 'a verdict run without the records is red', event: 'pull_request', statuses: [], expect: FAILURE, exit: 1, stdout: /The release gate fails on a{40}: failed: release review, Cloudflare security review/ },
+  { name: 'a verdict run without the records is pending and ends green', event: 'pull_request', statuses: [], expect: PENDING, stdout: /The release gate is pending on a{40}: waiting for: release review, Cloudflare security review\. This green job is no verdict/ },
+  { name: 'a verdict run with one passed and one missing record is pending and ends green', event: 'pull_request', statuses: [releaseReview()], expect: PENDING, stdout: /The release gate is pending on a{40}: waiting for: Cloudflare security review\. / },
+  { name: 'a verdict run with a failed and a missing record is red', event: 'pull_request', statuses: [releaseReview({ state: 'failure' })], expect: FAILURE, exit: 1, summary: [RELEASE_FAIL, SECURITY_NONE], stdout: /The release gate fails on a{40}: failed: release review$/m },
+  { name: 'a pending manual run ends green', event: 'workflow_dispatch', statuses: [releaseReview()], expect: PENDING, summary: [RELEASE_OK, SECURITY_NONE, /^gate: pending: waiting for: Cloudflare security review$/m] },
   { name: 'a failing manual run ends green', event: 'workflow_dispatch', statuses: [releaseReview({ state: 'failure' }), securityReview()], expect: FAILURE },
   // GitHub's job condition compares without case; on pull_request the step
   // fails every pull request that is not exactly the release pull request
@@ -143,10 +150,11 @@ const CASES = [
   { name: 'a pull_request run of a closed pull request fails without a check run', event: 'pull_request', pr: prJson({ state: 'closed' }), statuses: ALL(), expect: null, exit: 1, stdout: /is not open; this pull_request run judges nothing and fails/ },
   // a check run is posted only when its state or text differs from the newest
   // check run of that name (every case also runs a second time against its own
-  // posts and must post nothing then)
+  // posts and must post nothing then); a check run in progress is pending
   { name: 'a changed overall text is posted again alone', statuses: [releaseReview({ state: 'failure' }), securityReview()], expect: FAILURE, alter: (l) => { l.gate.summary = 'failed: Cloudflare security review'; }, reposted: ['gate'] },
   { name: 'a changed overall conclusion is posted again alone', statuses: ALL(), expect: SUCCESS, alter: (l) => { l.gate.conclusion = 'failure'; }, reposted: ['gate'] },
   { name: 'an overall check run in progress is followed by the verdict', statuses: ALL(), expect: SUCCESS, alter: (l) => { l.gate = { status: 'in_progress', conclusion: 'success', summary: l.gate.summary }; }, reposted: ['gate'] },
+  { name: 'a completed check run with the pending text is followed by the pending one', statuses: [securityReview()], expect: PENDING, alter: (l) => { l.release = { status: 'completed', conclusion: 'neutral', summary: l.release.summary }; }, reposted: ['release'] },
   // every run of the gate has another URL, so a link is never compared
   { name: 'check runs with the link of an earlier run are not posted again', statuses: ALL(), expect: SUCCESS, alter: (l) => { for (const k of ['release', 'security', 'gate']) l[k].details_url = 'https://github.com/DFXswiss/front-api/actions/runs/1'; }, reposted: [] },
   { name: 'an item check run that was never posted is posted alone', statuses: ALL(), expect: SUCCESS, alter: (l) => { delete l.security; }, reposted: ['security'] },
@@ -159,7 +167,7 @@ const CASES = [
 ];
 
 // The fake gh: answers the API reads from files and records the check-run
-// writes; anything else (gh workflow run, gh run rerun, an
+// writes; anything else (gh workflow run, gh run rerun, the cancel of a run, an
 // unknown path or method) is recorded as unexpected and fails the call.
 const FAKE_GH = `#!/usr/bin/env bash
 set -euo pipefail
@@ -248,7 +256,9 @@ function runOnce(workflowText, c, latest) {
   return out;
 }
 
-const stateOf = (p) => (p.status === 'completed' ? p.conclusion : `?${p.status}`);
+// a check run in progress without a conclusion is pending
+const isPending = (p) => p.status === 'in_progress' && p.conclusion === undefined;
+const stateOf = (p) => (p.status === 'completed' ? p.conclusion : isPending(p) ? PENDING : `?${p.status}`);
 
 function checkRun(c, r, failures, label) {
   const name = `${c.name}${label}`;
@@ -266,13 +276,13 @@ function checkRun(c, r, failures, label) {
 function checkPosts(c, posts, failures) {
   // every check run: the gate's names, exactly the head, a fixed text of at
   // most 140 printable ASCII characters, a link, completed with success or
-  // failure
+  // failure, or in progress without a conclusion
   for (const p of posts) {
     if (!(p.name in KEY_OF) || p.head_sha !== HEAD) failures.push(`${c.name}: posted ${p.name} on ${p.head_sha}`);
     if (!/^[ -~]{0,140}$/.test(p['output[summary]'] ?? '')) failures.push(`${c.name}: ${p.name}: text not printable ASCII of at most 140 characters (${p['output[summary]']})`);
     if (!/^https:\/\/github\.com\//.test(p.details_url ?? '')) failures.push(`${c.name}: ${p.name}: no link (${p.details_url})`);
     if (!p['output[title]']) failures.push(`${c.name}: ${p.name}: no title`);
-    const okShape = p.status === 'completed' && (p.conclusion === 'success' || p.conclusion === 'failure');
+    const okShape = isPending(p) || (p.status === 'completed' && (p.conclusion === 'success' || p.conclusion === 'failure'));
     if (!okShape) failures.push(`${c.name}: ${p.name}: status ${p.status} with conclusion ${p.conclusion}`);
   }
 }
@@ -308,8 +318,10 @@ function runCases(workflowText, { cases = CASES, stopAtFirst = false } = {}) {
     const state = Object.fromEntries(posts.map((p) => [KEY_OF[p.name], stateOf(p)]));
     if (state.gate !== c.expect) failures.push(`${c.name}: release gate ${state.gate}, expected ${c.expect} (${posts.map((p) => `${KEY_OF[p.name]}=${stateOf(p)} ${p['output[summary]']}`).join(' | ')})`);
     // the overall state follows from the items: success only when every item
-    // is success, failure when any fails (or the head is not the release head)
-    const derived = c.notRelease || [state.release, state.security].includes('failure') ? 'failure' : 'success';
+    // is success, failure when any fails (or the head is not the release
+    // head), pending otherwise
+    const items = [state.release, state.security];
+    const derived = c.notRelease || items.includes('failure') ? 'failure' : items.includes(PENDING) ? PENDING : 'success';
     if (state.gate !== derived) failures.push(`${c.name}: release gate ${state.gate}, but its items give ${derived}`);
     const lines = posts.map((p) => `${KEY_OF[p.name]}: ${stateOf(p)}: ${p['output[summary]']}`).join('\n');
     for (const re of [c.summary ?? []].flat()) {
@@ -338,6 +350,8 @@ function staticProblems(workflowText) {
   const problems = [];
   const workflow = YAML.parse(workflowText);
   const script = String(workflow.jobs['release-verdict']?.steps?.[0]?.run ?? '');
+  // a pending gate ends its run at once
+  if (/\bsleep\b/.test(script)) problems.push('the gate must not wait');
   // the cut of a text: no text of the gate is that long today, so no case shows it
   if (!script.includes('text=${text:0:140}')) problems.push('a text must be cut to 140 characters');
   // both jobs run the same script
@@ -352,12 +366,14 @@ const MUTATIONS = [
   { id: 'overall-not-release-ignored', from: 'if [ -z "$release_pr" ]; then', to: 'if false; then' },
   // the items and the overall check run
   { id: 'overall-failures-ignored', from: 'elif [ "${#failed[@]}" -gt 0 ]; then', to: 'elif false; then' },
-  { id: 'overall-without-release-review', from: 'for name in "$RELEASE_ITEM" "$SECURITY_ITEM"; do\n            if', to: 'for name in "$SECURITY_ITEM"; do\n            if' },
-  { id: 'overall-without-security-review', from: 'for name in "$RELEASE_ITEM" "$SECURITY_ITEM"; do\n            if', to: 'for name in "$RELEASE_ITEM"; do\n            if' },
+  { id: 'overall-pending-ignored', from: 'elif [ "${#waiting[@]}" -gt 0 ]; then', to: 'elif false; then' },
+  { id: 'overall-without-release-review', from: 'for name in "$RELEASE_ITEM" "$SECURITY_ITEM"; do\n            case', to: 'for name in "$SECURITY_ITEM"; do\n            case' },
+  { id: 'overall-without-security-review', from: 'for name in "$RELEASE_ITEM" "$SECURITY_ITEM"; do\n            case', to: 'for name in "$RELEASE_ITEM"; do\n            case' },
   { id: 'items-not-posted', from: 'post "${GATE} / ${name}"', to: 'true "${GATE} / ${name}"' },
-  { id: 'record-none-as-success', from: 'none) item "$name" failure', to: 'none) item "$name" success' },
-  { id: 'record-none-as-pending', from: 'none) item "$name" failure', to: 'none) item "$name" pending' },
+  { id: 'record-none-as-success', from: 'none) item "$name" pending', to: 'none) item "$name" success' },
+  { id: 'record-none-as-failure', from: 'none) item "$name" pending', to: 'none) item "$name" failure' },
   { id: 'record-fail-as-success', from: 'failure) item "$name" failure', to: 'failure) item "$name" success' },
+  { id: 'record-fail-as-pending', from: 'failure) item "$name" failure', to: 'failure) item "$name" pending' },
   { id: 'record-other-state-as-success', from: '*) item "$name" failure', to: '*) item "$name" success' },
   // which status is a record: exactly the name, exactly the platform's App
   { id: 'record-any-name', from: '.context == $c and ', to: '' },
@@ -382,16 +398,22 @@ const MUTATIONS = [
   { id: 'pr-head-checked-on-every-event', from: 'if [ "$EVENT_NAME" = "pull_request" ] && [ "$head_sha" != "$PR_HEAD" ]; then', to: 'if [ "$head_sha" != "$PR_HEAD" ]; then' },
   // a check run is posted only when its state or text changed
   { id: 'repost-unchanged', from: 'if [ -n "$latest" ] && [ "$latest" = "$want" ]; then', to: 'if false; then' },
-  { id: 'dedupe-ignores-text', pairs: [['"" end), (.output.summary // "")] | @json', '"" end), ""] | @json'], ["'[$c, $s]'", "'[$c, \"\"]'"]] },
-  { id: 'dedupe-ignores-state', pairs: [['[(if .status == "completed" then (.conclusion // "") else "" end), ', '["", '], ["'[$c, $s]'", "'[\"\", $s]'"]] },
+  { id: 'dedupe-ignores-text', pairs: [['"pending" end), (.output.summary // "")] | @json', '"pending" end), ""] | @json'], ["'[$c, $s]'", "'[$c, \"\"]'"]] },
+  { id: 'dedupe-ignores-state', pairs: [['[(if .status == "completed" then (.conclusion // "") elif .status == null then "" else "pending" end), ', '["", '], ["'[$c, $s]'", "'[\"\", $s]'"]] },
   { id: 'dedupe-compares-link', pairs: [['(.output.summary // "")] | @json', '(.output.summary // ""), .details_url] | @json'], ["--arg s \"$text\" '[$c, $s]'", "--arg s \"$text\" --arg u \"$RUN_URL\" '[$c, $s, $u]'"]] },
-  { id: 'dedupe-in-progress-as-conclusion', from: '(if .status == "completed" then (.conclusion // "") else "" end)', to: '(.conclusion // "")' },
+  { id: 'dedupe-in-progress-as-conclusion', from: '(if .status == "completed" then (.conclusion // "") elif .status == null then "" else "pending" end)', to: '(.conclusion // "")' },
   { id: 'posted-in-progress', from: '-f status=completed -f conclusion="$verdict"', to: '-f status=in_progress' },
+  { id: 'pending-posted-completed', from: '-f status=in_progress', to: '-f status=completed -f conclusion=neutral' },
   { id: 'text-not-cut', from: 'text=${text:0:140}', to: 'true' },
-  // the verdict run: green only on success, red on a failure
-  { id: 'verdict-failure-green', from: '            echo "::error::The release gate fails on ${head_sha}: ${overall_text}"\n            exit 1\n', to: '            exit 0\n' },
-  { id: 'verdict-success-red', from: 'if [ "$EVENT_NAME" = "pull_request" ] && [ "$overall" != "success" ]; then', to: 'if [ "$EVENT_NAME" = "pull_request" ]; then' },
-  { id: 'every-run-verdict', from: 'if [ "$EVENT_NAME" = "pull_request" ] && [ "$overall" != "success" ]; then', to: 'if [ "$overall" != "success" ]; then' },
+  // the verdict run: red on a failure, green on success and while pending,
+  // without a cancel of its own run and without waiting
+  { id: 'verdict-pending-red', from: 'the check run ${GATE} stays pending."\n              exit 0\n', to: 'the check run ${GATE} stays pending."\n              exit 1\n' },
+  { id: 'verdict-pending-unnamed', from: 'is pending on ${head_sha}: ${overall_text}.', to: 'is pending on ${head_sha}.' },
+  { id: 'verdict-pending-cancels', from: '            pending)\n', to: '            pending)\n              gh api -X POST "repos/${REPO}/actions/runs/777/cancel" || true\n' },
+  { id: 'verdict-pending-waits', from: '            pending)\n', to: '            pending)\n              sleep 1\n' },
+  { id: 'verdict-failure-green', from: '              echo "::error::The release gate fails on ${head_sha}: ${overall_text}"\n              exit 1\n', to: '              exit 0\n' },
+  { id: 'verdict-success-red', from: '            success)\n              exit 0\n', to: '            success)\n              exit 1\n' },
+  { id: 'every-run-verdict', from: '          if [ "$EVENT_NAME" != "pull_request" ]; then\n            exit 0\n          fi\n', to: '' },
   // a pull_request run never ends green without judging
   { id: 'closed-pr-green', from: '              echo "::error::Pull request #${PR} is not open; this pull_request run judges nothing and fails."\n              exit 1\n', to: '              exit 0\n' },
   { id: 'error-leaves-pass', from: 'post "$GATE" failure "the evaluation stopped', to: 'post "$GATE" success "the evaluation stopped' },
@@ -410,13 +432,15 @@ const CATCH = {
   'no-head-ref-check': 'a head branch name is never printed',
   'no-head-repo-check': 'a fork head staging fails the gate',
   'overall-not-release-ignored': 'a head branch name is never printed',
-  'overall-failures-ignored': 'no record at all fails both reviews',
-  'overall-without-release-review': 'no release review fails',
-  'overall-without-security-review': 'no Cloudflare security review fails',
+  'overall-failures-ignored': 'a failed release review fails',
+  'overall-pending-ignored': 'a pending manual run ends green',
+  'overall-without-release-review': 'no release review is pending',
+  'overall-without-security-review': 'no Cloudflare security review is pending',
   'items-not-posted': 'both items on the head pass',
-  'record-none-as-success': 'no release review fails',
-  'record-none-as-pending': 'no release review fails',
+  'record-none-as-success': 'no release review is pending',
+  'record-none-as-failure': 'a verdict run without the records is pending and ends green',
   'record-fail-as-success': 'a failed release review fails',
+  'record-fail-as-pending': 'a verdict run with a failed and a missing record is red',
   'record-other-state-as-success': 'a record with the state pending fails',
   'record-any-name': 'two release reviews do not stand for a security review',
   'record-name-prefix': 'a longer record name is no record',
@@ -441,7 +465,12 @@ const CATCH = {
   'dedupe-compares-link': 'check runs with the link of an earlier run are not posted again',
   'dedupe-in-progress-as-conclusion': 'an overall check run in progress is followed by the verdict',
   'posted-in-progress': 'both items on the head pass',
+  'pending-posted-completed': 'a pending manual run ends green',
   'text-not-cut': 'static',
+  'verdict-pending-red': 'a verdict run without the records is pending and ends green',
+  'verdict-pending-unnamed': 'a verdict run without the records is pending and ends green',
+  'verdict-pending-cancels': 'a verdict run without the records is pending and ends green',
+  'verdict-pending-waits': 'static',
   'verdict-failure-green': 'a failing verdict run fails its job',
   'verdict-success-red': 'a passing verdict run passes its job',
   'every-run-verdict': 'a failing manual run ends green',

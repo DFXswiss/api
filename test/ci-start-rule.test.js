@@ -55,8 +55,8 @@
 //   l) a workflow sets no workflow-level permissions, or any workflow or job
 //      other than the release gate's gate and verdict jobs may write check
 //      runs (checks: write or write-all): the check runs "release gate" and
-//      "release gate / <item>" are written only by them; no job of the
-//      release gate may write Actions; commit
+//      "release gate / <item>" are written only by them; no job of the release
+//      gate may write Actions (it starts and cancels no run); commit
 //      statuses are written only by the two report jobs of the light workflow
 //      (REPORT_JOBS), which rule b pins as whole jobs.
 // A new heavy suite is a run of test/heavy-runs.json, never a workflow
@@ -534,7 +534,8 @@ const RELEASE_FAIL_CLOSED = new Set(['release-source-branch.yml:release-source']
 // branch (a dispatch from another branch runs that branch's copy of the file);
 // no comment, schedule or finished run starts it (develop's rule,
 // CONTRIBUTING.md). Its verdict job runs only on the release pull request's
-// own pull_request events. Every trigger judges one pull request in the
+// own pull_request events; it ends green while the gate is pending, which is
+// no verdict. Neither job may write Actions. Every trigger judges one pull request in the
 // group of its number. No job carries a check name of the gate (a skipped job
 // of that name would count as passed), no other job may write check runs
 // (rule l), and no workflow name, job name or check name carries "A38" (rule
@@ -556,6 +557,7 @@ const RELEASE_VERDICT_IF = "github.event_name == 'pull_request' && github.event.
 // the same queue.
 const RELEASE_GATE_GROUP = 'release-gate-main-pr-${{ inputs.pr }}';
 const RELEASE_VERDICT_GROUP = 'release-gate-main-pr-${{ github.event.pull_request.number }}';
+// both jobs: check runs only, no Actions (no run is started or cancelled)
 const RELEASE_GATE_PERMISSIONS = { checks: 'write', contents: 'read', 'pull-requests': 'read', statuses: 'read' };
 const RELEASE_GATE_STEP_ENV = {
   GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}',
@@ -1000,12 +1002,12 @@ function check(dir) {
       if (permissions === undefined) continue;
       const writesChecks = typeof permissions === 'string' ? /write/i.test(permissions) : String(permissions?.checks ?? '').toLowerCase() === 'write';
       if (writesChecks && !allowed) fail('l',`${where} may write check runs; only ${RELEASE_GATE} and ${RELEASE_VERDICT} write the check runs of the release gate`);
-      // no job of the release gate writes Actions
+      // no job of the release gate may write Actions
       const writesActions = typeof permissions === 'string' ? /write/i.test(permissions) : String(permissions?.actions ?? '').toLowerCase() === 'write';
       if (String(permissions?.statuses ?? '').toLowerCase() === 'write' && !(where in REPORT_JOBS)) {
         fail('l', `${where} may write commit statuses; only ${Object.keys(REPORT_JOBS).join(' and ')} may`);
       }
-      if (file === RELEASE_GATE_FILE && writesActions) fail('l', `${where} may write Actions; no job of the release gate may`);
+      if (file === RELEASE_GATE_FILE && writesActions) fail('l', `${where} may write Actions; the release gate starts and cancels no run`);
     }
 
     // b) exact permissions of the light workflow and its canceller
@@ -1357,8 +1359,8 @@ const MUTATIONS = [
   { id: 'canceller-missing', file: 'cancel-light-test.yml', remove: true, rule: 'g' },
   // release source branch and other workflows
   { id: 'release-source-ordinary-pr', file: 'release-source-branch.yml', from: '    branches:\n      - staging\n      - main\n', to: '', rule: 'c' },
-  // it is the second required workflow under "Require workflows to pass"
-  // (the gate's job is skipped for another head): no job-level condition
+  // it is the one required workflow under "Require workflows to pass" (the
+  // release gate's file may never be one): no job-level condition
   { id: 'release-source-job-if', file: 'release-source-branch.yml', from: '    name: Release source branch\n', to: "    name: Release source branch\n    if: github.event.pull_request.head.ref == 'staging' || github.event.pull_request.head.ref == 'develop'\n", rule: 'c' },
   { id: 'release-source-into-develop', file: 'release-source-branch.yml', from: '      - main\n', to: '      - main\n      - develop\n', rule: 'c' },
   { id: 'new-pr-workflow', file: 'codeql.yml', add: 'name: codeql\non:\n  pull_request:\njobs:\n  analyze:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n', rule: 'a' },

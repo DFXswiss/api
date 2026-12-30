@@ -8,13 +8,14 @@ name: release gate
 #   "release gate / release review",
 #   "release gate / Cloudflare security review",
 # and the overall check run "release gate", the required check of main:
-# success only when every item is success, failure otherwise. No job carries
-# the name of one of these check runs: a skipped job of that name would count
-# as passed.
+# success only when every item is success, failure when any item fails,
+# pending (a check run in progress) otherwise. No job carries the name of one
+# of these check runs: a skipped job of that name would count as passed.
 #
 # Item states: the newest record of the review on the head passed -> success;
-# it failed, or there is none -> failure. A check run is posted only when its
-# state or text differs from the newest check run of that name on the head;
+# it failed -> failure; there is none yet -> pending. A check run is posted
+# only when its state or text differs from the newest check run of that name
+# on the head;
 # every text is fixed, printable ASCII and at most 140 characters, and no
 # text of a record reaches the log or a check run.
 #
@@ -25,7 +26,7 @@ name: release gate
 # It starts nothing and waits for no heavy run: no heavy check runs in the CI
 # (CONTRIBUTING.md, Heavy suites). The rows of the heavy runs, those of the
 # full-stack E2E of DFXswiss/app included, are judged by Release source branch,
-# the second required workflow of main. The gate checks out
+# the required workflow of main. The gate checks out
 # nothing and runs no code of the pull request; it reads the pull request and
 # the commit statuses of its head with the API. The
 # records are the commit statuses "release record / release review" and
@@ -35,12 +36,17 @@ name: release gate
 #
 # The verdict job (release gate verdict) runs only on the release pull
 # request's own pull_request events into main. It judges and posts like the
-# other runs, then ends its run by the overall state: success -> green,
-# failure -> red. The admin ruleset "Require workflows to pass" pins this
-# file on the default branch for pull requests into main; its result is the
-# one verdict a workflow on another branch cannot forge (CONTRIBUTING.md,
-# Test and review protocol). Manual runs end green and leave the verdict in
-# the check runs.
+# other runs, then ends its run: red on a failure, green on success and also
+# while the gate is pending, because an open item is no failed check. It does
+# not cancel itself, wait or fail then.
+#
+# A green job is no verdict: it says only that the run judged without a
+# failure. The verdict is the check run "release gate" alone, which stays
+# pending until every item holds and so keeps the merge out. Only that check
+# run may be required on main, never this job and never a ruleset "Require
+# workflows to pass" with this file: such a rule would let a pending head
+# through (CONTRIBUTING.md, Test and review protocol). Manual runs end green
+# and leave the verdict in the check runs.
 #
 # Triggers: the release pull request into main (opened, synchronize,
 # reopened) and a manual run for a pull request number, only from the default
@@ -146,15 +152,14 @@ jobs:
             exit 1
           fi
           # A pull_request run judges exactly the head of its event: its result
-          # (the required workflow's verdict) belongs to that commit. A newer
-          # head has a run of its own.
+          # belongs to that commit. A newer head has a run of its own.
           if [ "$EVENT_NAME" = "pull_request" ] && [ "$head_sha" != "$PR_HEAD" ]; then
             echo "::error::Pull request #${PR} moved to ${head_sha}; this pull_request run judges nothing. The run of the new head decides."
             exit 1
           fi
           # The check runs of the gate on the head. One is posted only when its
           # state or its text differs from the newest check run of that name
-          # on the head (one that is not completed has no state), so a repeated
+          # on the head (one that is not completed is pending), so a repeated
           # run adds no check runs to an unchanged head. The link is not
           # compared: every run of the gate has another URL. The text
           # is printable ASCII, at most 140 characters, built from fixed words
@@ -168,13 +173,17 @@ jobs:
             text=$(printf '%s' "$3" | LC_ALL=C tr -cd ' -~')
             text=${text:0:140}
             name_q=$(jq -rn --arg n "$name" '$n | @uri')
-            latest=$(gh api "repos/${REPO}/commits/${head_sha}/check-runs?check_name=${name_q}&filter=latest" --jq '[.check_runs[]] | sort_by(.id) | last // {} | [(if .status == "completed" then (.conclusion // "") else "" end), (.output.summary // "")] | @json' </dev/null) || latest=""
+            latest=$(gh api "repos/${REPO}/commits/${head_sha}/check-runs?check_name=${name_q}&filter=latest" --jq '[.check_runs[]] | sort_by(.id) | last // {} | [(if .status == "completed" then (.conclusion // "") elif .status == null then "" else "pending" end), (.output.summary // "")] | @json' </dev/null) || latest=""
             want=$(jq -cn --arg c "$verdict" --arg s "$text" '[$c, $s]')
             if [ -n "$latest" ] && [ "$latest" = "$want" ]; then
               echo "${name}: ${verdict} (unchanged; not posted again)"
               return 0
             fi
-            gh api -X POST "repos/${REPO}/check-runs" -f name="$name" -f head_sha="$head_sha" -f status=completed -f conclusion="$verdict" -f details_url="$RUN_URL" -f "output[title]=$verdict" -f "output[summary]=$text" >/dev/null
+            if [ "$verdict" = "pending" ]; then
+              gh api -X POST "repos/${REPO}/check-runs" -f name="$name" -f head_sha="$head_sha" -f status=in_progress -f details_url="$RUN_URL" -f "output[title]=pending" -f "output[summary]=$text" >/dev/null
+            else
+              gh api -X POST "repos/${REPO}/check-runs" -f name="$name" -f head_sha="$head_sha" -f status=completed -f conclusion="$verdict" -f details_url="$RUN_URL" -f "output[title]=$verdict" -f "output[summary]=$text" >/dev/null
+            fi
             echo "${name}: ${verdict} - ${text}"
           }
           on_exit() {
@@ -201,8 +210,8 @@ jobs:
           #    names the creator; no other account, no other App and no
           #    workflow token can carry that name), so a status of anyone else
           #    neither passes nor blocks. Of those the newest (created_at, id)
-          #    decides: success passes; failure, any other state and no status
-          #    at all fail. Who may have a review recorded is kept on
+          #    decides: success passes; failure and any other state fail; no
+          #    status yet is pending. Who may have a review recorded is kept on
           #    agent.dfx.swiss, not here. A failed read stops the evaluation,
           #    which fails the gate. The text of a status is never read.
           RECORDER='dfx-agent[bot]'
@@ -216,7 +225,7 @@ jobs:
             case "$record" in
               success) item "$name" success "pass recorded for ${head_sha}" ;;
               failure) item "$name" failure "fail recorded for ${head_sha}" ;;
-              none) item "$name" failure "no record of agent.dfx.swiss for ${head_sha}" ;;
+              none) item "$name" pending "no record of agent.dfx.swiss for ${head_sha}" ;;
               *) item "$name" failure "the record for ${head_sha} is neither pass nor fail" ;;
             esac
           }
@@ -224,11 +233,16 @@ jobs:
           record_item "$SECURITY_ITEM"
           # 2. The overall check run: success only when every item is success,
           #    failure when any item fails (or the head is not the release
-          #    head). The items are posted first, the overall check run last,
-          #    so it never shows success before them.
+          #    head), pending otherwise. The items are posted first, the
+          #    overall check run last, so it never shows success before them.
           failed=()
+          waiting=()
           for name in "$RELEASE_ITEM" "$SECURITY_ITEM"; do
-            if [ "${item_state[$name]}" != "success" ]; then failed+=("$name"); fi
+            case "${item_state[$name]}" in
+              success) ;;
+              pending) waiting+=("$name") ;;
+              *) failed+=("$name") ;;
+            esac
           done
           if [ -z "$release_pr" ]; then
             overall=failure
@@ -236,6 +250,9 @@ jobs:
           elif [ "${#failed[@]}" -gt 0 ]; then
             overall=failure
             overall_text="failed: $(printf '%s, ' "${failed[@]}" | sed 's/, $//')"
+          elif [ "${#waiting[@]}" -gt 0 ]; then
+            overall=pending
+            overall_text="waiting for: $(printf '%s, ' "${waiting[@]}" | sed 's/, $//')"
           else
             overall=success
             overall_text="every item passes on ${head_sha}"
@@ -246,15 +263,31 @@ jobs:
           post "$GATE" "$overall" "$overall_text"
           judged=yes
           # Manual runs end green: their verdict is the check runs. The verdict
-          # run of the release pull request ends by the overall state.
-          if [ "$EVENT_NAME" = "pull_request" ] && [ "$overall" != "success" ]; then
-            echo "::error::The release gate fails on ${head_sha}: ${overall_text}"
-            exit 1
+          # run of the release pull request ends red on a failure, else green.
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            exit 0
           fi
+          case "$overall" in
+            success)
+              exit 0
+              ;;
+            pending)
+              # Pending is no failure, so the job ends green. That is no
+              # verdict: the pending check run "release gate" posted above
+              # keeps the merge out until every item holds.
+              echo "::notice::The release gate is pending on ${head_sha}: ${overall_text}. This green job is no verdict; the check run ${GATE} stays pending."
+              exit 0
+              ;;
+            *)
+              echo "::error::The release gate fails on ${head_sha}: ${overall_text}"
+              exit 1
+              ;;
+          esac
 
   release-verdict:
-    # The release pull request's own pull_request run (the run the required
-    # workflow of main carries). Not the name of a check run of the gate.
+    # The release pull request's own pull_request run. A green job is no
+    # verdict and may never be required on main (see the header). Not the name
+    # of a check run of the gate.
     name: release gate verdict
     permissions:
       checks: write
@@ -324,15 +357,14 @@ jobs:
             exit 1
           fi
           # A pull_request run judges exactly the head of its event: its result
-          # (the required workflow's verdict) belongs to that commit. A newer
-          # head has a run of its own.
+          # belongs to that commit. A newer head has a run of its own.
           if [ "$EVENT_NAME" = "pull_request" ] && [ "$head_sha" != "$PR_HEAD" ]; then
             echo "::error::Pull request #${PR} moved to ${head_sha}; this pull_request run judges nothing. The run of the new head decides."
             exit 1
           fi
           # The check runs of the gate on the head. One is posted only when its
           # state or its text differs from the newest check run of that name
-          # on the head (one that is not completed has no state), so a repeated
+          # on the head (one that is not completed is pending), so a repeated
           # run adds no check runs to an unchanged head. The link is not
           # compared: every run of the gate has another URL. The text
           # is printable ASCII, at most 140 characters, built from fixed words
@@ -346,13 +378,17 @@ jobs:
             text=$(printf '%s' "$3" | LC_ALL=C tr -cd ' -~')
             text=${text:0:140}
             name_q=$(jq -rn --arg n "$name" '$n | @uri')
-            latest=$(gh api "repos/${REPO}/commits/${head_sha}/check-runs?check_name=${name_q}&filter=latest" --jq '[.check_runs[]] | sort_by(.id) | last // {} | [(if .status == "completed" then (.conclusion // "") else "" end), (.output.summary // "")] | @json' </dev/null) || latest=""
+            latest=$(gh api "repos/${REPO}/commits/${head_sha}/check-runs?check_name=${name_q}&filter=latest" --jq '[.check_runs[]] | sort_by(.id) | last // {} | [(if .status == "completed" then (.conclusion // "") elif .status == null then "" else "pending" end), (.output.summary // "")] | @json' </dev/null) || latest=""
             want=$(jq -cn --arg c "$verdict" --arg s "$text" '[$c, $s]')
             if [ -n "$latest" ] && [ "$latest" = "$want" ]; then
               echo "${name}: ${verdict} (unchanged; not posted again)"
               return 0
             fi
-            gh api -X POST "repos/${REPO}/check-runs" -f name="$name" -f head_sha="$head_sha" -f status=completed -f conclusion="$verdict" -f details_url="$RUN_URL" -f "output[title]=$verdict" -f "output[summary]=$text" >/dev/null
+            if [ "$verdict" = "pending" ]; then
+              gh api -X POST "repos/${REPO}/check-runs" -f name="$name" -f head_sha="$head_sha" -f status=in_progress -f details_url="$RUN_URL" -f "output[title]=pending" -f "output[summary]=$text" >/dev/null
+            else
+              gh api -X POST "repos/${REPO}/check-runs" -f name="$name" -f head_sha="$head_sha" -f status=completed -f conclusion="$verdict" -f details_url="$RUN_URL" -f "output[title]=$verdict" -f "output[summary]=$text" >/dev/null
+            fi
             echo "${name}: ${verdict} - ${text}"
           }
           on_exit() {
@@ -379,8 +415,8 @@ jobs:
           #    names the creator; no other account, no other App and no
           #    workflow token can carry that name), so a status of anyone else
           #    neither passes nor blocks. Of those the newest (created_at, id)
-          #    decides: success passes; failure, any other state and no status
-          #    at all fail. Who may have a review recorded is kept on
+          #    decides: success passes; failure and any other state fail; no
+          #    status yet is pending. Who may have a review recorded is kept on
           #    agent.dfx.swiss, not here. A failed read stops the evaluation,
           #    which fails the gate. The text of a status is never read.
           RECORDER='dfx-agent[bot]'
@@ -394,7 +430,7 @@ jobs:
             case "$record" in
               success) item "$name" success "pass recorded for ${head_sha}" ;;
               failure) item "$name" failure "fail recorded for ${head_sha}" ;;
-              none) item "$name" failure "no record of agent.dfx.swiss for ${head_sha}" ;;
+              none) item "$name" pending "no record of agent.dfx.swiss for ${head_sha}" ;;
               *) item "$name" failure "the record for ${head_sha} is neither pass nor fail" ;;
             esac
           }
@@ -402,11 +438,16 @@ jobs:
           record_item "$SECURITY_ITEM"
           # 2. The overall check run: success only when every item is success,
           #    failure when any item fails (or the head is not the release
-          #    head). The items are posted first, the overall check run last,
-          #    so it never shows success before them.
+          #    head), pending otherwise. The items are posted first, the
+          #    overall check run last, so it never shows success before them.
           failed=()
+          waiting=()
           for name in "$RELEASE_ITEM" "$SECURITY_ITEM"; do
-            if [ "${item_state[$name]}" != "success" ]; then failed+=("$name"); fi
+            case "${item_state[$name]}" in
+              success) ;;
+              pending) waiting+=("$name") ;;
+              *) failed+=("$name") ;;
+            esac
           done
           if [ -z "$release_pr" ]; then
             overall=failure
@@ -414,6 +455,9 @@ jobs:
           elif [ "${#failed[@]}" -gt 0 ]; then
             overall=failure
             overall_text="failed: $(printf '%s, ' "${failed[@]}" | sed 's/, $//')"
+          elif [ "${#waiting[@]}" -gt 0 ]; then
+            overall=pending
+            overall_text="waiting for: $(printf '%s, ' "${waiting[@]}" | sed 's/, $//')"
           else
             overall=success
             overall_text="every item passes on ${head_sha}"
@@ -424,8 +468,23 @@ jobs:
           post "$GATE" "$overall" "$overall_text"
           judged=yes
           # Manual runs end green: their verdict is the check runs. The verdict
-          # run of the release pull request ends by the overall state.
-          if [ "$EVENT_NAME" = "pull_request" ] && [ "$overall" != "success" ]; then
-            echo "::error::The release gate fails on ${head_sha}: ${overall_text}"
-            exit 1
+          # run of the release pull request ends red on a failure, else green.
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            exit 0
           fi
+          case "$overall" in
+            success)
+              exit 0
+              ;;
+            pending)
+              # Pending is no failure, so the job ends green. That is no
+              # verdict: the pending check run "release gate" posted above
+              # keeps the merge out until every item holds.
+              echo "::notice::The release gate is pending on ${head_sha}: ${overall_text}. This green job is no verdict; the check run ${GATE} stays pending."
+              exit 0
+              ;;
+            *)
+              echo "::error::The release gate fails on ${head_sha}: ${overall_text}"
+              exit 1
+              ;;
+          esac
