@@ -4,43 +4,47 @@ This repository works by the [A38 method](https://github.com/DFXswiss/agent/blob
 method of DFX. It is defined only there and is binding here. This file holds the facts of this repository: its
 commands, checks, workflows, lists and its deviations from the method.
 
-**Waiting endpoints:** An API endpoint whose purpose is to wait for an event or status change (including long polling) is an endpoint with a row of its own in [docs/response-times.csv](docs/response-times.csv): its maximum response time covers its documented wait (its timeout), and the reason in that row names this nature. Its HTTP request may remain open for that wait and is not cut before its maximum. No endpoint is exempt from a maximum. Every individual wait request must be logged with its actual waiting duration. All other quality requirements remain applicable, and a known endpoint is not forwarded because it waits. Implementing such endpoints is separate work.
+**Waiting endpoints:** An API endpoint whose purpose is to wait for an event or status change (including long polling) is an endpoint with a row of its own in [docs/response-times.csv](docs/response-times.csv): its maximum response time covers its documented wait (its timeout), and the reason in that row names this nature. Its HTTP request may remain open for that wait and is not cut before its maximum. The event itself has to release the request at once; an endpoint built this way is no polling loop in the sense of point 3 of the [hard rule on events](#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based), while one that asks its source at an interval is. No endpoint is exempt from a maximum. Every individual wait request must be logged with its actual waiting duration. All other quality requirements remain applicable, and a known endpoint is not forwarded because it waits. Implementing such endpoints is separate work.
 
 ## Hard rule: every event reaches the user in under one second, event-based
 
-This rule is binding for every change in this repository. It has no silent exceptions.
+This rule binds every change in this repository. Nothing is exempt from it without the decision that point 7 describes.
 
-1. **Instant experience.** Whatever happens that concerns what the user sees (a transaction, a new status of a
-   transaction, a balance, a message, an approval) is visible in the open app in less than 1 second after our systems
-   can know of it.
-2. **Event-based from end to end.** The source reports the event (subscription, stream, webhook, database
-   notification), the service passes it on at once, and the app receives it over an open connection (for example
-   server-sent events or a WebSocket) and shows it.
-3. **Forbidden.** A cron job, a timer or a polling loop is never the way a real event, such as a new transaction or a
-   status change, reaches the system or the user. A comparison once a minute is never good enough, and neither is a
-   shorter interval chosen in place of an available event.
-4. **Reload is a real comparison.** The user can ask for the current state at any time. Reload triggers a real
-   comparison with the source at once, not only a read of what was stored last, and shows that it is running until the
-   result is there.
-5. **Reconnect and catch up.** A lost connection reconnects by itself and catches up on what was missed at once.
-6. **A periodic comparison is only a safety net.** It may exist only in addition, to find events that were lost. It
-   never replaces the event path, a user never depends on it, and every event it finds is logged as a defect of the
-   event path.
-7. **A source without events is no silent exception.** When a source demonstrably offers no events, the pull request
-   names the source, the evidence and the fastest possible way, and the owner decides before the merge.
-8. **Existing violations are defects.** Existing code that breaks this rule is a defect to be repaired, not a
-   precedent. A new or changed path that breaks it is a blocking defect in every review.
+1. **Instant experience.** The user never waits for news. A new transaction, a changed status, a balance, a message,
+   an approval: anything that alters what the user sees appears in the open app within one second of the moment our
+   systems are able to know of it.
+2. **Events from end to end.** Every link of the chain pushes. The source announces the event (a subscription, a
+   stream, a webhook, a database notification), the service forwards it immediately, and the app takes it from a
+   connection it keeps open (server-sent events or a WebSocket, for example) and displays it.
+3. **No timer as the path.** Real events, such as a new transaction or a status change, must not arrive in the system
+   or at the user through a cron job, a timer or a polling loop. Checking once a minute does not meet the rule, and
+   checking more often does not either where the source can send an event.
+4. **Reload compares for real.** The user may request the current state whenever they want. A reload starts a fresh
+   comparison with the source immediately instead of merely returning the last stored state, and the app shows that
+   the comparison is in progress until its result has arrived.
+5. **Reconnect and catch up.** When the open connection breaks, it is re-established without any action of the user,
+   and everything missed in between is delivered immediately.
+6. **Periodic comparison only as a safety net.** A periodic comparison is allowed solely as an extra that detects lost
+   events. It is no substitute for the event path, no user may depend on it, and each event it detects is logged as a
+   defect of the event path.
+7. **No silent exception for a source without events.** If a source provably provides no events, the pull request
+   states the source, the evidence and the fastest way that remains, and the owner decides before the merge.
+8. **Violations are defects, old and new.** Code that already breaks this rule is a defect awaiting repair and
+   justifies nothing. A path that is added or changed and breaks the rule is a blocking defect in every review.
 
 **What this means in this repository.** This process is the API the app talks to and the layer in front of the services
-behind it. It subscribes to the sources of its own answers (the upstream HTTP backend for its cache, the database for
-the database routes) and renews an answer when its source reports a change. An event stream between the app and a
-service behind this process passes through event by event, never held back; when it breaks, the client learns it at
-once, so that the app reconnects and catches up. An endpoint that waits for an event is released by that event, never
-by a timer that looks again. A reload starts the real comparison at once, off the request path of a listed route, and
-the app learns that it runs and how it ended. The existing rules on response times, on the authority of the app and on
-allowed connections stay in force: the app opens an event stream only through the API it may use, a listed request
-never waits on `BACKEND_URL`, and a stream is judged by its opening
-([docs/response-time-rule.md](docs/response-time-rule.md), item 4).
+behind it. The following are requirements; where the code does not meet one today, that is a defect under point 8. The
+source of an answer of this process (the cache, the database routes) has to report a change, by whatever means it
+offers, and the report has to renew the answer; today timers renew it. Point 7 covers a source without events. An event
+stream between the app and a service behind this process has to pass through event by event; today only a stream of
+`WALLET_API_URL` does, while an answer of `BACKEND_URL` is held back until its end. When a stream breaks, the client has
+to learn it at once, so that the app reconnects and catches up. A reload has to start the real comparison at once, off
+the request path of a listed route, and the app has to learn that it runs and how it ended; today a reload of a listed
+route only reads what is stored. The rules of this repository on response times stay as they are: a listed request never
+waits on `BACKEND_URL`, and a stream is judged by its opening
+([docs/response-time-rule.md](docs/response-time-rule.md), item 4). This rule does not change the rules of the app's own
+repository on its authority and its allowed connections either: the app opens an event stream only through the API it
+may use.
 
 ## Affected tests and response times
 
