@@ -688,11 +688,11 @@ The configuration is `.github/a38.json` and `.github/pr-guard.json`.
 
 This is the only place of this repository that says it, and it is a pointer:
 
-- A pull request into `develop` gets Review 1 and then Review 2. The rule and its exceptions are defined in the A38
-  method: [Which reviews Ready and a merge need](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#which-reviews-ready-and-a-merge-need).
-- Whether Ready and the merge by the Hub wait for Review 2 or Review 2 follows the merge is decided by the merge setting
-  of the organization for this repository and the base branch. Its current value is shown by
-  `agent-platform repo merge-rule list --org <org>` and on the page `/o/<org>/settings/merge-rules` of agent.dfx.swiss.
+- A pull request into `develop` gets Review 1 and then Review 2. Which of them Ready and a merge need, who decides it and
+  the exceptions are defined in the A38 method:
+  [Which reviews Ready and a merge need](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#which-reviews-ready-and-a-merge-need).
+- The value of the organization's merge setting for this repository and a base branch is read on the page
+  `/o/<org>/settings/merge-rules` of agent.dfx.swiss or with `agent-platform repo merge-rule list --org <org>`.
   No file of this repository repeats that value.
 - The list `one_review_authors` of `.github/pr-guard.json` waives no review on agent.dfx.swiss, neither for Ready nor for
   a merge. Only the local command line tool `agent` acts on it: for a pull request opened by an account of the list, its
