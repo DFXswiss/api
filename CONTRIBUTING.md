@@ -419,8 +419,11 @@ DFXswiss/app, which has its rows. A new heavy suite is a new run in
 
 `test/ci-start-rule.test.js` fails when a heavy check returns: every job of
 every workflow must be in its lists of light, canceller, control and deploy
-jobs, whatever starts it, and no listed job and no script of `test/` may start
-a heavy run.
+jobs, whatever starts it, and no listed job, no script of `test/` and no npm
+script of a `package.json` may start a heavy run. It reads their commands and
+those of the shell files they call, at any depth, also a start from another
+folder, without the file ending or over two lines; a start inside a file of
+another kind is for the review to find.
 
 The workflows follow one pattern. A light workflow triggers on `push` to
 exactly `develop`, `staging` and `main`, on `workflow_dispatch` with the
@@ -745,7 +748,8 @@ exactly its head:
    branch` also reads the rows of the runs `e2e/…` of the public app
    repository from its `develop` (`node scripts/heavy-runs/app-e2e.js`) and
    fails unless each is green and at most 72 hours old, or ignored for now, as
-   the app's own release does. It starts no test and reads no run of GitHub.
+   the app's own release does. A row whose run is gone is only named. It
+   starts no test and reads no run of GitHub.
    What a green row says: the nightly measuring run tested `develop` of the
    app with `develop` of this repository, wallet-api and the API within 72
    hours. It does not say that exactly this release head was in that stack;
