@@ -116,14 +116,12 @@ allowlist, and the tests of `scripts/response-times/`, which also fail when
 `bash test/test-release-environments.sh`, and last the checks of the response
 times and of the heavy test runs ("Affected tests and response times").
 The job has `timeout-minutes: 3` (see "CI runs" for the chain limits), and
-every other job that starts by itself has a limit under 10 minutes. This repository's only heavy suite is `db routes pg` (by hand, see "CI start rule"); the full-stack E2E of
-the product runs on demand in the public app repository (its CONTRIBUTING.md,
-"Tests on demand"), with this repository's head of a branch or a pull request
-as override.
+every other job that starts by itself has a limit under 10 minutes. No heavy check runs in the CI, neither by itself nor by hand; the CI only judges the
+rows of the heavy runs ("Heavy suites" below).
 Employees are not required to run it locally; those seven commands and those two checks are the
 local equivalent (`npm ci` first if `c8` or `yaml` is missing; `jq` is needed
 by the CI start rule test). A pull request runs `test` only after the Review 1
-record of its head; see "CI start rule" below. No label starts a heavy suite; there is no
+record of its head; see "CI start rule" below. No label starts anything; there is no
 `ci:full` label.
 
 ```bash
@@ -144,13 +142,10 @@ with the seven commands above. It is named `core-suite.sh`, not `test-*.sh`,
 because it is no command of its own in that list; run it alone with
 `bash test/core-suite.sh`.
 
-The light job `test` starts no service (CI start rule), so its
-`bash test/test-server.sh` skips `test/db-routes.pg.test.js` (arm
-`db_routes_pg`) with a notice, as does every run without `TEST_SQL_HOST`. The
-heavy suite `db routes pg` (`.github/workflows/db-routes-pg.yml`, only
-`workflow_dispatch`) starts a `postgres:17` service, sets `TEST_SQL_HOST` and
-the other `TEST_SQL_*` variables and runs `bash test/test-server.sh`, which
-then also runs that test against a real Postgres.
+The light job `test` starts no service, and `bash test/test-server.sh` never
+starts `test/db-routes.pg.test.js`. That test needs a real Postgres: it is the
+heavy run `db routes pg` of `test/heavy-runs.json`, which starts its own
+`postgres:17` in Docker and runs outside the CI only.
 
 For the heavy test runs the rule stands in
 [DFXswiss/agent](https://github.com/DFXswiss/agent/blob/develop/images/harness/RULES.md#what-a-pull-request-tests-and-measures).
@@ -304,7 +299,7 @@ judges A38 with its gate's check run `agent/approval` (it replaces
 `A38 / report`).
 
 This rule holds for `release gate` (stage 3 of the release, below) as well; it is no exception.
-A release record and a finished run of the heavy suite in DFXswiss/app therefore start nothing here: after both reviews are recorded or the E2E run finished, a person runs the release gate again by hand (`gh workflow run release-gate-main.yml -f pr=<number>` from the default branch) or closes and reopens the release pull request.
+A release record therefore starts nothing here: after both reviews are recorded, a person runs the release gate again by hand (`gh workflow run release-gate-main.yml -f pr=<number>` from the default branch) or closes and reopens the release pull request.
 
 Held runs: GitHub holds the `pull_request` runs of a pull request from a fork
 for approval (the release pull requests, opened with `GITHUB_TOKEN`, start no
@@ -324,7 +319,7 @@ Each workflow and its decision:
 | `Auto Release PR` (`auto-release-pr.yaml`), control | never (push to `develop`/`staging`, dispatch) | runs on a push to `develop` or `staging` and by hand; no pull request event |
 | `front-api DEV` / `STG` / `PRD`, deploy | never (push, dispatch) | runs on a push to its branch and by hand; `DEV` and `PRD` have no group, so every run goes to its end; `STG` queues in its group `front-api-stg`: no run in progress is cancelled, a newer run (push or dispatch) replaces a still waiting run, and the last run of the group publishes its commit; a dispatch from a ref other than `staging` fails its branch check, so the workflow is then run again on `staging` |
 | `core publish` (`core-publish.yaml`), deploy | never (push, dispatch) | runs on every push to `main` (no paths filter) and by hand; `build` then `publish`, which publishes the shared core package only when its version is new and refuses every branch except `main`; no group, so every run goes to its end |
-| `release gate` (`release-gate-main.yml`), control | the release pull request `staging` → `main` (opened, synchronize, reopened; its verdict job); by hand from the default branch (its gate job); no comment and no schedule | job `if:` skips every other pull request and branch of a dispatch, except a case variant (GitHub compares the condition without case: a branch `Staging` into `main`, or `staging` into `Main`), whose `pull_request` run fails in the verdict step's case-sensitive release check and never ends green; it writes the check runs `release gate / <item>` and `release gate` on the head of a pull request into `main` only (Test and review protocol); it starts and cancels no run, and its verdict job ends green while the gate is pending, which is no verdict; its job-level queue per pull request number never cancels a run in progress |
+| `release gate` (`release-gate-main.yml`), control | the release pull request `staging` → `main` (opened, synchronize, reopened; its verdict job); by hand from the default branch (its gate job); no comment and no schedule | job `if:` skips every other pull request and branch of a dispatch, except a case variant (GitHub compares the condition without case: a branch `Staging` into `main`, or `staging` into `Main`), whose `pull_request` run fails in the verdict step's case-sensitive release check and never ends green; it writes the check runs `release gate / <item>` and `release gate` on the head of a pull request into `main` only (Test and review protocol); it starts and cancels no run and reads none, and its verdict job ends green while the gate is pending, which is no verdict; its job-level queue per pull request number never cancels a run in progress |
 
 Light checks of this repository:
 
@@ -366,60 +361,30 @@ head was cancelled or is missing, a person gets a result like this:
   commit status above. Do not dispatch while the push run is in progress: both
   are in one group, so the dispatch cancels it.
 
-Heavy suites of this repository: `db routes pg`
-(`.github/workflows/db-routes-pg.yml`), the Postgres integration test of the
-database routes (`test/db-routes.pg.test.js`), only by hand. The full-stack E2E of the product runs
-by hand in the public app repository (its CONTRIBUTING.md, "Tests on
-demand"). A new heavy suite is a workflow with `on: workflow_dispatch` (and
-`workflow_call` if another manual workflow reuses it) only. A suite without a
-canceller, like `db routes pg`, may keep its own workflow group
-`${{ github.workflow }}-${{ github.ref }}`, so only a newer manual run on the
-same ref cancels it. A suite that a push or the close of a pull request should
-cancel gets a runner-free canceller like `cancel-light-test.yml` (push with
-`branches-ignore: [develop, staging, main]` and `pull_request` closed,
-`permissions: {}`, one job skipped by `if: false`, never a required check
-name). Suite and canceller then carry the same literal group with
-`cancel-in-progress: true`:
+#### Heavy suites
 
-```yaml
-concurrency:
-  group: heavy-<suite>-${{ github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || contains(fromJSON('["develop","staging","main"]'), github.head_ref)) && format('pr:{0}', github.event.pull_request.number) || github.head_ref || github.ref_name }}
-  cancel-in-progress: true
-```
+A heavy check (a test against a database or a browser, the full-stack E2E, a
+coverage or load run of that size) never runs in the CI: not for a pull
+request, not for a branch, not by itself and not by hand. No workflow may
+start one, also not one with only `workflow_dispatch` or `workflow_call`. The
+CI does one thing about heavy runs: it judges whether their rows meet the
+rules (`node scripts/heavy-runs/check.js` and
+`node scripts/heavy-runs/app-e2e.js`).
 
-`<suite>` is the suite's own fixed name. The key is the branch: a push to it
-and the close of its pull request cancel a manual run on it. The close of a
-pull request from a fork, or with head `develop`, `staging` or `main` (a
-release pull request), gets the key `pr:<number>` instead, so it never
-cancels a manual run on a branch of the same name. `github.workflow` differs
-between the two workflows, and on a closed pull request `github.ref` is the
-merge ref or, after a merge, the base branch, so neither may be part of the
-key; the branch-only key `${{ github.head_ref || github.ref_name }}` is
-refused. Such a canceller is listed in `test/ci-start-rule.test.js` in
-`CANCELLER_KEYS` (`<file>:<job>`), `HEAVY_CANCELLERS` (canceller file to
-suite file; the test checks that both exist and carry that group),
-`TRIGGER_ALLOWLIST` (its exact triggers) and `EXACT_PERMISSIONS` (`{}`), and
-not in `CANCELLERS`, which maps the cancellers of the light workflows to their
-light group. A suite is started with
-`gh workflow run <file> --ref <branch>` or in Actions → the workflow → Run
-workflow.
+Heavy runs happen outside the CI, in the nightly measuring run of
+agent.dfx.swiss (`.agent/measuring.json`) and with
+`node scripts/heavy-runs/run.js`, whose result
+`node scripts/heavy-runs/enter.js` enters as a row. The heavy runs of this
+repository are those of `test/heavy-runs.json`, today `db routes pg`, the
+Postgres integration test of the database routes
+(`test/db-routes.pg.test.js`). The full-stack E2E of the product belongs to
+DFXswiss/app, which has its rows. A new heavy suite is a new run in
+`test/heavy-runs.json` with its row, never a workflow.
 
-Next to the workflow group, every job of a heavy workflow that takes a runner
-has the same job-level group, so the heavy jobs of one branch run one after
-the other, whichever suite they belong to:
-
-```yaml
-concurrency:
-  group: heavy-runner-${{ github.head_ref || github.ref_name }}
-  queue: max
-```
-
-`queue: max` lets the jobs wait in order; the default keeps only one waiting
-job and cancels the older one. `cancel-in-progress` is not set there. A matrix
-of a heavy job has `max-parallel: 1`. A job that calls a reusable workflow
-(`uses:`) has no group of its own, because it would hold the group its called
-jobs wait for; for the same reason no heavy job waits for another run of the
-group, and no suite is named `runner`.
+`test/ci-start-rule.test.js` fails when a heavy check returns: every job of
+every workflow must be in its lists of light, canceller, control and deploy
+jobs, whatever starts it, and no listed job and no script of `test/` may start
+a heavy run.
 
 The workflows follow one pattern. A light workflow triggers on `push` to
 exactly `develop`, `staging` and `main`, on `workflow_dispatch` with the
@@ -487,14 +452,13 @@ container, Docker, browser or workflow start outside the deploy notice; no
 schedule or `workflow_run` outside control; no label other than `ci`). It
 pins the complete trigger set of every workflow in an allowlist (push
 branches, pull request bases and types, crons, `workflow_run` sources, input
-names); an unlisted workflow may start only by hand, and no workflow may use
+names); a workflow that is not listed is refused, and no workflow may use
 `status`, `check_suite`, `check_run`, `merge_group`, `pull_request_target` or
 `pull_request_review`. It refuses the retired workflows of the old
 in-repository gate and guard (`ci-after-review-1.yml`, `a38-guard.yml`,
 `a38-pr-event.yml`) and any `workflow_run` that names `dfx pr guard`,
-`a38 pr event` or `ci after review 1`. It refuses a heavy job without the
-shared group `heavy-runner-<branch>` with `queue: max`, a matrix of a heavy job
-without `max-parallel: 1`, and a group on a job that calls a reusable workflow.
+`a38 pr event` or `ci after review 1`. It refuses every heavy
+check in the CI, also one that starts only by hand ("Heavy suites" above).
 It pins `release gate`
 (`release-gate-main.yml`) exactly: its triggers, job conditions, permissions,
 step env and per-pull-request queue; every workflow sets workflow-level
@@ -704,13 +668,13 @@ section "Test and review protocol" ([docs/a38.md](https://github.com/DFXswiss/ag
 and its ADR-1065 in `DFXswiss/agent`. This section is a pointer to that
 protocol with this repository's row, not a copy of it. The protocol
 complements the rules of this file and replaces none: when the light checks
-and the heavy suites start stays as the A38 method defines it
+start stays as the A38 method defines it
 ([Start and budget of the checks](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#start-and-budget-of-the-checks))
 and the CI start rule above applies it.
 
-| Repository | Branches | Light checks of a feature pull request and their touched-test selector | Heavy suites (by hand; mandatory in stage 3) | Stage 3 heavy suites enforced by |
+| Repository | Branches | Light checks of a feature pull request and their touched-test selector | Heavy runs (outside the CI; their rows are mandatory in stage 3) | Stage 3 rows and records enforced by |
 | --- | --- | --- | --- | --- |
-| `DFXswiss/front-api` | develop, staging, main | `test` (the whole suite; its steps also require a response time of every endpoint the change touches; the entered results of the heavy test runs it touches are the commit status `heavy test rows`, no light check) | the heavy test runs of `test/heavy-runs.json` (today `db routes pg`), and `Full-stack E2E` of the app at this head | `Release source branch` for a current result of every heavy test run in the list of `docs/test-results.csv` and its entries; the check run `release gate` (with one check run `release gate / <item>` per item) for `Full-stack E2E` and the records, once it is a required check of `main` (admin setting below); until then the person who merges |
+| `DFXswiss/front-api` | develop, staging, main | `test` (the whole suite; its steps also require a response time of every endpoint the change touches; the entered results of the heavy test runs it touches are the commit status `heavy test rows`, no light check) | the heavy test runs of `test/heavy-runs.json` (today `db routes pg`), and the runs `e2e/…` of DFXswiss/app | `Release source branch` for a current row of each of them; the check run `release gate` (with one check run `release gate / <item>` per item) for the records, once it is a required check of `main` (admin setting below); until then the person who merges |
 
 **Stage 1, feature pull request into `develop`.** After the Review 1 record
 of the head the Hub dispatches `test`, which runs the whole light suite
@@ -719,19 +683,19 @@ selection, so every light test the change touches runs, whatever the change:
 fail closed by construction. The heavy tests of this repository are the runs
 of `test/heavy-runs.json` (today `db routes pg`, against a real Postgres):
 once `test` is green ([the order of the runs](https://github.com/DFXswiss/agent/blob/develop/images/harness/topics/run-order.md)),
-the change's author starts a touched run and enters its result in
+the change's author starts a touched run outside the CI and enters its result in
 the list of `docs/test-results.csv` and its entries (see "For the heavy test runs" above). The commit
 status `heavy test rows` (CI start rule, light checks) is red while a run
 the change touches has no current result. The heavy test that a change of an
 offered route touches is the frontend E2E of `offered-routes.json`, which
-runs in the app repository's `Full-stack E2E`. It stays a manual start and
-runs at the latest in stage 3.
+belongs to the runs `e2e/…` of the app repository. It runs in the nightly
+measuring run there, never in the CI.
 
 **Stage 2, release pull request `develop` -> `staging`.** Only the light
 checks of the release pull request's own run (`test`, `Release source
 branch`). `test` judges both lists as a whole here, as it did on the push to
 `develop`, so the release into `main` is not the first to see an old or red
-row. No review records and no heavy suite.
+row. No review records.
 
 **Stage 3, release pull request `staging` -> `main`.** Before every merge, on
 exactly its head:
@@ -741,47 +705,14 @@ exactly its head:
    fails while a heavy test run of `test/heavy-runs.json` has no current
    result in the list of `docs/test-results.csv` and its entries (`node scripts/heavy-runs/check.js`), so
    those runs are enforced by it, not by `release gate`;
-2. the heavy suite: a person starts `Full-stack E2E` of the public app
-   repository for this head, for example
-   `gh workflow run full-stack-e2e.yml --repo DFXswiss/app --ref develop -f branch=staging -f front_api=<head sha>`;
-   only a run on the release stack counts: the input `branch` is `staging`,
-   no override of app, wallet-api or the API, front-api either not
-   overridden or overridden with exactly the head, and its job
-   `Resolve heads` logged `Branch staging: app <sha>, API <sha>,
-   wallet-api <sha>, front-api <head>` (the gate reads the step's input
-   lines and that line from the log, and any other run is no evidence);
-   the newest such run (of any status, ordered by the start of its newest
-   attempt, so a re-run counts as new), started by hand (event `workflow_dispatch`,
-   never a `pull_request` run) in the app repository itself from its
-   `develop`, `staging` or `main`, decides. A run's `head_branch` also
-   carries a tag name (a run started with `--ref refs/tags/staging` shows
-   `staging`), and such a tag can point at a commit with any workflow file;
-   so a run counts only when the compare of its commit with
-   `refs/heads/<head_branch>` of the app repository says `identical` or
-   `ahead` (the commit is on that branch). Any other status, or a failed
-   compare, makes the run no evidence. The deciding run must be completed and
-   have succeeded: a later failed or cancelled release-stack run withdraws an
-   earlier success, and so does a later one that is still queued or in
-   progress, also a re-run of the deciding run. A run's stack is the one its
-   newest attempt resolved; while that attempt has resolved none, a run not
-   completed counts as pending, and a completed run counts when an earlier
-   attempt resolved the release stack (a re-run cancelled before
-   `Resolve heads` still withdraws). A completed run that never resolved its
-   heads tested nothing and is no evidence. The item `release gate /
-   Full-stack E2E` is pending with "not started - start by hand: gh workflow
-   run full-stack-e2e.yml --repo DFXswiss/app --ref staging -f
-   branch=staging" while there is no such run (a printed hint: the gate
-   starts nothing; the input `branch` defaults to `develop`, whose run never
-   counts, and `front_api` stays empty, which resolves the head of
-   `staging`, the release head), pending with
-   "running (attempt N)" while the deciding run is queued or running, success
-   when it completed with `success`, every job of its newest attempt
-   succeeded and that attempt has the suite's summary job named exactly
-   `Full-stack E2E (branch staging, app <sha>, api <sha>, wallet-api <sha>,
-   front-api <this head>)` with the commits of the resolved line (the job
-   `result` of `full-stack-e2e.yml`), and failure ("failed: <conclusion>;
-   start a new run by hand", or "failed: no summary job of the release
-   stack") otherwise, until a newer run decides;
+2. the rows of the full-stack E2E: on a release into `main`, `Release source
+   branch` also reads the rows of the runs `e2e/…` of the public app
+   repository from its `develop` (`node scripts/heavy-runs/app-e2e.js`) and
+   fails unless each is green and at most 72 hours old, or ignored for now, as
+   the app's own release does. It starts no test and reads no run of GitHub.
+   What a green row says: the nightly measuring run tested `develop` of the
+   app with `develop` of this repository, wallet-api and the API within 72
+   hours. It does not say that exactly this release head was in that stack;
 3. the release review: one review of the diff between `main` and the head,
    started on the page of the release pull request on agent.dfx.swiss and
    recorded there without a defect, with the release record below;
@@ -793,7 +724,7 @@ exactly its head:
    medium whose root cause the range introduced or changed is open on the
    head.
 
-A new head needs 2, 3 and 4 again (the security review over the added commits
+A new head needs 3 and 4 again (the security review over the added commits
 only), with records on the new head.
 
 **Release records.** The results of the two reviews are kept on
@@ -828,15 +759,14 @@ The gate does not judge the content of the reviews.
 
 **The release gate.** The workflow `release gate` (`release-gate-main.yml`)
 judges stage 3 on the head and writes one check run per item on that
-commit, `release gate / Full-stack E2E` (item 2), `release gate / release
+commit, `release gate / release
 review` (item 3) and `release gate / Cloudflare security review` (item 4),
 each `success`, `failure` or pending (a check run in progress), and the
 overall check run `release gate`, the required check: `success` only when
 every item is `success` and the head is this repository's `staging`,
 `failure` when any item fails (or the head is another one), pending
-otherwise. Item 2 is pending while no run decides it, items 3 and 4 until
-their record is there. Each check run links the run that decides it (else the gate's
-run); its text is fixed, printable ASCII and at most 140 characters. The
+otherwise. An item is pending until its record is there. Each check run links the run of the
+gate that wrote it (the first one with its text); its text is fixed, printable ASCII and at most 140 characters. The
 items are posted first and the overall check run last. An evaluation that
 stops before it judged posts the overall check run as `failure`. Its gate
 job (`release gate evaluation`) runs only by hand from the default branch
@@ -846,18 +776,14 @@ since it would run that branch's copy of the file). Its verdict job
 (`release gate verdict`) runs on the release pull request into `main`
 (opened, synchronize, reopened). Nothing else starts the gate: no comment,
 no schedule and no finished run (develop's trigger rule, "CI start rule"
-above). A release record and a run in the app repository therefore start
-nothing here: after the reviews are recorded or the E2E run finished, a person
+above). A release record therefore starts nothing here: after the reviews are
+recorded, a person
 runs the gate again by hand or closes and reopens the release pull request,
-and only that new judgement picks up the records or the new run of the heavy
-suite (a later failed or running run withdraws a success only then).
+and only that new judgement picks up the records.
 It posts a check run only when its state or its text differs from the
 newest check run of that name on the head, so a repeated run adds no check
-run to an unchanged head (GitHub caps the checks of one commit). An item that links
-a run of its own (the deciding `Full-stack E2E` run) compares that link too,
-so "running (attempt N)" or "failed: ..." never keeps the link of a run that
-no longer decides; a check run that links the gate's own run does not
-compare the link, since every run of the gate has another one. A head the gate
+run to an unchanged head (GitHub caps the checks of one commit). The link is
+not compared, since every run of the gate has another one. A head the gate
 never judged has no check run `release gate`, which blocks the merge while
 the check is required. On a `pull_request` event the verdict job never ends
 green without judging once it runs: a closed pull request, or a case variant
@@ -872,15 +798,14 @@ also covers a crafted pull request into `main` whose head is the release
 head's commit under another branch name: its skipped gate run is green on
 that commit, but `Release source branch` runs on it too and fails on the
 same commit (case "Crafted pull request on the release head's commit"
-below). It starts no heavy suite, checks out nothing and runs no code of the
+below). It starts nothing, checks out nothing and runs no code of the
 pull request. No job is named like a check run of the gate (a skipped job of
 that name would count as passed), and no workflow, job or check name carries
 the protocol's name. Every trigger judges one pull request in the job-level
 group `release-gate-main-pr-<number>`, which never cancels a run in
 progress; the gate job judges the pull request of its input `pr`, and the
-verdict job joins the same group. It shares no group with the
-heavy suite. Item 1 stays with the required checks `test` and `Release
-source branch`.
+verdict job joins the same group. Items 1 and 2 stay with the required
+checks `test` and `Release source branch`.
 The verdict job ends the release pull request's own run (`pull_request`) red
 on a `failure` and green otherwise, also while the gate is pending: an open
 item is no failed check, so the release pull request shows no red job for it.
@@ -907,13 +832,13 @@ the release pull request into `main` is therefore:
    to `staging` (`synchronize`). Editing its title or body does not do it:
    this gate starts on `pull_request` only for `opened`, `synchronize` and
    `reopened` (`test/ci-start-rule.test.js` pins that set). The run
-   of that event judges the head; it fails when an item failed, and ends green
-   while items are only open: a run that is not finished or a review without a
-   record. The check run `release gate` is pending then.
-2. The evidence and the records come in: the heavy suite runs, the release
+   of that event judges the head; it fails when a review has a failed record,
+   and ends green while a review only has no record yet. The check run
+   `release gate` is pending then.
+2. The records come in: the release
    review and the Cloudflare security review are recorded on agent.dfx.swiss.
-   Nothing starts the gate on them: after the reviews are recorded or the E2E
-   run finished, a person runs the gate by hand (`gh workflow run
+   Nothing starts the gate on them: after the reviews are recorded, a person
+   runs the gate by hand (`gh workflow run
    release-gate-main.yml -f pr=<number>`) to update the check runs. The merge
    needs the check run `release gate` as `success`.
 3. Only when the `pull_request` run ended red, a person also re-runs it
@@ -995,14 +920,12 @@ have a review recorded is changed on agent.dfx.swiss.
 Limits of the gate:
 
 - The verdict job: a green run of it may stand for a pending gate and stays
-  green whatever later records or runs of the heavy suite say. The person who
+  green whatever later records say. The person who
   merges reads the check run `release gate` on the head at merge time, never
   the job.
 - Pending check runs (unverified GitHub behaviour): a pending item is a
   check run in progress written with `GITHUB_TOKEN`; the gate replaces it by a
-  newer check run of the same name, and GitHub shows the newest one. Whether
-  GitHub links such a check run to its `details_url` or to the workflow run
-  that wrote it is not verified; the text names the deciding run as well.
+  newer check run of the same name, and GitHub shows the newest one.
 - Records: write access to this repository forges no record, since GitHub names
   the creator of a status and only the platform's App carries the name
   `dfx-agent[bot]`. It can still forge the check run `release gate` itself
@@ -1012,20 +935,10 @@ Limits of the gate:
   Until the status is there, the item is pending.
 - Staleness: a `success` stays on its head until the gate runs again: a
   manual run, or a `pull_request` run after a person closes and reopens the
-  release pull request. No status, comment, schedule or finished run of the heavy
-  suite starts it, so a later failed run of the heavy suite withdraws nothing
+  release pull request. No status, comment or schedule
+  starts it, so a later failed record withdraws nothing
   until a person runs the gate again; the person who merges runs it right
   before the merge.
-- Evidence of the heavy suite: the gate reads, from the log of the app's job
-  `Resolve heads`, the step's input lines (`BRANCH`, `APP`, `WALLET_API`,
-  `FRONT_API`, `BACKEND`; GitHub may leave empty ones out) and the line
-  `Branch staging: app <sha>, API <sha>, wallet-api <sha>, front-api <sha>`
-  of the runs created after the head commit (at most 100, of any status,
-  newest start first). If that format changes, or the log is gone, no run
-  counts and the gate fails closed. A re-run of a run created before the head
-  commit is not in that list, so it neither counts nor withdraws. The resolved app, API and wallet-api commits are the
-  heads of their `staging` when that run started; the gate does not compare
-  them with later heads.
 - A runner that dies while it judges (the job's time limit, an outage)
   posts nothing, so the previous verdict of that head stays until the next
   judgement (a manual run, or the run after a close and reopen).

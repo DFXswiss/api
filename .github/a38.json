@@ -35,11 +35,6 @@
       "reason": "Publishes the shared core package to npmjs after a push to main, in the npm-publish environment. It is not an author test; the core's tests run in the test job through test/core-suite.sh (arm core_package of test/test-server.sh)."
     },
     {
-      "workflow": ".github/workflows/db-routes-pg.yml",
-      "job": "db-routes-pg",
-      "reason": "The heavy suite db routes pg, started only by hand (CONTRIBUTING.md, CI start rule): it runs bash test/test-server.sh with a postgres:17 service and TEST_SQL_*, so test/db-routes.pg.test.js also runs against a real Postgres. The test job runs the same script, which skips only that arm without TEST_SQL_HOST."
-    },
-    {
       "workflow": ".github/workflows/auto-release-pr.yaml",
       "job": "create-release-pr",
       "reason": "Opens the release pull requests develop -> staging and staging -> main after a push to develop or staging. It is housekeeping, not an author test."
@@ -67,7 +62,7 @@
     {
       "workflow": ".github/workflows/release-gate-main.yml",
       "job": "release-gate",
-      "reason": "The release gate of main (stage 3 of the A38 test and review protocol): by hand from the default branch for one pull request it reads the pull request, the release records that agent.dfx.swiss wrote as commit statuses on its head and the runs of the heavy suite with the API and writes the check runs release gate / <item> and release gate on the head. It checks out and tests nothing and starts no run; it is not an author test."
+      "reason": "The release gate of main (stage 3 of the A38 test and review protocol): by hand from the default branch for one pull request it reads the pull request, the release records that agent.dfx.swiss wrote as commit statuses on its head with the API and writes the check runs release gate / <item> and release gate on the head. It checks out and tests nothing and starts no run; it is not an author test."
     },
     {
       "workflow": ".github/workflows/release-gate-main.yml",

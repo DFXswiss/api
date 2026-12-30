@@ -256,17 +256,13 @@ bash "$repo_root/test/run-test.sh" 'ok front-api release gate' node "$repo_root/
 gate_wf="$repo_root/.github/workflows/release-gate-main.yml"
 grep -Fxq 'name: release gate' "$gate_wf" || fail "release_gate_main: the workflow must be named release gate"
 grep -Fxq "          GATE='release gate'" "$gate_wf" || fail "release_gate_main: the overall check run must be named release gate"
-# The gate starts no workflow run: the one exception is the quoted data line
-# that prints the manual start of the heavy suite as a pending text, once in
-# the gate script of each of the two jobs (written out there, no YAML alias).
-start_hint='          e2e_start_hint="not started - start by hand: gh workflow run ${E2E_WORKFLOW} --repo ${E2E_REPO} --ref staging -f branch=staging"'
-[ "$(grep -Fxc -- "$start_hint" "$gate_wf")" = "2" ] || fail "release_gate_main: the printed start hint must be exactly one data line in the script of each of the two jobs"
-[ "$(sed -n '/^  release-verdict:$/q;p' "$gate_wf" | grep -Fxc -- "$start_hint")" = "1" ] || fail "release_gate_main: the printed start hint must be exactly one data line in the script of the gate job"
-if grep -Fxv -- "$start_hint" "$gate_wf" | grep -Eq 'gh (workflow|run) '; then
-  fail "release_gate_main: the release gate must start no workflow run; the heavy suite stays a manual start"
+# The gate starts no workflow run and reads none: no heavy check runs in the CI,
+# and Release source branch judges the rows of the heavy runs.
+if grep -Eq 'gh (workflow|run) |/actions/(runs|jobs|workflows)/[^$]|full-stack-e2e' "$gate_wf"; then
+  fail "release_gate_main: the release gate must start and read no workflow run"
 fi
 # no workflow, job or check name of the release gate carries the protocol's name
-if grep -Eq '^ *name: .*A38|^ *(GATE|E2E_ITEM|RELEASE_ITEM|SECURITY_ITEM)=.*A38' "$gate_wf"; then
+if grep -Eq '^ *name: .*A38|^ *(GATE|RELEASE_ITEM|SECURITY_ITEM)=.*A38' "$gate_wf"; then
   fail "release_gate_main: no name of the release gate may carry A38"
 fi
 grep -Fq '## Test and review protocol (A38)' "$contrib" || fail "release_gate_main: CONTRIBUTING must have the section Test and review protocol (A38)"
@@ -407,7 +403,7 @@ grep -Fq 'This rule holds for `release gate` (stage 3 of the release, below) as 
 if grep -Fq 'with one exception, `release gate`' <<<"$contrib_flat"; then
   fail "ci_start_rule: CONTRIBUTING must not name the release gate as an exception to the trigger rule"
 fi
-grep -Fq 'a person runs the release gate again by hand (`gh workflow run release-gate-main.yml -f pr=<number>` from the default branch) or closes and reopens the release pull request' <<<"$contrib_flat" || fail "release_gate_main: CONTRIBUTING must say a person re-runs the gate after the records or the E2E run"
+grep -Fq 'a person runs the release gate again by hand (`gh workflow run release-gate-main.yml -f pr=<number>` from the default branch) or closes and reopens the release pull request' <<<"$contrib_flat" || fail "release_gate_main: CONTRIBUTING must say a person re-runs the gate after the records"
 grep -Fq 'A condition that contains `${{` counts only when it is exactly `${{ … }}` with nothing before or after it, not even a space or the trailing newline of a `|` block scalar' "$contrib" || fail "ci_start_rule: CONTRIBUTING must refuse text outside the one template of a later-step condition"
 grep -Fq 'Unbalanced parentheses are refused.' "$contrib" || fail "ci_start_rule: CONTRIBUTING must refuse unbalanced parentheses"
 grep -Fq 'After one outer `${{ }}` around the whole condition is removed, a condition that still contains `${{` or `}}` anywhere, also inside a string' "$contrib" || fail "ci_start_rule: CONTRIBUTING must refuse templates inside a later-step condition"
@@ -660,7 +656,6 @@ expected_limits=(
   "front-api-prd.yaml|4"
   "auto-release-pr.yaml|4"
   "core-publish.yaml|4"
-  "db-routes-pg.yml|5"
   "release-gate-main.yml|3;3"
 )
 for file in "${workflows[@]}"; do
