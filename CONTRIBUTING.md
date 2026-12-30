@@ -420,9 +420,10 @@ DFXswiss/app, which has its rows. A new heavy suite is a new run in
 `test/ci-start-rule.test.js` fails when a heavy check returns: every job of
 every workflow must be in its lists of light, canceller, control and deploy
 jobs, whatever starts it, and no listed job, no script of `test/` and no npm
-script of a `package.json` may start a heavy run. It reads their commands,
-also a start from another folder, without the file ending or over two lines; a
-start inside another file they call is for the review to find.
+script of a `package.json` may start a heavy run. It reads their commands and
+those of the shell files they call, at any depth, also a start from another
+folder, without the file ending or over two lines; a start inside a file of
+another kind is for the review to find.
 
 The workflows follow one pattern. A light workflow triggers on `push` to
 exactly `develop`, `staging` and `main`, on `workflow_dispatch` with the

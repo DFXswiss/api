@@ -104,7 +104,11 @@ test('what cannot be judged never passes', (t) => {
   for (const line of ['e2e/c', 'e2e/c,soon,9.0,4,pass,', 'e2e/C,0,0,0,,', 'e2e/c,0,0,0,,,']) {
     assert.equal(judged(t, [...rows, line]).code, 2, `no row: ${line}`);
   }
+  // The last row ends in `,pass,` without a line break, so only the end of the file tells that it is cut.
   assert.equal(judged(t, rows, { end: '' }).code, 2, 'a list that is cut off');
+  const entries = { '20260131T115959Z-0123abcd.csv': `0123abcd,${at(-1000)},9.0,4,pass,,e2e/a\n` };
+  assert.equal(judged(t, rows, { entries }).code, 0);
+  assert.equal(judged(t, rows, { entries, end: '' }).code, 2, 'a list that is cut off, with an entry');
   assert.equal(judged(t, rows, { entries: { '20260131T115959Z-0123abcd.csv': 'x\n' } }).code, 2, 'an unreadable entry');
   assert.equal(judged(t, rows, { names: ['visual/a'] }).code, 2, 'no run e2e/');
   const quiet = { log: () => {}, now: NOW };

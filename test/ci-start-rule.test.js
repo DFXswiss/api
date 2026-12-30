@@ -138,10 +138,48 @@ const HEAVY_COMMANDS = [
 ];
 // Whether a command starts a heavy run, read as the shell does: a backslash at
 // the end of a line joins it with the next one, and quotes are no part of a word.
-function startsHeavyRun(command) {
-  const text = command.replace(/\\\r?\n/g, '').replace(/[\\'"]/g, '');
-  return HEAVY_COMMANDS.some((pattern) => pattern.test(text));
+const asShellReads = (command) => command.replace(/\\\r?\n/g, '').replace(/[\\'"]/g, '');
+const startsHeavyRun = (command) => HEAVY_COMMANDS.some((pattern) => pattern.test(asShellReads(command)));
+// The shell files a job can call, by their path below `root`, with their text.
+const NO_SOURCES = new Set(['node_modules', 'dist', 'build-test', 'coverage']);
+function shellFilesIn(root) {
+  const files = new Map();
+  const walk = (folder) => {
+    for (const entry of fs.readdirSync(path.join(root, folder), { withFileTypes: true })) {
+      const name = `${folder}/${entry.name}`;
+      if (entry.isDirectory() && !NO_SOURCES.has(entry.name)) walk(name);
+      if (!entry.isFile()) continue;
+      const text = fs.readFileSync(path.join(root, name), 'utf8');
+      if (/\.(ba)?sh$/.test(name) || /^#!.*\b(ba|da|k|z)?sh\b/.test(text)) files.set(name, text);
+    }
+  };
+  for (const folder of ['test', 'scripts', 'packages', '.github']) if (fs.existsSync(path.join(root, folder))) walk(folder);
+  return files;
 }
+// Whether a command names a shell file, by its file name alone: the folder can
+// come from a cd or a variable.
+function callsFile(command, file) {
+  const name = path.posix.basename(file).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|[^\\w.-])${name}(?![\\w.-])`).test(asShellReads(command));
+}
+// The shell files a command goes through to a heavy run, none for one that
+// starts it itself, or undefined when it reaches none. `seen` holds the files
+// followed already, so files that call each other end.
+function heavyChain(command, files, seen = new Set()) {
+  if (startsHeavyRun(command)) return [];
+  for (const [file, text] of files) {
+    if (seen.has(file) || !callsFile(command, file)) continue;
+    seen.add(file);
+    const rest = heavyChain(text, files, seen);
+    if (rest) return [file, ...rest];
+  }
+  return undefined;
+}
+// Only the shell files that reach a heavy run: a command that names none of
+// them needs no second walk through the others.
+const heavyFilesOf = (files) => new Map([...files].filter(([, text]) => heavyChain(text, files)));
+const through = (chain) => (chain.length ? ` through ${chain.join(' -> ')}` : '');
+const HEAVY_FILES = heavyFilesOf(shellFilesIn(repoRoot));
 // The command of a step with the folder it runs in.
 function commandOf(step, job, workflow) {
   const folder = [step, job.defaults?.run, workflow.defaults?.run].map((from) => from?.['working-directory']).find(Boolean);
@@ -647,7 +685,7 @@ const normalise = (text) => String(text).replace(/\s+/g, ' ').trim();
 const FILE_PINS = {
   'release-gate-main.yml': '71dc891edbe35374556ac33be995248f5ecb267395c6ce1a21a0353f86095fc6',
   'cancel-light-test.yml': '76a267e55f8d764bfe918f542c7143f0b6d413030a43dc03845fc373610dcedf',
-  'release-source-branch.yml': '739a5b778507f13f43e74498d84427a6df94b77ca9584aeeeafbd09eac6c3285',
+  'release-source-branch.yml': '866a714b49c74ac8ad945201d954e7a117b5ed0e59e9346d367e9a247229cf7c',
 };
 const contentHash = (text) => require('crypto').createHash('sha256').update(normalise(text)).digest('hex');
 // A condition value as written: without ${{ it is an expression; with ${{ it
@@ -699,7 +737,7 @@ function groupOf(concurrency) {
   return typeof concurrency === 'string' ? concurrency : concurrency?.group;
 }
 
-function check(dir) {
+function check(dir, heavyFiles = HEAVY_FILES) {
   const problems = [];
   const fail = (rule, message) => problems.push(`${rule}) ${message}`);
   const files = fs
@@ -774,7 +812,8 @@ function check(dir) {
       const key = `${file}:${job}`;
       if (kindOf(key) === null) fail('k', `${key} is not light, canceller, control or deploy; a heavy check runs only outside the CI, also not by hand (CONTRIBUTING.md, Heavy suites)`);
       for (const step of body.steps ?? []) {
-        if (startsHeavyRun(commandOf(step, body, workflow))) fail('k', `${key} starts a heavy run (${step.name ?? step.run}); a heavy check runs only outside the CI`);
+        const chain = heavyChain(commandOf(step, body, workflow), heavyFiles);
+        if (chain) fail('k', `${key} starts a heavy run${through(chain)} (${step.name ?? step.run}); a heavy check runs only outside the CI`);
       }
     }
 
@@ -2080,31 +2119,59 @@ const HEAVY_COMMAND_CASES = [
   ['bash test/run-test.sh ok node test/features.test.js', false],
   ['npm run build && node dist/main.js', false],
 ];
-// The scripts of test/ and the npm scripts below `root` that start a heavy run.
+// The shell files of test/, at any depth, and the npm scripts below `root` that
+// start a heavy run, themselves or through the shell files they call.
 function heavyScriptsIn(root) {
   const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
-  const shell = fs.readdirSync(path.join(root, 'test')).filter((f) => f.endsWith('.sh')).map((f) => [`test/${f}`, read(`test/${f}`)]);
+  const files = shellFilesIn(root);
+  const shell = [...files].filter(([name]) => name.startsWith('test/')).sort();
   const packages = fs.readdirSync(path.join(root, 'packages')).map((name) => `packages/${name}/package.json`);
   const npm = ['package.json', ...packages.filter((file) => fs.existsSync(path.join(root, file)))].flatMap((file) =>
     Object.entries(JSON.parse(read(file)).scripts ?? {}).map(([name, command]) => [`npm script ${name} of ${file}`, command]),
   );
-  return [...shell, ...npm].filter(([, text]) => startsHeavyRun(text)).map(([name]) => name);
+  return [...shell, ...npm].flatMap(([name, text]) => {
+    const chain = heavyChain(text, files);
+    return chain ? [`${name} starts a heavy run${through(chain)}`] : [];
+  });
 }
-// The same on a small repository with one light and one heavy script of each kind.
+// The same on a small repository with light and heavy scripts of each kind:
+// nested helpers, helpers that call each other, and one without a file ending.
 function runHeavyScriptCase() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'heavy-scripts-'));
   const put = (file, text) => {
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     fs.writeFileSync(path.join(root, file), text);
   };
-  put('test/light.sh', 'node scripts/heavy-runs/check.js\n');
+  put('test/light.sh', 'node scripts/heavy-runs/check.js\nbash test/support/ping.sh\n');
+  put('test/support/ping.sh', '. "$dir/pong.sh"\n');
+  put('test/support/pong.sh', '. "$dir/ping.sh"\n');
   put('test/heavy.sh', 'cd scripts/heavy-runs\nnode run.js\n');
-  put('package.json', JSON.stringify({ scripts: { build: 'tsc', 'db:pg': "node scripts/heavy-runs/run.js 'db routes pg'" } }));
+  put('test/nested.sh', 'bash "$repo_root/test/support/loop-a.sh"\n');
+  put('test/support/loop-a.sh', 'cd scripts && bash loop-b.sh\n');
+  put('scripts/loop-b.sh', 'bash test/support/loop-a.sh\n"$root"/scripts/database\n');
+  put('scripts/database', '#!/usr/bin/env bash\nnode --test test/db-routes.pg.test.js\n');
+  put('scripts/heavy-docs.js', '// scripts/database, node scripts/heavy-runs/run.js\n');
+  put('package.json', JSON.stringify({ scripts: { build: 'tsc', light: 'bash test/light.sh', nested: 'bash scripts/loop-b.sh', 'db:pg': "node scripts/heavy-runs/run.js 'db routes pg'" } }));
   put('packages/core/package.json', JSON.stringify({ scripts: { test: 'node --test', pg: 'cd ../../scripts/heavy-runs && node run' } }));
   put('packages/plain/package.json', '{}');
-  const found = heavyScriptsIn(root);
+  // two steps of a listed job: one reaches the heavy run through the nested helpers, one only light ones
+  const steps = ['bash test/nested.sh', 'bash test/light.sh'].map((run) => ({ run }));
+  put('workflows/test.yml', YAML.stringify({ on: 'push', jobs: { test: { steps } } }));
+  const found = [
+    ...heavyScriptsIn(root),
+    ...check(path.join(root, 'workflows'), heavyFilesOf(shellFilesIn(root))).filter((p) => p.startsWith('k)')),
+  ];
   fs.rmSync(root, { recursive: true, force: true });
-  const expected = ['test/heavy.sh', 'npm script db:pg of package.json', 'npm script pg of packages/core/package.json'];
+  const nested = 'test/support/loop-a.sh -> scripts/loop-b.sh -> scripts/database';
+  const expected = [
+    'test/heavy.sh starts a heavy run',
+    `test/nested.sh starts a heavy run through ${nested}`,
+    'test/support/loop-a.sh starts a heavy run through scripts/loop-b.sh -> scripts/database',
+    'npm script nested of package.json starts a heavy run through scripts/loop-b.sh -> scripts/database',
+    'npm script db:pg of package.json starts a heavy run',
+    'npm script pg of packages/core/package.json starts a heavy run',
+    `k) test.yml:test starts a heavy run through test/nested.sh -> ${nested} (bash test/nested.sh); a heavy check runs only outside the CI`,
+  ];
   return isDeepStrictEqual(found, expected) ? [] : [`the heavy scripts of the case are ${JSON.stringify(found)}, expected ${JSON.stringify(expected)}`];
 }
 function runHeavyCases() {
@@ -2113,7 +2180,7 @@ function runHeavyCases() {
       ([command, heavy]) => `'${command}' is ${heavy ? 'not taken' : 'taken'} for a heavy run`,
     ),
     ...runHeavyScriptCase(),
-    ...heavyScriptsIn(repoRoot).map((name) => `k) ${name} starts a heavy run; a heavy check runs only outside the CI, with node scripts/heavy-runs/run.js`),
+    ...heavyScriptsIn(repoRoot).map((problem) => `k) ${problem}; a heavy check runs only outside the CI, with node scripts/heavy-runs/run.js`),
   ];
 }
 
