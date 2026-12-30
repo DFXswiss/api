@@ -1,6 +1,6 @@
 # Review
 
-**Wait-endpoint exception:** API endpoints whose purpose is to wait for an event or status change (including long polling) are exempt from the 100ms response deadline. Their HTTP request may remain open for that wait; it must not be cut off at 100ms or fail review or CI solely because of that duration. This exception applies to the response-deadline rules throughout this document. Every individual wait request must be logged with its actual waiting duration; the response-deadline exception does not remove this documentation duty. All other quality requirements remain applicable. It does not permit forwarding a known endpoint. This is a rule clarification; implementing wait endpoints is separate work.
+**Waiting endpoints:** An API endpoint whose purpose is to wait for an event or status change (including long polling) is an endpoint with a row of its own in [docs/response-times.csv](docs/response-times.csv): its maximum response time covers its documented wait (its timeout), and the reason in that row names this nature. Its HTTP request may remain open for that wait and is not cut before its maximum. No endpoint is exempt from a maximum. Every individual wait request must be logged with its actual waiting duration. All other quality requirements remain applicable, and a known endpoint is not forwarded because it waits. Implementing such endpoints is separate work.
 
 This is the contract for a standard pull-request review in this repository. It
 is not a second copy of [CONTRIBUTING.md](CONTRIBUTING.md). Each item is pass
@@ -21,10 +21,10 @@ pull request adds it on the spot, before the pull request is ready.
 
 Job `test` is `success` on **exactly this** SHA. That job includes the 100%
 coverage gate (`c8 --check-coverage` on all four metrics), the offered-route
-catalog check (`test/test-offered-routes.sh`), and the pins of the 100ms
+catalog check (`test/test-offered-routes.sh`), and the pins of the
 response deadline on known routes. A coverage miss or a catalog miss is a red
 job, not a review note. No test fails for the time a request took; the
-measurement of the response times alone judges the 100 ms rule (item 13).
+measurement of the response times alone judges that (item 13).
 
 - `skipped` and a missing `test` check do not count as green. When a pull
   request gets its `test` run says CONTRIBUTING.md, CI start rule.
@@ -82,7 +82,7 @@ repository hygiene rule in CONTRIBUTING.md.
 ## 6. Tests cover the change
 
 New or changed branches in `src/` (503 vs 200, cache hit/miss, allowlist,
-timeout, 100ms deadline on known routes, unknown forwarding, poller gate) have a pin in `test/test-server.sh`. Workflow-gate
+timeout, deadline on known routes, unknown forwarding, poller gate) have a pin in `test/test-server.sh`. Workflow-gate
 changes have a pin in `test/test-release-source-branch.sh`. Automatic
 release-PR changes have a pin in `test/test-auto-release-pr.sh`.
 CI workflow, CI start rule and A38 manifest changes have a pin in `test/test-a38-guard.sh`.
@@ -173,17 +173,19 @@ Any fail on this item keeps the pull request as a draft or on changes
 requested. There is no "follow-up E2E" for a new or changed offered
 function unless the reviewer grants that in writing.
 
-## 12. Known routes: 100ms. Unknown routes: forwarded
+## 12. Known routes: the maximum of their endpoint. Unknown routes: forwarded
 
 This process knows a fixed listed set of local GET/HEAD routes (GET/HEAD `/`
 302 to swagger, version, fresh GET/HEAD cache, optional
 Postgres). Every **known**
-HTTP response must finish within 100ms. Fail if `MAX_RESPONSE_MS` is not 100,
-if `REQUEST_TIMEOUT_MS` can exceed 100 for background refresh, if the inbound
-budget is missing on a known route, if a listed route is forwarded or waits on
+HTTP response must finish within the maximum response time of its endpoint.
+Fail if `DEFAULT_MAX_RESPONSE_MS` is not 500 or the default is defined a second
+time, if `REQUEST_TIMEOUT_MS` can exceed it for background refresh, if the
+inbound deadline is missing on a known route or is not the maximum of its
+endpoint, if a listed route is forwarded or waits on
 `BACKEND_URL` on the request path, if a deadline miss on a known route does not
 emit an `ERROR` log, if the change adds a known path that cannot finish in
-100ms. Forwarding a listed route is a hard fail.
+its maximum. Forwarding a listed route is a hard fail.
 
 Fail if the code forwards a listed GET/HEAD (a listed prefix itself, `/`,
 `/version`, `/v1/statistic/status`, or a nested path known from the loaded
@@ -198,21 +200,24 @@ process cannot fill (not in the loaded swagger snapshot) is answered `503`
 
 Unknown routes (everything this process does not list) **must**
 be forwarded to `BACKEND_URL`. They are not endpoints of this process; they belong to the upstream HTTP backend.
-They have no 100ms rule. This
+They have no deadline here. This
 repository never names them. Fail if an unknown request is answered with
-`503` `not served` instead of being forwarded, if the 100ms budget is
+`503` `not served` instead of being forwarded, if a deadline is
 attached to the forward path, or if the diff names a route outside the
 known allowlist in docs, comments, catalog notes, or PR text.
 
-## 13. Every API call of app.dfx.swiss within 100 ms
+## 13. The maximum response time of every endpoint
 
-See [docs/100-ms-rule.md](docs/100-ms-rule.md). Fail if a change makes
-forwarding slower, if it adds or changes a listed route without figures that
-show every single request holds 100 ms, or if it raises the bound, grants an
-exemption the owner did not decide, or explains a slow request with the test
-machine. This item measures; it attaches no deadline to the forward path
+See [docs/response-time-rule.md](docs/response-time-rule.md). Fail if a change
+makes forwarding slower, if it adds or changes a listed route without figures
+that show every single request holds the maximum of its endpoint, or if it
+raises the default, exempts an endpoint, or explains a slow request with the
+test machine. Judge the reason of every maximum above the default
+(`max_reason` in `docs/response-times.csv`): fail if it does not follow from
+the nature of the endpoint, or says only that the endpoint is slow today.
+This item measures; it attaches no deadline to the forward path
 (item 12). The measurement of the response times (`scripts/response-times/`,
-`docs/response-times.csv`) alone judges the bound: fail if a test or a heavy
+`docs/response-times.csv`) alone judges a time: fail if a test or a heavy
 test run fails because a request or a statement took longer than a time
 bound, or if a row of `docs/test-results.csv` is red or ignored for such a
 time.

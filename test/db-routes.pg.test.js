@@ -14,7 +14,7 @@ const { CountryDtoMapper, LanguageDtoMapper } = require('@dfx.swiss/api-core');
 const { loadFrontApi, withEnv, dist } = require('./support/front-api');
 const { mustFinish } = require('./support/must-finish');
 
-const { openDataSource } = dist('db-read/data-source.js');
+const { DB_STATEMENT_TIMEOUT_MS, openDataSource } = dist('db-read/data-source.js');
 
 function fail(msg) {
   console.error('FAIL: db_routes_pg:', msg);
@@ -22,7 +22,7 @@ function fail(msg) {
 }
 
 // A software test never fails for the time a request or a statement took: the
-// 100 ms rule is judged only by the measurement of the response times
+// maximum response time is judged only by the measurement of the response times
 // (scripts/response-times/).
 function request(port, method, urlPath) {
   return new Promise((resolve, reject) => {
@@ -36,7 +36,7 @@ function request(port, method, urlPath) {
   });
 }
 
-// The connection is capped at 90 ms for the connect and for each statement, so
+// The connection has a limit for the connect and for each statement, so
 // on a slow machine a single attempt may be cut off. Like the background timer
 // of the process, the test then tries again; that it takes several attempts is
 // no verdict. The watchdog names what never succeeds instead of a hang.
@@ -211,9 +211,11 @@ async function main() {
     // The role and the limits of every connection.
     const { rows: timeout, error: showError } = await repeatUntil('SHOW statement_timeout', () => outcome(dataSource, 'SHOW statement_timeout', ANY_CUT));
     if (showError) fail('SHOW statement_timeout: ' + showError.message);
-    if (timeout[0].statement_timeout !== '90ms') fail('statement_timeout must be 90ms: ' + JSON.stringify(timeout));
-    const { error: slowError } = await repeatUntil('a statement of 500 ms', () => outcome(dataSource, 'SELECT pg_sleep(0.5)', CONNECT_CUT));
-    if (!slowError || !/statement timeout/.test(slowError.message)) fail('a statement over 90 ms must be cancelled: ' + (slowError && slowError.message));
+    const limit = DB_STATEMENT_TIMEOUT_MS + 'ms';
+    if (timeout[0].statement_timeout !== limit) fail('statement_timeout must be ' + limit + ': ' + JSON.stringify(timeout));
+    const slow = 'SELECT pg_sleep(' + (DB_STATEMENT_TIMEOUT_MS * 4) / 1000 + ')';
+    const { error: slowError } = await repeatUntil('a statement of four times the limit', () => outcome(dataSource, slow, CONNECT_CUT));
+    if (!slowError || !/statement timeout/.test(slowError.message)) fail('a statement over ' + limit + ' must be cancelled: ' + (slowError && slowError.message));
     const { error: writeError } = await repeatUntil('the refused write', () =>
       outcome(dataSource, "INSERT INTO language (symbol, name, \"foreignName\") VALUES ('XX', 'x', 'x')", ANY_CUT),
     );

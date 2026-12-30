@@ -34,7 +34,7 @@ const KINDS = [
     form: TESTS,
     run: (minutes, isBad, until = '') => [`${iso(minutes).slice(0, 19)}Z`, '1.0', '4', isBad ? 'fail' : 'pass', until],
   },
-  { form: TIMES, run: (minutes, isBad, until = '') => [isBad ? '150.0' : '7.0', iso(minutes), until] },
+  { form: TIMES, run: (minutes, isBad, until = '') => [isBad ? '750.0' : '7.0', iso(minutes), until] },
 ];
 
 // A repository with a list of the rows a, b and c on `develop`.
@@ -406,6 +406,16 @@ test('of two runs of one time the worse one stays, and one of a clock that is ah
   assert.equal(
     mergedText(TESTS, `${text}a,${ran(0)}\n`, new Map([entry(1, TESTS, { a: ran(60) })])),
     `${text}a,${ran(0)}\n`,
+  );
+});
+
+test('a row keeps its own columns, and its maximum decides whether a run ends its ignoring', () => {
+  const files = new Map([entry(2, TIMES, { a: ['750.0', iso(1), ''], b: ['750.0', iso(1), ''], c: ['60.0', iso(1), ''] })]);
+  const list = (...rows) => `${[TIMES.header, ...rows].join('\n')}\n`;
+  const old = `5.0,${iso(0)},${UNTIL}`;
+  assert.equal(
+    mergedText(TIMES, list(`a,${old},750,waits`, `b,${old},749,waits`, `c,${old},50,`), files),
+    list(`a,750.0,${iso(1)},,750,waits`, `b,750.0,${iso(1)},${UNTIL},749,waits`, `c,60.0,${iso(1)},${UNTIL},50,`),
   );
 });
 

@@ -16,6 +16,7 @@ function dist(rel) {
 }
 
 const config = dist('config/config.js');
+const responseTime = dist('config/response-time.js');
 const features = dist('feature/features.js');
 const response = dist('http/response.js');
 const requestTarget = dist('http/request-target.js');
@@ -110,7 +111,9 @@ async function loadFrontApi(options) {
     canWrite: response.canWrite,
     onUpstreamBreak: response.onUpstreamBreak,
     logDeadlineError: deadline.logDeadlineError.bind(deadline),
-    MAX_RESPONSE_MS: config.MAX_RESPONSE_MS,
+    DEFAULT_MAX_RESPONSE_MS: responseTime.DEFAULT_MAX_RESPONSE_MS,
+    ENDPOINT_MAX_RESPONSE_MS: responseTime.ENDPOINT_MAX_RESPONSE_MS,
+    maxResponseMs: responseTime.maxResponseMs,
     outboundTimeoutMs: config.outboundTimeoutMs,
     setSwaggerSpec: (value) => {
       swagger.swaggerSpec = value;

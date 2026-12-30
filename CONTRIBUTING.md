@@ -4,7 +4,7 @@ This repository works by the [A38 method](https://github.com/DFXswiss/agent/blob
 method of DFX. It is defined only there and is binding here. This file holds the facts of this repository: its
 commands, checks, workflows, lists and its deviations from the method.
 
-**Wait-endpoint exception:** API endpoints whose purpose is to wait for an event or status change (including long polling) are exempt from the 100ms response deadline. Their HTTP request may remain open for that wait; it must not be cut off at 100ms or fail review or CI solely because of that duration. This exception applies to the response-deadline rules throughout this document. Every individual wait request must be logged with its actual waiting duration; the response-deadline exception does not remove this documentation duty. All other quality requirements remain applicable. It does not permit forwarding a known endpoint. This is a rule clarification; implementing wait endpoints is separate work.
+**Waiting endpoints:** An API endpoint whose purpose is to wait for an event or status change (including long polling) is an endpoint with a row of its own in [docs/response-times.csv](docs/response-times.csv): its maximum response time covers its documented wait (its timeout), and the reason in that row names this nature. Its HTTP request may remain open for that wait and is not cut before its maximum. No endpoint is exempt from a maximum. Every individual wait request must be logged with its actual waiting duration. All other quality requirements remain applicable, and a known endpoint is not forwarded because it waits. Implementing such endpoints is separate work.
 
 ## Affected tests and response times
 
@@ -12,12 +12,12 @@ The rule is defined once, in DFXswiss/agent:
 [What a pull request tests and measures](https://github.com/DFXswiss/agent/blob/develop/images/harness/RULES.md#what-a-pull-request-tests-and-measures).
 Here it means:
 
-- The tests of the software and the measurement of the 100 ms rule are
+- The tests of the software and the measurement of the response times are
   separate. No test of `test/`, `scripts/` or `packages/core`, and no run of
   `test/heavy-runs.json`, fails because a request or a statement took longer
   than a time bound; a row of `docs/test-results.csv` is never red or ignored
   for such a time. The measurement below alone judges the rule, and a time
-  over 100 ms stands only in its list. A test may still pin which timer of
+  over the maximum of its endpoint stands only in its list. A test may still pin which timer of
   the software ends a request (the deadline of a known route, the cut of a
   statement, a retry window, the shutdown grace) with a lower bound, its log
   line or the recorded timer, never with an upper bound on elapsed time. A
@@ -37,22 +37,34 @@ Here it means:
   `test` runs the latter on a pull request into `develop` and the former on
   `develop` and on the release pull request into `staging`; `Release source
   branch` runs the former on the release pull request into `main`.
+- Every row holds the maximum response time of its endpoint (`max_ms`), written
+  out also for the default of 500 ms, and a maximum above the default its reason
+  (`max_reason`): the nature of the endpoint, never that it is slow today.
+  `node scripts/response-times/update.js --max '<endpoint>' <ms> ['<reason>']`
+  sets it in the CSV file itself, since an entry has no place for it; a new
+  endpoint gets its row there with the default. A maximum other than the default
+  of an endpoint this process answers itself goes into
+  `ENDPOINT_MAX_RESPONSE_MS` (`src/config/response-time.ts`) as well.
+  `check.js` is red, whatever a change touches, for any row without a valid
+  maximum, for one above the default without a reason, for an endpoint without
+  a row, and when the row and that table differ.
 - `node scripts/response-times/measure.js ['<endpoint>' ... | --base <commit>]`
   measures them after `npm run build`. The rows `ANY ...` go to a local
   upstream that answers at once, so their time holds only the route and the
   forwarding.
 - For a release a value may also come from the log of staging or Production:
   `node scripts/response-times/update.js <log>`.
-- The rule also says when a row may be ignored until a time (its last column
+- The rule also says when a row may be ignored until a time (its column
   `ignored_until`). Set and end it with
   `node scripts/response-times/update.js --ignore '<endpoint>' 2027-01-10T00:00:00Z`
   and `--unignore '<endpoint>'`.
 - `.agent/measuring.json` tells the nightly measuring run of agent.dfx.swiss how
   to renew this list and `docs/test-results.csv`. It names only the commands of
   this file; a change of their output or of what they need changes it and
-  `scripts/measuring-setup.sh` as well. That run alone writes the two CSV files
-  (`--into-file`, `--new`).
-- A value over 100 ms from the log of Production goes into
+  `scripts/measuring-setup.sh` as well. That run alone writes measured results
+  into the two CSV files (`--into-file`, `--new`). Its `over` is one number for
+  the whole list and repeats the default maximum.
+- A value over the maximum of its endpoint from the log of Production goes into
   `docs/production-values.csv` too: that run then keeps its row when a test VM
   was faster (`node scripts/response-times/update.js --keep-production`).
   Whoever repairs the endpoint removes its line there.
@@ -1133,7 +1145,7 @@ Missing any applicable item = changes requested.
   visitors without a session); a non-empty `Authorization`
   still makes the request unlisted. With a non-empty `Authorization` or a
   query string it is unlisted and forwarded to
-  `BACKEND_URL` like every other unlisted request, with no 100ms rule. A listed
+  `BACKEND_URL` like every other unlisted request, with no deadline. A listed
   request still never reads a cache entry for another query or another caller.
   This forwarding of listed paths with a non-empty `Authorization` or a query string
   (introduced in #25) is a **temporary owner exception**, not the target rule:
@@ -1156,25 +1168,28 @@ Missing any applicable item = changes requested.
   are forwarded to `BACKEND_URL`. Those routes are **not** endpoints of this process; they belong to the upstream HTTP backend.
   Forwarding an unknown route does not make it a listed route. Unknown routes are **never named**
   in this repository: they are only the complement of the listed allowlist.
-  Forwarded requests have **no** 100ms rule. Do not attach the 100ms budget
-  to the forward path. That concerns the deadline of this process; the 100 ms
-  rule of app.dfx.swiss measures a forwarded call end to end here without
-  cutting it ([docs/100-ms-rule.md](docs/100-ms-rule.md)).
+  Forwarded requests have **no** deadline in this process. Do not attach one
+  to the forward path. A forwarded call is measured end to end here against
+  the maximum of its row without being cut
+  ([docs/response-time-rule.md](docs/response-time-rule.md)).
 - The swagger snapshot is an **allowlist** of paths this process serves, not a
   denylist. It is read in the background only to find listed nested paths to
   pre-fill; this process no longer serves it. When the upstream exposes no
   swagger snapshot, no nested path is listed and all of them are forwarded.
 - Never serve an expired cache body.
-- Every **known** HTTP response from this process must complete within
-  **100ms**. That bound is technical and always enforced, not a target. The
-  process must cut a known request so the client never waits longer (`503`
-  `response deadline exceeded`) and must emit an `ERROR` log. It is
+- Every **known** HTTP response from this process must complete within the
+  **maximum response time** of its endpoint, 500 ms unless its row says
+  otherwise (`src/config/response-time.ts`). That bound is technical and always
+  enforced, not a target. The process must cut a known request so the client
+  never waits longer (`503` `response deadline exceeded`) and must emit an
+  `ERROR` log that names the maximum. It is
   **forbidden** to add code on a known route that cannot finish in that
-  budget: forwarding to the backend, unbounded awaits, blocking work,
+  time: forwarding to the backend, unbounded awaits, blocking work,
   uncapped outbound waits, sleeps, or any other path that would let a ping
-  of a known route exceed 100ms. `REQUEST_TIMEOUT_MS` may only lower
+  of a known route exceed it. `REQUEST_TIMEOUT_MS` may only lower
   background outbound waits for cache/swagger refresh, never raise them
-  above 100ms. Do not attach that budget to forwarded unknown requests.
+  above the default maximum. Do not attach that deadline to forwarded unknown
+  requests.
 - Every HTTP request and upgrade path passes `applyCanonicalTarget`
   (`src/http/request-target.ts`, the only caller of `canonicalRequestTarget`
   on `req.url`) before routing: `FrontServerService.handleRequest` calls it
@@ -1207,13 +1222,14 @@ Missing any applicable item = changes requested.
 - Do not expose internals in responses (SQL credentials, backend hosts, or
   other secrets).
 - Database routes (`src/db-read/`, README.md Database routes) keep the
-  100ms rule by never touching the database on the request path: a request
+  maximum of their endpoint by never touching the database on the request path: a request
   reads only the body of the last background read, which is at most
   `CACHE_TTL_MS` old, or gets `503` `not served` at once. Reads run only in
   the background timer, one pass at a time; there is no read on a miss, no
   await on the request path and no fallback to the upstream cache or to
-  `BACKEND_URL`. Every connection is capped (acquire 90 ms,
-  `statement_timeout` 90 ms, at most 4 connections), and the boot never
+  `BACKEND_URL`. Every connection is capped (acquire and
+  `statement_timeout` at the default maximum of 500 ms, at most 4 connections),
+  and the boot never
   waits on the database. The entities are read-only declarations on the base
   classes of `@dfx.swiss/api-core`: no `synchronize`, no migrations, no writes;
   a read selects exactly the columns its mapper reads and keeps the
@@ -1223,24 +1239,25 @@ Missing any applicable item = changes requested.
   (`test/shadow/compare-master-data.js`), and a pin in
   `test/db-routes.test.js`.
 
-## Every API call of app.dfx.swiss within 100 ms
+## The maximum response time of every endpoint
 
-The 100 ms rule is defined in the A38 method:
+Every endpoint has its own maximum response time, 500 ms by default. The rule is defined in the A38 method:
 [Response times](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#response-times). The decision record of
-this repository is [docs/100-ms-rule.md](docs/100-ms-rule.md). Local facts:
+this repository is [docs/response-time-rule.md](docs/response-time-rule.md). Local facts:
 
 - **Measured at this process**, from the request line and headers received to the last byte of the answer handed to the
   transport, every wait included; a forwarded call counts end to end here, the upstream's work included.
   The deadline rules of "This process" stay as they are:
-  a known route is cut at 100 ms, a forwarded request is measured, never cut. A call that waits on purpose (the
-  wait-endpoint exception at the top of this file) is open for this rule until the owner decides on it
-  ([docs/100-ms-rule.md](docs/100-ms-rule.md), item 4); its duration alone does not fail review or CI.
-- **Statements.** A database statement on a database route runs in the background and is capped
-  below the bound (`statement_timeout` 90 ms); no statement runs on the request path.
-- **Violations.** Only the owner exempts a call. A forwarded call over the bound is repaired where its time is
+  a known route is cut at the maximum of its endpoint, a forwarded request is measured, never cut. An endpoint that
+  waits on purpose has a maximum of its own that covers its wait ("Waiting endpoints" at the top of this file); what of
+  an event stream is judged says [docs/response-time-rule.md](docs/response-time-rule.md), item 4.
+- **Statements.** A database statement on a database route runs in the background and is capped at the default
+  maximum (`statement_timeout`); no statement runs on the request path.
+- **Violations.** A request over the maximum of its endpoint is a defect of priority 1, and no call is exempt. A
+  forwarded call over it is repaired where its time is
   spent; when that is in the upstream HTTP backend, where the rule is not strict and a violation is documented, the
   call is documented with its figures in
-  DFXswiss/app, `docs/100-ms-inventory.md`, and this process keeps its own share of the call within the bound.
+  DFXswiss/app, `docs/response-time-inventory.md`, and this process keeps its own share of the call within the maximum.
 - **Review:** REVIEW.md, section 13.
 
 ## Naming & code style
@@ -1300,15 +1317,16 @@ A new `test/test-*.sh` is added to `test.yml`, the npm `test` script, the
 `# Arms:` header is the last word of its line and labels at least one `fail`
 in that script (arm `arms_asserted`).
 
-There is no **known** HTTP response this process may take longer than 100ms
-to finish. Known/listed routes are never forwarded. Unknown/unlisted requests
-are forwarded and are not in that budget. Nested paths under a listed prefix
+There is no **known** HTTP response this process may take longer to finish
+than the maximum of its endpoint. Known/listed routes are never forwarded.
+Unknown/unlisted requests are forwarded and have no deadline here. Nested paths under a listed prefix
 are listed only if known from the swagger snapshot; otherwise forwarded. HEAD
 on listed paths is listed; a listed path with a non-empty `Authorization` or
 a query string is not (an empty or whitespace-only `Authorization` counts as
 absent).
-`test/test-server.sh` pins `MAX_RESPONSE_MS = 100`, the inbound deadline on
-known routes, that known routes are not forwarded, that unknown routes are
+`test/test-server.sh` pins `DEFAULT_MAX_RESPONSE_MS = 500` as its only
+definition, the maximum of its endpoint as the inbound deadline of a known
+route, that known routes are not forwarded, that unknown routes are
 forwarded and belong to the upstream HTTP backend, the `ERROR` log, and the
 background outbound cap. These pins check what the software does; no test
 fails for the time a request, a statement or any other work took. How long a

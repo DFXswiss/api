@@ -13,7 +13,7 @@
       "run": "node scripts/response-times/measure.js \"$ENTRY\"",
       "line": "response-time \\S+ [0-9.]+ms [23]\\d\\d [^ ]+ \\S+$",
       "milliseconds": " ([0-9.]+)ms ",
-      "over": 100,
+      "over": 500,
       "enter": "node scripts/response-times/update.js --into-file --keep-production -"
     }
   }

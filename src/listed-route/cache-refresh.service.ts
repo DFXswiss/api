@@ -6,7 +6,8 @@ import { SwaggerAllowlistService } from './swagger-allowlist.service';
 
 // Background refresh of the swagger snapshot and the listed-route cache. It
 // may ping BACKEND_URL off the request path (outbound wait capped by
-// REQUEST_TIMEOUT_MS, at most 100 ms) and never delays a client response.
+// REQUEST_TIMEOUT_MS, at most the default maximum response time) and never
+// delays a client response.
 @Injectable()
 export class CacheRefreshService {
   constructor(

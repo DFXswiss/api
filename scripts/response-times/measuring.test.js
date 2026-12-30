@@ -6,8 +6,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { describe, test } = require('node:test');
 const { REPORT } = require('../heavy-runs/run');
+const { defaultMaximum } = require('./maximum');
 const { listEndpoints } = require('./routes');
-const { BOUND_MS, FILE, ROOT, parseRecords } = require('./update');
+const { FILE, ROOT, parseRecords } = require('./update');
 
 const { lists, setup } = JSON.parse(fs.readFileSync(path.join(ROOT, '.agent', 'measuring.json'), 'utf8'));
 
@@ -77,7 +78,7 @@ describe('.agent/measuring.json', () => {
     assert.match(report('fail'), new RegExp(fail));
   });
 
-  test('reads the record of every endpoint, its duration and the bound of the rule', () => {
+  test('reads the record of every endpoint, its duration and the default maximum', () => {
     const { line, milliseconds, over } = lists['response-times'];
     for (const endpoint of listEndpoints(ROOT)) {
       const record = `response-time 2026-01-01T00:00:00.001Z 100.040ms 200 ${endpoint}`;
@@ -86,7 +87,8 @@ describe('.agent/measuring.json', () => {
       assert.equal(new RegExp(milliseconds).exec(record)[1], '100.040');
       assert.equal(parseRecords(record)[0].endpoint, endpoint);
     }
-    assert.equal(over, BOUND_MS);
+    // The file is JSON the platform reads, so it repeats the number.
+    assert.equal(over, defaultMaximum());
   });
 
   test('takes no record of a refused request or of one that did not end', () => {

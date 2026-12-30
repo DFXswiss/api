@@ -9,9 +9,11 @@
  *   ... --due                                                         only the due endpoints, one per line
  *
  * The rule it checks: https://github.com/DFXswiss/agent/blob/develop/images/harness/RULES.md#what-a-pull-request-tests-and-measures
- * Any endpoint that is due makes the check red. A value over the bound of 100 ms and a changed shared file do not; the
- * report always names both. A row that is ignored (`ignored_until`, scripts/heavy-runs/run.js) is never due, but the
- * report always names it; a wrong time there is red.
+ * Any endpoint that is due makes the check red. So does a wrong maximum of any row, also of one the change does not touch
+ * or the code does not have: none, one above the default without a reason, one no timer can keep, or one that is not what
+ * the process keeps to (maximum.js). An endpoint of the code without a row has none. A value over
+ * the maximum of its row and a changed shared file do not make it red; the report always names both. A row that is ignored
+ * (`ignored_until`, scripts/heavy-runs/run.js) is never due, but the report always names it; a wrong time there is red.
  *
  * The first line of the report is a message of at most 140 characters that holds only fixed words, counts and a time; the rest
  * is Markdown. The job `Release source branch` runs this check for the release pull request into main, on its head;
@@ -21,9 +23,10 @@
 
 const path = require('node:path');
 const { TIMES, readList } = require('../heavy-runs/entries');
-const { ignoreText, ignoresOf, isHeader } = require('../heavy-runs/run');
+const { ignoreText, ignoresOf } = require('../heavy-runs/run');
+const { SOURCE, maximumOf, problemOf, readMaxima } = require('./maximum');
 const { listEndpoints } = require('./routes');
-const { BOUND_MS, HEADER, ROOT, byPath } = require('./update');
+const { HEADER, ROOT, byPath } = require('./update');
 
 const MAX_AGE_HOURS = 72;
 const MESSAGE = 140;
@@ -38,6 +41,8 @@ const REASONS = {
 };
 
 const DURATION = /^\d+\.\d$/;
+// The numbers of columns of a row: all of them, or those of a list from before the maximum, as an earlier commit has it.
+const COLUMNS = [3, 4, 6];
 
 // The time in milliseconds, or NaN also for a day that does not exist (30 February), which Date would move.
 function timeOf(text) {
@@ -48,7 +53,7 @@ function timeOf(text) {
 // `before`: the time the base has for the endpoint, only where a change is judged.
 function reasonOf(lines, now, before) {
   if (!lines) return 'row';
-  if (lines.length > 1 || ![3, 4].includes(lines[0].length)) return 'unreadable';
+  if (lines.length > 1 || !COLUMNS.includes(lines[0].length)) return 'unreadable';
   const [, duration, measuredAt] = lines[0];
   if (duration === '0' && measuredAt === '0') return 'value';
   const time = timeOf(measuredAt);
@@ -61,9 +66,36 @@ function reasonOf(lines, now, before) {
 // Whether the line is a row with a value, whatever its age.
 const isMeasured = (line) => !reasonOf([line.split(',')], Infinity, -Infinity);
 
-function judge(text, endpoints, now, before) {
+// What is wrong with the maximum of every row of the list, also one of an endpoint the code (`all`) does not have, and of
+// the table the process reads (`endpoints` of readMaxima). Only a route this process answers itself has a deadline there;
+// what it forwards (`ANY`) has none.
+function wrongMaxima(rows, all, { defaultMs, endpoints }) {
+  const isKnown = (endpoint) => all.includes(endpoint) && !endpoint.startsWith('ANY ');
+  const problemIn = (endpoint, cells) => {
+    if (!COLUMNS.includes(cells.length)) return `not the columns ${HEADER} (a reason holds no comma)`;
+    const [max, reason] = cells.slice(4);
+    const problem = problemOf(max, reason, defaultMs);
+    const kept = endpoints.get(endpoint) ?? defaultMs;
+    if (problem || !isKnown(endpoint) || Number(max) === kept) return problem;
+    return `a maximum of ${max} ms, but the process keeps to ${kept} ms (${SOURCE})`;
+  };
+  return [
+    ...[...rows.keys()].sort(byPath).flatMap((endpoint) =>
+      rows
+        .get(endpoint)
+        .map((cells) => ({ name: endpoint || 'an empty line', problem: problemIn(endpoint, cells) }))
+        .filter(({ problem }) => problem),
+    ),
+    ...[...endpoints.keys()]
+      .filter((endpoint) => !isKnown(endpoint))
+      .map((name) => ({ name, problem: `${SOURCE} names it, but this process answers no such endpoint itself` })),
+  ];
+}
+
+// `maxima` are those of the code, `all` its endpoints, of which a change touches only the ones in `endpoints`.
+function judge(text, endpoints, now, before, { maxima = readMaxima(ROOT), all = endpoints } = {}) {
   const [header, ...lines] = text.split('\n');
-  const isWhole = isHeader(header, HEADER) && lines.pop() === '';
+  const isWhole = header === HEADER && lines.pop() === '';
   const rows = new Map();
   for (const line of isWhole ? lines : []) {
     const cells = line.split(',');
@@ -81,11 +113,19 @@ function judge(text, endpoints, now, before) {
     const found = rows.get(endpoint);
     const reason = isWhole ? reasonOf(found, now, before?.(endpoint)) : 'unreadable';
     if (reason && !ignored.has(endpoint)) due.push({ endpoint, reason });
-    for (const [, duration, measuredAt] of found ?? []) {
-      if (DURATION.test(duration) && Number(duration) > BOUND_MS) over.push({ endpoint, duration, measuredAt });
+    for (const [, duration, measuredAt, , cell] of found ?? []) {
+      const max = maximumOf(cell, maxima.defaultMs);
+      if (DURATION.test(duration) && Number(duration) > max) over.push({ endpoint, duration, measuredAt, max });
     }
   }
-  return { endpoints, due, over, ignored, wrong, rows };
+  const unread = isWhole ? [] : [{ name: 'the file', problem: `its first line is not ${HEADER}, or its last line is cut` }];
+  // An endpoint without a row has no maximum either. One of `endpoints` is due for it already.
+  const missing = (isWhole ? [...all] : [])
+    .filter((endpoint) => !rows.has(endpoint) && !endpoints.includes(endpoint))
+    .sort(byPath)
+    .map((name) => ({ name, problem: 'no row, so no maximum response time (max_ms)' }));
+  const maximum = [...unread, ...missing, ...wrongMaxima(rows, all, maxima)];
+  return { endpoints, due, over, ignored, wrong, maximum, rows };
 }
 
 // The last value of an endpoint in words.
@@ -93,23 +133,37 @@ function valueOf([, duration, measuredAt]) {
   return measuredAt === '0' ? REASONS.value : `${duration} ms, measured at ${measuredAt}`;
 }
 
-function report({ endpoints, due, over, ignored, wrong, rows, central }) {
+function report({ endpoints, due, over, ignored, wrong, maximum, rows, central }) {
   const counts = Object.entries(REASONS)
     .map(([reason, words]) => [due.filter((entry) => entry.reason === reason).length, words])
     .filter(([count]) => count)
     .map(([count, words]) => `${count} ${words}`);
   const found = counts.length ? ` (${counts.join(', ')})` : '';
   const what = central ? 'touched endpoints' : 'endpoints';
-  const messageWith = (reasons) =>
-    `${due.length} of ${endpoints.length} ${what} due${reasons}; ${over.length} over ${BOUND_MS} ms; ${ignoreText({ ignored, wrong })}`;
-  // The reasons are also in the list below, so they are what a long message leaves out.
-  const lines = [messageWith(messageWith(found).length > MESSAGE ? '' : found), ''];
+  const start = `${due.length} of ${endpoints.length} ${what} due`;
+  const rest = [
+    `${over.length} over maximum`,
+    ...(maximum.length ? [`${maximum.length} with a wrong maximum`] : []),
+  ].join('; ');
+  const ignoring = ignoreText({ ignored, wrong });
+  // The reasons and what is ignored are also in the lists below, so they are what a long message leaves out.
+  const messages = [`${start}${found}; ${rest}; ${ignoring}`, `${start}; ${rest}; ${ignoring}`, `${start}; ${rest}`];
+  const lines = [messages.find((message) => message.length <= MESSAGE), ''];
 
   const list = (title, entries) => lines.push(`## ${title}`, '', ...(entries.length ? entries : ['- none']), '');
   list(
-    `Over ${BOUND_MS} ms (does not make the check red)`,
-    over.map((entry) => `- ${entry.endpoint}: ${entry.duration} ms, measured at ${entry.measuredAt}`),
+    'Over the maximum of their endpoint (does not make the check red)',
+    over.map(
+      ({ endpoint, duration, max, measuredAt }) =>
+        `- ${endpoint}: ${duration} ms (maximum ${max} ms), measured at ${measuredAt}`,
+    ),
   );
+  if (maximum.length) {
+    list(
+      'Wrong maximum (scripts/response-times/update.js --max)',
+      maximum.map(({ name, problem }) => `- ${name}: ${problem}`),
+    );
+  }
   list(
     'Due',
     due.map((entry) => `- ${entry.endpoint}: ${REASONS[entry.reason]}`),
@@ -135,7 +189,7 @@ function report({ endpoints, due, over, ignored, wrong, rows, central }) {
 
 // Every endpoint of the code below `root`, and what is due of them. A missing file is a file without a row.
 function judgeRoot(root, now = Date.now()) {
-  return judge(readCsv(root), listEndpoints(root), now);
+  return judge(readCsv(root), listEndpoints(root), now, undefined, { maxima: readMaxima(root) });
 }
 
 const readCsv = (root) => readList(TIMES, path.join(root, 'docs', 'response-times.csv'));
@@ -154,12 +208,14 @@ function judgeChange(root, base, now = Date.now()) {
   const isKept = (endpoint) => held.has(endpoint) && timeIn(held.get(endpoint)) <= timeIn(rowsBefore.get(endpoint));
   // NaN: the base has no time.
   const timeBefore = (endpoint) => (timeIn(rowsBefore.get(endpoint)) || 0) - Number(isKept(endpoint));
-  const result = judge(text, touched, now, timeBefore);
+  const maxima = readMaxima(root);
+  const result = judge(text, touched, now, timeBefore, { maxima, all: listEndpoints(root) });
   // A slow measurement of the branch is named also when a row of the base replaced it.
   for (const endpoint of touched.filter((name) => own.has(name))) {
     const [, duration, measuredAt] = own.get(endpoint).split(',');
     const isNamed = result.over.some((it) => it.endpoint === endpoint && it.measuredAt === measuredAt && it.duration === duration);
-    if (Number(duration) > BOUND_MS && !isNamed) result.over.push({ endpoint, duration, measuredAt });
+    const max = maximumOf(result.rows.get(endpoint)?.[0][4], maxima.defaultMs);
+    if (Number(duration) > max && !isNamed) result.over.push({ endpoint, duration, measuredAt, max });
   }
   return { ...result, central };
 }
@@ -184,9 +240,9 @@ function main(args, { log = console.log, now } = {}) {
       return 0;
     }
     log(report(result));
-    return result.due.length || result.wrong.length ? 1 : 0;
+    return result.due.length || result.wrong.length || result.maximum.length ? 1 : 0;
   } catch (error) {
-    log(`not judged: the file, the routes of the code or the base cannot be read\n\n${error.message}`);
+    log(`not judged: the file, the routes or maxima of the code or the base cannot be read\n\n${error.message}`);
     return 2;
   }
 }

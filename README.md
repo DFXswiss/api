@@ -1,15 +1,15 @@
 # front-api
 
-**Wait-endpoint exception:** API endpoints whose purpose is to wait for an event or status change (including long polling) are exempt from the 100ms response deadline. Their HTTP request may remain open for that wait; it must not be cut off at 100ms or fail review or CI solely because of that duration. This exception applies to the response-deadline rules throughout this document. Every individual wait request must be logged with its actual waiting duration; the response-deadline exception does not remove this documentation duty. All other quality requirements remain applicable. It does not permit forwarding a known endpoint. This is a rule clarification; implementing wait endpoints is separate work.
+**Waiting endpoints:** An API endpoint whose purpose is to wait for an event or status change (including long polling) is an endpoint with a row of its own in [docs/response-times.csv](docs/response-times.csv): its maximum response time covers its documented wait (its timeout), and the reason in that row names this nature. Its HTTP request may remain open for that wait and is not cut before its maximum. No endpoint is exempt from a maximum. Every individual wait request must be logged with its actual waiting duration. All other quality requirements remain applicable, and a known endpoint is not forwarded because it waits. Implementing such endpoints is separate work.
 
-Public HTTP layer in front of the DFX backend. Listed routes (`GET`/`HEAD /` 302 to swagger, `/version`, GET/HEAD cache, optional database routes for country/language) are completed locally within 100ms, never forwarded, and never wait on `BACKEND_URL` for that client request. Background cache and swagger refresh may ping the upstream HTTP backend. Unlisted traffic is forwarded to the upstream HTTP backend and is **not** an endpoint of this process.
+Public HTTP layer in front of the DFX backend. Listed routes (`GET`/`HEAD /` 302 to swagger, `/version`, GET/HEAD cache, optional database routes for country/language) are completed locally within the maximum response time of their endpoint (500 ms by default), never forwarded, and never wait on `BACKEND_URL` for that client request. Background cache and swagger refresh may ping the upstream HTTP backend. Unlisted traffic is forwarded to the upstream HTTP backend and is **not** an endpoint of this process.
 
 The target for customer endpoints is [docs/target.md](docs/target.md). That page does not change the rules on this page. An endpoint follows these rules until it has moved.
 
-The 100 ms rule of the A38 method
-([Response times](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#response-times)) is measured end to end at
+The maximum response time of every endpoint (A38 method,
+[Response times](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#response-times)) is measured end to end at
 this process, forwarded calls included, without a deadline on the forward path
-([docs/100-ms-rule.md](docs/100-ms-rule.md)).
+([docs/response-time-rule.md](docs/response-time-rule.md)).
 
 ## Run
 
@@ -42,7 +42,7 @@ BACKEND_URL=http://127.0.0.1:4000 node dist/main.js
 
 Direct `node dist/main.js` continues to default `BIND` to `0.0.0.0`; the loopback bind default applies only to `npm start`.
 
-Optional: `PORT` (3000), `BIND` (`0.0.0.0`), `CACHE_TTL_MS` (default 300000), `CACHE_MAX`, `REQUEST_TIMEOUT_MS` (capped at 100; default 100), `UPSTREAM_CHECK_INTERVAL_MS` (default 10000), `UPSTREAM_STALE_MS` (default 30000), `BACKEND_RETRY_WINDOW_MS` (default 6000; how long a forwarded GET/HEAD/OPTIONS without a body is retried with a short backoff while `BACKEND_URL` refuses the connection, before the usual `503` `backend-api unavailable`; `0` turns the retry off), `SHUTDOWN_GRACE_MS` (default 5000; see Shutdown), `SQL_HOST` / `SQL_PORT` / `SQL_DB` / `SQL_USERNAME` / `SQL_PASSWORD` / `SQL_SSL`, `FRONT_API_DB_ROUTES` (default none), `FRONT_API_DB_REFRESH_MS` (default 30000); see Database routes. `GIT_COMMIT` is set by the image build (build argument from the image workflows, the built commit); `/version` reports it as `commit` (`null` unless it is a full 40-hex commit), and the image carries it as the label `org.opencontainers.image.revision`. `FRONT_API_EXIT_AFTER_BOOT=1` is for the coverage collection run only: the process exits shortly after listen.
+Optional: `PORT` (3000), `BIND` (`0.0.0.0`), `CACHE_TTL_MS` (default 300000), `CACHE_MAX`, `REQUEST_TIMEOUT_MS` (the wait of a background read for the upstream; default 500, the default maximum response time, which it can only lower), `UPSTREAM_CHECK_INTERVAL_MS` (default 10000), `UPSTREAM_STALE_MS` (default 30000), `BACKEND_RETRY_WINDOW_MS` (default 6000; how long a forwarded GET/HEAD/OPTIONS without a body is retried with a short backoff while `BACKEND_URL` refuses the connection, before the usual `503` `backend-api unavailable`; `0` turns the retry off), `SHUTDOWN_GRACE_MS` (default 5000; see Shutdown), `SQL_HOST` / `SQL_PORT` / `SQL_DB` / `SQL_USERNAME` / `SQL_PASSWORD` / `SQL_SSL`, `FRONT_API_DB_ROUTES` (default none), `FRONT_API_DB_REFRESH_MS` (default 30000); see Database routes. `GIT_COMMIT` is set by the image build (build argument from the image workflows, the built commit); `/version` reports it as `commit` (`null` unless it is a full 40-hex commit), and the image carries it as the label `org.opencontainers.image.revision`. `FRONT_API_EXIT_AFTER_BOOT=1` is for the coverage collection run only: the process exits shortly after listen.
 
 `FEATURE_ENV` (`loc`, `dev`, `stg`, `prd` or `test`) selects the versioned feature configuration in `config/features/` once at boot; any other set value stops the boot. While it is unset or empty, every feature is off and the boot logs one line saying so. Feature switches live only in those files; connection settings and secrets such as `BACKEND_URL`, `WALLET_API_URL` and `SQL_*` stay environment variables. The features are `dbMasterData` (Database routes) and `walletLoginMetrics` (Local answers); they are listed in `src/feature/features.ts` and their values per environment are in `config/features/`. `test` (`config/features/test.json`, every feature on) is the switch set for test harnesses such as E2E stacks only; it is never deployed, and the rule that Staging equals Production is unaffected. See [CONTRIBUTING.md](CONTRIBUTING.md), Development and release workflow.
 
@@ -54,7 +54,7 @@ Optional: `PORT` (3000), `BIND` (`0.0.0.0`), `CACHE_TTL_MS` (default 300000), `C
 - A `200` with an empty upstream body is cached and served as an empty `200`.
 - `GET`/`HEAD /v1/country` and `GET`/`HEAD /v1/language` from the database while they are database routes (Database routes, below); otherwise from the cache like every other prefix
 - A GET/HEAD with a non-empty `Authorization` or a query string is not listed and is forwarded to `BACKEND_URL`. An empty or whitespace-only `Authorization` counts as absent.
-- `POST`/`OPTIONS /v1/telemetry/wallet-login` while the switch `walletLoginMetrics` is on: one privacy-safe outcome record of a browser wallet login attempt, checked against a closed allowlist, logged as one `wallet-login {…}` line and answered `204` (`400` for any other record, `413` above 2 KiB, `408` when the record is not complete within 80 ms, `429` above 20 records per second with a burst of 100 per process). Like every known answer it is due within 100ms of the request's arrival. While the switch is off the path is not listed and is forwarded like any other. See [docs/wallet-login-metrics.md](docs/wallet-login-metrics.md).
+- `POST`/`OPTIONS /v1/telemetry/wallet-login` while the switch `walletLoginMetrics` is on: one privacy-safe outcome record of a browser wallet login attempt, checked against a closed allowlist, logged as one `wallet-login {…}` line and answered `204` (`400` for any other record, `413` above 2 KiB, `408` when the record is not complete within 80 ms, `429` above 20 records per second with a burst of 100 per process). Like every known answer it is due within the maximum response time of its endpoint, counted from the request's arrival. While the switch is off the path is not listed and is forwarded like any other. See [docs/wallet-login-metrics.md](docs/wallet-login-metrics.md).
 
 Only fresh cache hits are served for known GETs. The cache is filled in the
 background, not during a client request. After the TTL the next known GET
@@ -62,23 +62,24 @@ is `503` `not served` until a background refresh succeeds — never an
 expired cache body, never a live backend wait on that request.
 
 Everything this process does not list is forwarded to `BACKEND_URL` with
-no 100ms deadline of this process: a forwarded request is never cut. The 100 ms rule of app.dfx.swiss still measures
-it end to end here ([docs/100-ms-rule.md](docs/100-ms-rule.md)). Those routes belong to the upstream HTTP backend, not to this process.
+no deadline of this process: a forwarded request is never cut. It is still measured end to end here, against the
+maximum of its row ([docs/response-time-rule.md](docs/response-time-rule.md)). Those routes belong to the upstream HTTP backend, not to this process.
 This repository does not name them.
 `/v1/wallet` and paths under `/v1/wallet/` are forwarded to `WALLET_API_URL`, or answered 503 when that URL is missing and not forwarded to `BACKEND_URL`. An answer of `WALLET_API_URL` with the type `text/event-stream` is passed on event by event as it arrives, not after its end, and logged with its duration when it closes; a client that leaves stops the request to `WALLET_API_URL`. The `/v1/wallet` prefix is matched without regard to case.
 
-Every **known** HTTP response must finish within 100ms. Forwarding a known
-route is forbidden because that cannot guarantee 100ms. A slower known
-response is a hard bug: the process answers `503` `response deadline
-exceeded` and emits an `ERROR` log. No test fails for the time a request
-took: the measurement of the response times (below) alone judges the 100 ms
-rule.
+Every **known** HTTP response must finish within the maximum response time of
+its endpoint. Forwarding a known route is forbidden because that cannot
+guarantee it. A slower known response is a hard bug: the process answers
+`503` `response deadline exceeded` and emits an `ERROR` log that names the
+maximum. No test fails for the time a request took: the measurement of the
+response times (below) alone judges it.
 
 ## Response times
 
 The last measured time of every endpoint is in [docs/response-times.csv](docs/response-times.csv) with its
 [entries](docs/response-times/README.md) (`node scripts/response-times/update.js --show` prints both as one list), measured as
-[docs/100-ms-rule.md](docs/100-ms-rule.md), item 1 says. `GET <prefix>/*` is every nested path this process answers below
+[docs/response-time-rule.md](docs/response-time-rule.md), item 1 says. The same row holds the maximum of the endpoint
+(`max_ms`, 500 by default) and, for one above the default, its reason (`max_reason`). `GET <prefix>/*` is every nested path this process answers below
 a listed prefix; what it forwards has two rows, `ANY /v1/wallet/*` and `ANY /*`, because no forwarded route is named
 here. Measured by the script, these two hold only the route and the forwarding, not the work of the upstream. How to renew the list: [CONTRIBUTING.md](CONTRIBUTING.md), "Affected tests and response times".
 
@@ -158,7 +159,8 @@ at once. A failed read keeps the previous body until it is older than
 `CACHE_TTL_MS`. The boot never waits on the database and does not fail when
 it is down; the connection is opened in the background and retried with every
 read. The connection pool holds at most 4 connections, acquiring one is
-capped at 90 ms and every connection runs with `statement_timeout` 90 ms. The
+capped at the default maximum response time (500 ms), and so is every
+statement (`statement_timeout`). The
 database user needs `SELECT` on `country` and `language` only; nothing is
 written, synchronized or migrated.
 

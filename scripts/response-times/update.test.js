@@ -6,9 +6,11 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { describe, test } = require('node:test');
+const { defaultMaximum } = require('./maximum');
 const { listEndpoints } = require('./routes');
 const {
   FILE,
+  HEADER,
   ROOT,
   byPath,
   formatCsv,
@@ -21,7 +23,8 @@ const {
   summarize,
 } = require('./update');
 
-const HEADER = 'endpoint,duration_ms,measured_at,ignored_until';
+const RUNS = 'endpoint,duration_ms,measured_at,ignored_until';
+const MAX = defaultMaximum();
 const ENDPOINTS = ['POST /v1/b', 'GET /v1/b', 'GET /v1/a/{id}'];
 const T1 = '2026-01-01T00:00:00.001Z';
 const T2 = '2026-01-01T00:00:00.002Z';
@@ -50,7 +53,10 @@ function run({ before, input, args, production, endpoints = ENDPOINTS }) {
   }
 }
 
-const csv = (...rows) => `${[HEADER, ...rows.map((row) => `${row},`)].join('\n')}\n`;
+// Rows with the default maximum that are not ignored, the same ignored until `until`, and a list without maxima.
+const csv = (...rows) => `${[HEADER, ...rows.map((row) => `${row},,${MAX},`)].join('\n')}\n`;
+const ignoredTo = (until, text) => text.replaceAll(`,,${MAX},`, `,${until},${MAX},`);
+const runs = (...rows) => `${[RUNS, ...rows.map((row) => `${row},`)].join('\n')}\n`;
 
 describe('docs/response-times.csv', () => {
   test('has rows the script can read, and gives them in order', () => {
@@ -61,7 +67,8 @@ describe('docs/response-times.csv', () => {
 
     assert.deepEqual(names, [...names].sort(byPath));
     assert.ok(listEndpoints(ROOT).length > 0);
-    assert.match(summarize(rows), /^\d+ endpoints, \d+ measured, \d+ over 100 ms$/);
+    assert.match(summarize(rows), /^\d+ endpoints, \d+ measured, \d+ over their maximum$/);
+    assert.equal(HEADER, `${RUNS},max_ms,max_reason`);
   });
 });
 
@@ -117,7 +124,7 @@ describe('renewing the file', () => {
 
     assert.equal(text, csv('GET /v1/a/{id},0,0', 'GET /v1/b,0,0', `POST /v1/b,1.0,${T1}`));
     assert.deepEqual(output, [
-      '3 endpoints, 1 measured, 0 over 100 ms',
+      '3 endpoints, 1 measured, 0 over their maximum',
       '9 records read, not taken: 5 refused, failed, aborted or streamed, 1 without a row, 2 with a time that does not exist or is to come',
     ]);
   });
@@ -128,60 +135,83 @@ describe('renewing the file', () => {
     assert.match(output[1], /^0 records read/);
   });
 
-  test('says how many requests it left out were over the bound', () => {
-    const { text, output } = run({
-      input: [
-        `response-time ${T1} 100.1ms 503 GET /v1/b`,
-        `response-time ${T1} 250.0ms 200 GET /v1/b aborted`,
-        `response-time ${T1} 100.0ms 503 GET /v1/b`,
-        `response-time ${T1} 450.0ms 200 HEAD /v1/b`,
-        `response-time ${T1} 450.0ms 503 HEAD /v1/b`,
-        `response-time ${T1} 450.0ms 400 M-SEARCH unmatched`,
-        `response-time ${T1} 900.0ms 200 GET /v1/b stream`,
-      ].join('\n'),
-    });
+  test('says how many requests it left out were over the maximum of their endpoint', () => {
+    const input = [
+      `response-time ${T1} ${MAX}.1ms 503 GET /v1/b`,
+      `response-time ${T1} 750.0ms 200 GET /v1/b aborted`,
+      `response-time ${T1} ${MAX}.0ms 503 GET /v1/b`,
+      `response-time ${T1} 850.0ms 200 HEAD /v1/b`,
+      `response-time ${T1} 850.0ms 503 HEAD /v1/b`,
+      `response-time ${T1} 850.0ms 400 M-SEARCH unmatched`,
+      `response-time ${T1} 900.0ms 200 GET /v1/b stream`,
+    ].join('\n');
+    const { text, output } = run({ input });
+    // A HEAD request has the maximum of the GET, a request without an endpoint the default.
+    const higher = `${HEADER}\nGET /v1/b,0,0,,850,waits by its nature\n`;
+    assert.match(run({ before: higher, input }).output[2], /^1 of those not taken took longer/);
 
     assert.equal(text, csv('GET /v1/a/{id},0,0', 'GET /v1/b,0,0', 'POST /v1/b,0,0'));
     assert.deepEqual(output.slice(1), [
       '7 records read, not taken: 6 refused, failed, aborted or streamed, 1 without a row, 0 with a time that does not exist or is to come',
-      '5 of those not taken took longer than 100 ms, open streams not counted',
+      '5 of those not taken took longer than the maximum of their endpoint, open streams not counted',
     ]);
   });
 
   const UNTIL = new Date(Date.now() + 86_400_000).toISOString().replace(/\.\d+/, '');
 
-  test('a value within the bound ends the ignoring of its row, one over it leaves it', () => {
-    const before = csv(`GET /v1/a/{id},500.0,${T1}`, `GET /v1/b,500.0,${T1}`, 'POST /v1/b,0,0').replaceAll(
-      /,$/gm,
-      `,${UNTIL}`,
-    );
+  test('a value within the maximum of its row ends the ignoring of the row, one over it leaves it', () => {
+    const before = ignoredTo(UNTIL, csv(`GET /v1/a/{id},750.0,${T1}`, `GET /v1/b,750.0,${T1}`, 'POST /v1/b,0,0'));
     const { text } = run({
       before,
-      input: `response-time ${T2} 100.0ms 200 GET /v1/a/{id}\nresponse-time ${T2} 100.04ms 200 GET /v1/b`,
+      input: `response-time ${T2} ${MAX}.0ms 200 GET /v1/a/{id}\nresponse-time ${T2} ${MAX}.04ms 200 GET /v1/b`,
     });
 
-    const rows = [`GET /v1/a/{id},100.0,${T2},`, `GET /v1/b,100.1,${T2},${UNTIL}`, `POST /v1/b,0,0,${UNTIL}`];
+    const rows = [
+      `GET /v1/a/{id},${MAX}.0,${T2},,${MAX},`,
+      `GET /v1/b,${MAX}.1,${T2},${UNTIL},${MAX},`,
+      `POST /v1/b,0,0,${UNTIL},${MAX},`,
+    ];
     assert.equal(text, `${[HEADER, ...rows].join('\n')}\n`);
+
+    // Each row by its own maximum, a higher one and a lower one.
+    const own = [
+      `GET /v1/a/{id},900.0,${T1},${UNTIL},800,waits by its nature`,
+      `GET /v1/b,90.0,${T1},${UNTIL},50,`,
+      `POST /v1/b,0,0,,${MAX},`,
+    ];
+    const renewed = run({
+      before: `${[HEADER, ...own].join('\n')}\n`,
+      input: `response-time ${T2} 800.0ms 200 GET /v1/a/{id}\nresponse-time ${T2} 60.0ms 200 GET /v1/b`,
+    });
+    assert.deepEqual(renewed.text.split('\n').slice(1, 3), [
+      `GET /v1/a/{id},800.0,${T2},,800,waits by its nature`,
+      `GET /v1/b,60.0,${T2},${UNTIL},50,`,
+    ]);
+    assert.equal(renewed.output[0], '3 endpoints, 2 measured, 1 over their maximum');
   });
 
   test('the last value decides whether a row stays ignored, whatever the order of the lines', () => {
-    const before = csv('GET /v1/a/{id},0,0', 'GET /v1/b,0,0', 'POST /v1/b,0,0').replaceAll(/,$/gm, `,${UNTIL}`);
+    const before = ignoredTo(UNTIL, csv('GET /v1/a/{id},0,0', 'GET /v1/b,0,0', 'POST /v1/b,0,0'));
     const lines = [
       `response-time ${T1} 5.0ms 200 GET /v1/a/{id}`,
-      `response-time ${T2} 500.0ms 200 GET /v1/a/{id}`,
-      `response-time ${T1} 500.0ms 200 GET /v1/b`,
+      `response-time ${T2} 750.0ms 200 GET /v1/a/{id}`,
+      `response-time ${T1} 750.0ms 200 GET /v1/b`,
       `response-time ${T2} 5.0ms 200 GET /v1/b`,
       `response-time ${T2} 5.0ms 200 POST /v1/b`,
-      `response-time ${T2} 500.0ms 200 POST /v1/b`,
+      `response-time ${T2} 750.0ms 200 POST /v1/b`,
     ];
-    const rows = [`GET /v1/a/{id},500.0,${T2},${UNTIL}`, `GET /v1/b,5.0,${T2},`, `POST /v1/b,500.0,${T2},${UNTIL}`];
+    const rows = [
+      `GET /v1/a/{id},750.0,${T2},${UNTIL},${MAX},`,
+      `GET /v1/b,5.0,${T2},,${MAX},`,
+      `POST /v1/b,750.0,${T2},${UNTIL},${MAX},`,
+    ];
     for (const input of [lines, [...lines].reverse()]) {
       assert.equal(run({ before, input: input.join('\n') }).text, `${[HEADER, ...rows].join('\n')}\n`);
     }
   });
 
   test('ignores a row and ends that, without a change of its value', () => {
-    const before = csv('GET /v1/a/{id},0,0', `GET /v1/b,500.0,${T1}`, 'POST /v1/b,0,0');
+    const before = csv('GET /v1/a/{id},0,0', `GET /v1/b,750.0,${T1}`, 'POST /v1/b,0,0');
     const ignored = run({ before, args: ['--ignore', 'GET /v1/b', UNTIL] });
 
     assert.equal(ignored.text, before.replace(`${T1},`, `${T1},${UNTIL}`));
@@ -195,11 +225,67 @@ describe('renewing the file', () => {
     refused('--ignore', 'GET /v1/b')(/usage/);
   });
 
-  test('reads a file without the last column and writes it with one', () => {
-    const before = `endpoint,duration_ms,measured_at\nGET /v1/a/{id},0,0\nGET /v1/b,7.0,${T1}\nPOST /v1/b,0,0\n`;
+  test('refuses a list without maxima in --check, and gives each row the default', () => {
+    const rows = ['GET /v1/a/{id},0,0', `GET /v1/b,7.0,${T1}`, 'POST /v1/b,0,0'];
+    const short = `${['endpoint,duration_ms,measured_at', ...rows].join('\n')}\n`;
+    const empty = csv(...rows).replace(`${T1},,${MAX},`, `${T1},,,`);
+    for (const before of [short, runs(...rows), empty]) {
+      assert.equal(run({ before, args: ['--check'] }).code, 1);
+      const { text, own } = run({ before });
+      assert.deepEqual([own, text], [csv(...rows), csv(...rows)]);
+    }
+  });
 
-    assert.equal(run({ before, args: ['--check'] }).code, 0);
-    assert.equal(run({ before }).text, csv('GET /v1/a/{id},0,0', `GET /v1/b,7.0,${T1}`, 'POST /v1/b,0,0'));
+  test('sets the maximum of one row, and refuses one above the default without a reason', () => {
+    const before = csv('GET /v1/a/{id},0,0', `GET /v1/b,750.0,${T1}`, 'POST /v1/b,0,0');
+    const set = (...args) => run({ before, args: ['--max', ...args] });
+    const reason = 'waits for the block; up to 5 s';
+    const higher = set('GET /v1/b', '5000', reason);
+    const expected = before.replace(`${T1},,${MAX},`, `${T1},,5000,${reason}`);
+
+    // The CSV file alone holds it, and the measured value stays.
+    assert.deepEqual([higher.code, higher.own, higher.text], [0, expected, expected]);
+    assert.deepEqual(higher.output, [`maximum of GET /v1/b: 5000 ms (${reason})`]);
+    assert.equal(run({ before: expected, args: ['--check'] }).output[0], '3 endpoints, 1 measured, 0 over their maximum');
+    assert.equal(run({ before: expected, args: ['--max', 'GET /v1/b', String(MAX)] }).own, before);
+    assert.match(set('GET /v1/b', '50').own, /\nGET \/v1\/b,750\.0,[^,]+,,50,\n/);
+
+    const refused = (args, problem) => assert.throws(() => set(...args), problem, args.join(' '));
+    refused(['GET /v1/b', String(MAX + 1)], /above the default of \d+ ms, without a reason/);
+    refused(['GET /v1/b', '5000', '  '], /without a reason/);
+    for (const text of ['one, two', 'a "quote"', 'two\nlines']) refused(['GET /v1/b', '5000', text], /a comma, a quote or a line break/);
+    for (const max of ['0', '-1', '1.5', 'x']) refused(['GET /v1/b', max], /not a positive whole number/);
+    // Node.js runs a timer with a longer delay after 1 ms.
+    assert.match(set('GET /v1/b', '2147483647', 'waits').own, /,2147483647,waits\n/);
+    refused(['GET /v1/b', '2147483648', 'waits'], /above 2147483647 ms, the longest delay of a Node\.js timer/);
+    refused(['GET /v1/c', '50'], /no row for GET \/v1\/c/);
+    refused(['GET /v1/b'], /usage/);
+    refused(['GET /v1/b', '5000', 'slow', 'x'], /usage/);
+  });
+
+  test('keeps the maximum and its reason on every other way to write the list', () => {
+    const own = '5000,waits for the block';
+    const row = (values) => `${HEADER}\nGET /v1/b,${values},${own}\n`;
+    const before = row(`750.0,${T1},`);
+    const endpoints = ['GET /v1/b'];
+    const production = runs(`GET /v1/b,750.0,${T1}`); // within the maximum of the row
+    const input = `response-time ${T2} 5.0ms 200 GET /v1/b`;
+
+    for (const args of [[], ['--into-file'], ['--into-file', '--keep-production']]) {
+      assert.equal(run({ before, endpoints, production, input, args }).text, row(`5.0,${T2},`), args.join(' '));
+    }
+    assert.equal(run({ before, endpoints, args: ['--new'] }).own, before);
+    assert.equal(run({ before, endpoints, args: ['--show'] }).output[0], before.trimEnd());
+    const ignored = run({ before, endpoints, args: ['--ignore', 'GET /v1/b', UNTIL] }).text;
+    assert.equal(ignored, row(`750.0,${T1},${UNTIL}`));
+    assert.equal(run({ before: ignored, endpoints, args: ['--unignore', 'GET /v1/b'] }).text, before);
+  });
+
+  test('writes the maximum of a new endpoint into the CSV file, and its value beside it', () => {
+    const { own, text } = run({ before: csv(`GET /v1/b,7.0,${T1}`), input: `response-time ${T1} 5.0ms 200 POST /v1/b` });
+
+    assert.equal(own, csv(`GET /v1/b,7.0,${T1}`, 'GET /v1/a/{id},0,0', 'POST /v1/b,0,0'));
+    assert.equal(text, csv('GET /v1/a/{id},0,0', `GET /v1/b,7.0,${T1}`, `POST /v1/b,5.0,${T1}`));
   });
 
   test('stops at an endpoint whose name the file cannot hold, and writes nothing', () => {
@@ -237,19 +323,19 @@ describe('renewing the file', () => {
     const measuredAt = '2026-01-01T00:10:00.000Z';
     const { text } = run({
       before: csv(`GET /v1/b,7.0,${T1}`),
-      input: `response-time ${measuredAt} 250.0ms 200 GET /v1/b`,
+      input: `response-time ${measuredAt} 750.0ms 200 GET /v1/b`,
       endpoints: ['GET /v1/b'],
     });
 
-    assert.equal(text, csv(`GET /v1/b,250.0,${measuredAt}`));
+    assert.equal(text, csv(`GET /v1/b,750.0,${measuredAt}`));
   });
 
   test('changes nothing when it runs again', () => {
-    const input = `response-time ${T1} 100.04ms 200 GET /v1/b\n`;
+    const input = `response-time ${T1} ${MAX}.04ms 200 GET /v1/b\n`;
     const first = run({ input });
 
     assert.equal(run({ before: first.text, input }).text, first.text);
-    assert.equal(first.output[0], '3 endpoints, 1 measured, 1 over 100 ms');
+    assert.equal(first.output[0], '3 endpoints, 1 measured, 1 over their maximum');
   });
 });
 
@@ -259,7 +345,7 @@ describe('--check', () => {
 
     assert.deepEqual(run({ before, args: ['--check'] }), {
       code: 0,
-      output: ['3 endpoints, 0 measured, 0 over 100 ms'],
+      output: ['3 endpoints, 0 measured, 0 over their maximum'],
       text: before,
       own: before,
     });
@@ -382,17 +468,18 @@ describe('the form of the file', () => {
       assert.throws(() => parseCsv(csv(row)), /not a row/, row);
     }
     assert.throws(() => parseCsv(csv('GET /v1/b,0,0', 'GET /v1/b,0,0')), /two rows/);
+    // A maximum that is no positive whole number, a reason with a comma or a quote, and a row without the last column.
+    for (const own of ['0,', 'x,', '1.5,', '800,one, two', '800,"one"', '800']) {
+      assert.throws(() => parseCsv(`${HEADER}\nGET /v1/b,0,0,,${own}\n`), /not a row/, own);
+    }
   });
 
-  test('writes one decimal and never hides a value over the bound by rounding', () => {
-    assert.deepEqual([18, 0.04, 100, 100.04, 100.06, 1234.56].map(formatDuration), [
-      '18.0',
-      '0.0',
-      '100.0',
-      '100.1',
-      '100.1',
-      '1234.6',
-    ]);
+  test('writes one decimal and never hides a value over the maximum by rounding', () => {
+    assert.deepEqual(
+      [18, 0.04, 800, 800.04, 800.06, 1234.56].map((ms) => formatDuration(ms, 800)),
+      ['18.0', '0.0', '800.0', '800.1', '800.1', '1234.6'],
+    );
+    assert.equal(formatDuration(800.04, 900), '800.0');
   });
 
   test('keeps the rows it was given when there is nothing new', () => {
@@ -432,7 +519,7 @@ test('two runs at once each renew their own row', async () => {
     );
 
     assert.equal(listOf(file), csv(...endpoints.map((endpoint) => `${endpoint},5.0,${T1}`)));
-    assert.deepEqual(fs.readdirSync(directory), ['response-times']);
+    assert.deepEqual(fs.readdirSync(directory).sort(), ['response-times', 'response-times.csv']);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -442,8 +529,8 @@ describe('--keep-production', () => {
   const args = ['--keep-production'];
   const endpoints = ['GET /v1/b'];
   const until = '2027-01-10T00:00:00Z';
-  const held = `${HEADER}\nGET /v1/b,250.0,${T1},${until}\n`;
-  const production = csv(`GET /v1/b,250.0,${T1}`);
+  const held = ignoredTo(until, csv(`GET /v1/b,750.0,${T1}`));
+  const production = runs(`GET /v1/b,750.0,${T1}`);
   const input = (ms) => `response-time ${T2} ${ms}ms 200 GET /v1/b`;
 
   test('keeps a slow value of Production and its ignoring when the test VM was faster, and names both', () => {
@@ -451,19 +538,19 @@ describe('--keep-production', () => {
 
     assert.equal(code, 0);
     assert.equal(text, held);
-    assert.ok(output.includes('production value kept: GET /v1/b: 250.0 ms, test VM 2.0 ms'), output.join('\n'));
+    assert.ok(output.includes('production value kept: GET /v1/b: 750.0 ms, test VM 2.0 ms'), output.join('\n'));
   });
 
   test('takes a slower value, and keeps that one too against a faster one', () => {
-    const slower = `${HEADER}\nGET /v1/b,300.0,${T2},${until}\n`;
+    const slower = ignoredTo(until, csv(`GET /v1/b,800.0,${T2}`));
     const later = 'response-time 2026-01-01T00:00:00.003Z 2.000ms 200 GET /v1/b';
 
-    assert.equal(run({ args, before: held, production, endpoints, input: input('300.000') }).text, slower);
+    assert.equal(run({ args, before: held, production, endpoints, input: input('800.000') }).text, slower);
     assert.equal(run({ args, before: slower, production, endpoints, input: later }).text, slower);
   });
 
   test('keeps the row when the test VM gave the same value after rounding', () => {
-    assert.equal(run({ args, before: held, production, endpoints, input: input('250.040') }).text, held);
+    assert.equal(run({ args, before: held, production, endpoints, input: input('750.040') }).text, held);
   });
 
   test('takes a value for a row that was renewed below Production since', () => {
@@ -474,11 +561,21 @@ describe('--keep-production', () => {
     assert.equal(run({ args, before: repaired, production, endpoints, input: later }).text, renewed);
   });
 
-  test('takes a value for a row the list names with a value within the bound', () => {
-    const within = csv(`GET /v1/b,50.0,${T1}`);
+  test('takes a value for a row the list names with a value within the maximum of the row', () => {
+    const within = csv(`GET /v1/b,${MAX}.0,${T1}`);
     const renewed = csv(`GET /v1/b,2.0,${T2}`);
+    const list = runs(`GET /v1/b,${MAX}.0,${T1}`);
 
-    assert.equal(run({ args, before: within, production: within, endpoints, input: input('2.000') }).text, renewed);
+    assert.equal(run({ args, before: within, production: list, endpoints, input: input('2.000') }).text, renewed);
+
+    // The same value of Production is kept or not by the maximum of the row alone.
+    const own = (value, max) => `${HEADER}\nGET /v1/b,${value},,${max}\n`;
+    const textWith = (max) => {
+      const before = own(`750.0,${T1}`, max);
+      return run({ args, before, production, endpoints, input: input('2.000') }).text;
+    };
+    assert.equal(textWith('750,waits by its nature'), own(`2.0,${T2}`, '750,waits by its nature'));
+    assert.equal(textWith('749,waits by its nature'), own(`750.0,${T1}`, '749,waits by its nature'));
   });
 
   test('names nothing for a refused request and for a record that is no newer one of the past', () => {
@@ -511,7 +608,7 @@ describe('--keep-production', () => {
   test('takes a faster value for a row that holds no value of Production', () => {
     const renewed = csv(`GET /v1/b,2.0,${T2}`);
 
-    assert.equal(run({ args, before: held, production: csv(), endpoints, input: input('2.000') }).text, renewed);
+    assert.equal(run({ args, before: held, production: runs(), endpoints, input: input('2.000') }).text, renewed);
     assert.equal(run({ before: held, production, endpoints, input: input('2.000') }).text, renewed);
   });
 
