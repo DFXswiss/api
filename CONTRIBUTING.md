@@ -684,6 +684,21 @@ The gate of the Hub of agent.dfx.swiss judges A38 with its check run `agent/appr
 The configuration is `.github/a38.json` and `.github/pr-guard.json`.
 `.github/pr-guard.json` keeps the lifecycle without auto-ready (`lifecycle.auto_ready` and `workflow_approval.enabled` are false).
 
+### Which reviews Ready and a merge need
+
+This is the only place of this repository that says it, and it is a pointer:
+
+- A pull request into `develop` gets Review 1 and then Review 2. Which of them Ready and a merge need, who decides it and
+  the exceptions are defined in the A38 method:
+  [Which reviews Ready and a merge need](https://github.com/DFXswiss/agent/blob/develop/docs/a38.md#which-reviews-ready-and-a-merge-need).
+- The value of the organization's merge setting for this repository and a base branch is read on the page
+  `/o/<org>/settings/merge-rules` of agent.dfx.swiss or with `agent-platform repo merge-rule list --org <org>`.
+  No file of this repository repeats that value.
+- The reviews of this repository are review records of agent.dfx.swiss. While these records decide, the list
+  `one_review_authors` of `.github/pr-guard.json` waives no review there, neither for Ready nor for a merge, and only the
+  local command line tool `agent` acts on it: for a pull request opened by an account of the list, its own task records
+  and steps can go on without the second review.
+
 ## Test and review protocol (A38)
 
 This repository follows the A38 test and review protocol: the standard's
