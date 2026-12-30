@@ -34,7 +34,7 @@
 #   SIGTERM/SIGINT drain: keep serving with Connection: close, exit after a quiet window or the grace  graceful_shutdown
 #   shared core package suite (test/core-suite.sh)    core_package
 #   master data from the database behind dbMasterData and FRONT_API_DB_ROUTES  db_routes
-#   database routes against a real Postgres (heavy suite db-routes-pg.yml)  db_routes_pg
+#   no service in the light job; the Postgres test runs outside the CI  db_routes_pg
 #   regtest wallet routes (also live) forwarded unchanged, uncached, never to the backend  wallet_regtest_forward
 #   wallet login records: allowlist, limits, local while on, forwarded while off  wallet_login_metrics
 #   an upstream answer that breaks off mid-body is answered 503 at once, not left to time out  upstream_break
@@ -508,16 +508,12 @@ grep -Fq "const PREFIXES = ['/v1/asset', '/v1/fiat', '/v1/country', '/v1/languag
 grep -Fq "'/swagger-json'" "$shadow_js" || fail "db_routes: the shadow comparison must read the nested paths from the upstream swagger snapshot"
 grep -Fq 'test/shadow/' "$repo_root/CONTRIBUTING.md" || fail "db_routes: CONTRIBUTING must document the shadow tooling exclude"
 if grep -q 'test' "$repo_root/Dockerfile"; then fail "db_routes: the image must not contain test/ (shadow tooling)"; fi
-# db_routes_pg: the heavy suite db-routes-pg.yml has a Postgres service and
-# runs the integration test; it starts only by hand (CI start rule), and the
-# light job test.yml has no service.
-pg_wf="$repo_root/.github/workflows/db-routes-pg.yml"
-test -f "$pg_wf" || fail "db_routes_pg: .github/workflows/db-routes-pg.yml missing"
-grep -Fq 'image: postgres:17' "$pg_wf" || fail "db_routes_pg: db-routes-pg.yml must start a postgres:17 service"
-grep -Fq 'TEST_SQL_HOST: 127.0.0.1' "$pg_wf" || fail "db_routes_pg: db-routes-pg.yml must point the integration test at the service"
-grep -Fq 'run: bash test/test-server.sh' "$pg_wf" || fail "db_routes_pg: db-routes-pg.yml must run test/test-server.sh"
+# db_routes_pg: the integration test against a real Postgres is the heavy run
+# `db routes pg` of test/heavy-runs.json, which runs outside the CI only. This
+# script never starts it, and the light job test.yml has no service.
 if grep -Eq '^\s+(services|container):' "$wf"; then fail "db_routes_pg: the light job test.yml must not start a service"; fi
 test -f "$repo_root/test/db-routes.pg.test.js" || fail "db_routes_pg: test/db-routes.pg.test.js missing"
+grep -Fq '"test/db-routes.pg.test.js"' "$repo_root/test/heavy-runs.json" || fail "db_routes_pg: test/heavy-runs.json must run test/db-routes.pg.test.js"
 # The image builds and contains the core package the process loads.
 grep -Fxq 'COPY packages/core ./packages/core' "$repo_root/Dockerfile" || fail "db_routes: the image build must build packages/core"
 grep -Fxq 'COPY --from=0 /app/packages/core/dist ./packages/core/dist' "$repo_root/Dockerfile" || fail "db_routes: the image must contain the built core package"
@@ -572,11 +568,6 @@ bash "$repo_root/test/run-test.sh" 'ok front-api features' npx c8 --clean=false 
 
 bash "$repo_root/test/run-test.sh" 'ok front-api db routes' npx c8 --clean=false --reporter=none node test/db-routes.test.js || fail "db_routes: node test/db-routes.test.js failed"
 
-if [ -n "${TEST_SQL_HOST:-}" ]; then
-  npx c8 --clean=false --reporter=none node test/db-routes.pg.test.js || fail "db_routes_pg: node test/db-routes.pg.test.js failed"
-else
-  echo "skip db_routes_pg: TEST_SQL_HOST unset (the heavy suite db-routes-pg.yml runs it by hand against its postgres service)"
-fi
 
 grep -F -A1 'handleRequest(req: http.IncomingMessage, res: http.ServerResponse): void {' "$front_server" | grep -Fq 'const requestTime = recordRequestTime(req, res);' || fail "request_time: every request must be recorded from its arrival"
 bash "$repo_root/test/run-test.sh" 'ok request-time' npx c8 --clean=false --reporter=none node test/request-time.test.js || fail "request_time: node test/request-time.test.js failed"
