@@ -1,19 +1,17 @@
 import { Injectable } from '@nestjs/common';
 import { IncomingMessage, ServerResponse } from 'http';
-import { MAX_RESPONSE_MS } from '../config/config';
 import { sendJson } from '../http/response';
 
-// The 100 ms budget of a known (listed) request. It is attached only to
-// requests this process answers itself, never to forwarded ones.
+// The time budget of a known (listed) request: the maximum response time of its
+// endpoint (src/config/response-time.ts). It is attached only to requests this
+// process answers itself, never to forwarded ones.
 @Injectable()
 export class DeadlineService {
-  logDeadlineError(req: IncomingMessage): void {
-    console.error('ERROR response exceeded ' + MAX_RESPONSE_MS + 'ms', req.method, req.url);
+  logDeadlineError(req: IncomingMessage, limit: number): void {
+    console.error('ERROR response exceeded ' + limit + 'ms', req.method, req.url);
   }
 
-  attachResponseBudget(req: IncomingMessage, res: ServerResponse, budgetMs?: number): boolean {
-    const asked = budgetMs === undefined ? MAX_RESPONSE_MS : budgetMs;
-    const limit = Math.min(MAX_RESPONSE_MS, asked);
+  attachResponseBudget(req: IncomingMessage, res: ServerResponse, limit: number): boolean {
     const fireAt = Math.max(1, limit - 10);
     let settled = false;
     const finish = (): void => {
@@ -22,7 +20,7 @@ export class DeadlineService {
     };
     const timer = setTimeout(() => {
       if (settled) return;
-      this.logDeadlineError(req);
+      this.logDeadlineError(req, limit);
       if (!res.headersSent) {
         sendJson(res, 503, { statusCode: 503, message: 'response deadline exceeded', retryAfter: 1 }, 'local', {
           connection: 'close',
@@ -34,7 +32,7 @@ export class DeadlineService {
     }, fireAt);
     const hard = setTimeout(() => {
       if (settled) return;
-      this.logDeadlineError(req);
+      this.logDeadlineError(req, limit);
       if (!res.destroyed) req.destroy();
       finish();
     }, limit);

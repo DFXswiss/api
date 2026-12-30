@@ -24,11 +24,11 @@ A client follows its command through two generic endpoints of this process, the 
 
 Events from outside, such as an incoming payment, a chain confirmation or an identification result, need no new mechanism. The client reads the status of the resource from this process.
 
-## One tenth of a second
+## The maximum response time
 
-A customer call finishes within 100 ms. The call needs only this process and the database. It does not wait on the upstream for that answer.
+A customer call finishes within the maximum response time of its endpoint, 500 ms by default ([response-time-rule.md](response-time-rule.md)). The call needs only this process and the database. It does not wait on the upstream for that answer.
 
-A route that stays open while it waits for an event is allowed only as a wait endpoint under the wait-endpoint exception on the front page. It logs its waiting time and answers with the current status when its timeout ends, never with an error because the worker has not finished the command.
+A route that stays open while it waits for an event is an endpoint with a row of its own whose maximum covers its documented wait. The reason in that row names this nature. It logs its waiting time and answers with the current status when its timeout ends, never with an error because the worker has not finished the command.
 
 ## When the backend or the worker is down
 

@@ -20,7 +20,7 @@
 #   default CACHE_TTL_MS is 5 minutes                cache_ttl_default
 #   attachRequestTimeout on background refresh only  refresh_timeout
 #   no in-memory special-case book / stale cache     quotes_gone
-#   known GET cut by the 100ms deadline; unknown is forwarded  max_response_100
+#   known GET cut at the maximum of its endpoint; unknown is forwarded  max_response
 #   known miss is 503 not served                     known_local
 #   nested path not fillable here is forwarded       nested_unfillable_forward
 #   method x Authorization x query x path x swagger table  routing_matrix
@@ -47,6 +47,7 @@ src="$repo_root/src"
 main_ts="$src/main.ts"
 app_ts="$src/app.ts"
 config_ts="$src/config/config.ts"
+response_time_ts="$src/config/response-time.ts"
 front_server="$src/front-server/front-server.service.ts"
 upstream_client="$src/upstream/upstream-client.ts"
 upstream_status="$src/version/upstream-status.service.ts"
@@ -76,7 +77,7 @@ src_has() {
   grep -rFq -- "$1" "$src"
 }
 
-for f in "$main_ts" "$app_ts" "$config_ts" "$front_server" "$upstream_client" "$upstream_status" "$allowlist_ts" "$swagger_allowlist" "$cache_refresh" "$listed_controller" "$deadline_ts" "$forward_ts" "$wallet_ts" "$request_target_ts" "$data_source_ts" "$db_routes_ts" "$db_read_ts" "$entities_ts" "$test_js"; do
+for f in "$main_ts" "$app_ts" "$config_ts" "$response_time_ts" "$front_server" "$upstream_client" "$upstream_status" "$allowlist_ts" "$swagger_allowlist" "$cache_refresh" "$listed_controller" "$deadline_ts" "$forward_ts" "$wallet_ts" "$request_target_ts" "$data_source_ts" "$db_routes_ts" "$db_read_ts" "$entities_ts" "$test_js"; do
   [ -f "$f" ] || fail "missing: $f"
 done
 grep -q 'export function isServedPath' "$allowlist_ts" || fail "isServedPath missing"
@@ -230,7 +231,7 @@ grep -Fq 'never named' "$repo_root/CONTRIBUTING.md" || fail "unknown_forward: CO
 request_helper=$(sed -n '/^function request(port, method, urlPath, body, headers) {$/,/^}$/p' "$test_js")
 [ -n "$request_helper" ] || fail "known_local: the request helper of the pin tests is missing"
 if grep -Eq 'Date\.now|performance\.now|hrtime' <<<"$request_helper"; then
-  fail "known_local: the request helper must take no time (the measurement of the response times alone judges the 100 ms rule)"
+  fail "known_local: the request helper must take no time (the measurement of the response times alone judges the maximum)"
 fi
 grep -q 'ttl_expire' "$test_js" || fail "ttl_expire: pin missing"
 grep -Fq "CACHE_TTL_MS = '2000'" "$test_js" || fail "ttl_expire: CACHE_TTL_MS pin missing"
@@ -272,14 +273,15 @@ grep -q 'npm ci' "$wf" || fail "coverage_100: CI must npm ci"
 grep -q 'package-lock.json' "$repo_root/Dockerfile" || fail "coverage_100: image must use lockfile"
 grep -q 'npm ci --omit=dev' "$repo_root/Dockerfile" || fail "coverage_100: image must npm ci omit dev"
 grep -q 'require.main === module' "$main_ts" || fail "boot only when main"
-grep -Fq 'MAX_RESPONSE_MS = 100' "$config_ts" || fail "max_response_100: constant missing"
-grep -q 'response deadline exceeded' "$deadline_ts" || fail "max_response_100: deadline 503 missing"
-grep -Fq 'requestTimeoutMs: outboundTimeoutMs(' "$config_ts" || fail "max_response_100: REQUEST_TIMEOUT_MS must cap at MAX_RESPONSE_MS"
-grep -Fq 'if (!Number.isFinite(n) || n <= 0)' "$config_ts" || fail "max_response_100: outbound timeout 0/NaN must not disable the cap"
-grep -Fq 'DB_CONNECTION_TIMEOUT_MS = 90;' "$data_source_ts" || fail "max_response_100: pool acquire must not outlive the deadline"
-grep -Fq 'connectionTimeoutMillis: DB_CONNECTION_TIMEOUT_MS,' "$data_source_ts" || fail "max_response_100: pool acquire must use the 90 ms limit"
-grep -Fq 'orFallback(process.env.REQUEST_TIMEOUT_MS, MAX_RESPONSE_MS)' "$config_ts" || fail "REQUEST_TIMEOUT_MS default cap"
-grep -q 'attachResponseBudget(req, res)' "$front_server" || fail "max_response_100: inbound budget missing on known routes"
+[ "$(grep -rhoE 'MAX_RESPONSE_MS = [0-9]+;' "$src")" = 'MAX_RESPONSE_MS = 500;' ] || fail "max_response: src/config/response-time.ts must be the one place with the default maximum"
+grep -Fq 'export const DEFAULT_MAX_RESPONSE_MS = 500;' "$response_time_ts" || fail "max_response: the default maximum is missing"
+grep -q 'response deadline exceeded' "$deadline_ts" || fail "max_response: deadline 503 missing"
+grep -Fq 'requestTimeoutMs: outboundTimeoutMs(' "$config_ts" || fail "max_response: REQUEST_TIMEOUT_MS must cap at the default maximum"
+grep -Fq 'if (!Number.isFinite(n) || n <= 0)' "$config_ts" || fail "max_response: outbound timeout 0/NaN must not disable the cap"
+grep -Fq 'DB_CONNECTION_TIMEOUT_MS = DEFAULT_MAX_RESPONSE_MS;' "$data_source_ts" || fail "max_response: pool acquire must keep to the default maximum"
+grep -Fq 'connectionTimeoutMillis: DB_CONNECTION_TIMEOUT_MS,' "$data_source_ts" || fail "max_response: pool acquire must use its limit"
+grep -Fq 'orFallback(process.env.REQUEST_TIMEOUT_MS, DEFAULT_MAX_RESPONSE_MS)' "$config_ts" || fail "REQUEST_TIMEOUT_MS default cap"
+grep -Fq 'attachResponseBudget(req, res, maxResponseMs(requestTime.endpoint));' "$front_server" || fail "max_response: a known route must get the maximum of its endpoint as deadline"
 grep -Fq 'isKnownLocalRequest(req: RequestLine): boolean {' "$swagger_allowlist" || fail "known_local: must distinguish known GET routes from unknown"
 if ! grep -Fq 'proxy(req: http.IncomingMessage, res: http.ServerResponse): void {' "$forward_ts"; then
   fail "unknown_forward: unknown requests must be forwarded"
@@ -310,18 +312,18 @@ handle_request=$(awk '/^  handleRequest\(/,/^  }$/' "$front_server")
 echo "$handle_request" | grep -q 'this.walletForward.proxyWallet(req, res);' || fail "unknown_forward: wallet paths must be forwarded in the raw request listener"
 echo "$handle_request" | grep -q 'this.backendForward.proxy(req, res);' || fail "unknown_forward: unlisted requests must be forwarded in the raw request listener"
 [ "$(echo "$handle_request" | grep -n 'this.backendForward.proxy(req, res);' | cut -d: -f1)" -lt "$(echo "$handle_request" | grep -n 'getInstance()(req, res);' | cut -d: -f1)" ] || fail "unknown_forward: forwarding must happen before the request reaches Nest"
-[ "$(echo "$handle_request" | grep -n 'attachResponseBudget(req, res);' | cut -d: -f1)" -gt "$(echo "$handle_request" | grep -n 'this.backendForward.proxy(req, res);' | cut -d: -f1)" ] || fail "max_response_100: the budget must not wrap forwarded requests"
+[ "$(echo "$handle_request" | grep -n 'attachResponseBudget(req, res, ' | cut -d: -f1)" -gt "$(echo "$handle_request" | grep -n 'this.backendForward.proxy(req, res);' | cut -d: -f1)" ] || fail "max_response: the budget must not wrap forwarded requests"
 grep -Fq 'http.createServer((req, res) => this.handleRequest(req, res));' "$front_server" || fail "unknown_forward: the raw request listener must be the server's only request handler"
 grep -Fq 'bodyParser: false' "$app_ts" || fail "unknown_forward: Nest must not parse request bodies"
 grep -Fq "disable('x-powered-by')" "$app_ts" || fail "known_local: Express must not add x-powered-by"
 grep -Fq "disable('etag')" "$app_ts" || fail "known_local: Express must not add an ETag"
-grep -Fq 'ERROR response exceeded' "$deadline_ts" || fail "max_response_100: production must ERROR-log a deadline miss"
-grep -Fq 'DB_STATEMENT_TIMEOUT_MS = 90;' "$data_source_ts" || fail "max_response_100: pool queries must not outlive the deadline"
-grep -Fq 'statement_timeout: DB_STATEMENT_TIMEOUT_MS,' "$data_source_ts" || fail "max_response_100: every connection must start with the 90 ms statement_timeout"
-grep -q 'limit - 10' "$deadline_ts" || fail "max_response_100: fire before 100ms so the 503 still finishes in budget"
-src_has 'if (!canWrite(res)) return;' || fail "max_response_100: writers must refuse after the deadline"
-grep -Fq 'if (!res.destroyed) req.destroy();' "$deadline_ts" || fail "max_response_100: deadline must cut an unfinished drain"
-grep -Fq "connection: 'close'" "$deadline_ts" || fail "max_response_100: deadline 503 must close the connection"
+grep -Fq 'ERROR response exceeded' "$deadline_ts" || fail "max_response: production must ERROR-log a deadline miss"
+grep -Fq 'DB_STATEMENT_TIMEOUT_MS = DEFAULT_MAX_RESPONSE_MS;' "$data_source_ts" || fail "max_response: every statement must keep to the default maximum"
+grep -Fq 'statement_timeout: DB_STATEMENT_TIMEOUT_MS,' "$data_source_ts" || fail "max_response: every connection must start with its statement_timeout"
+grep -q 'limit - 10' "$deadline_ts" || fail "max_response: fire before the maximum so the 503 still finishes within it"
+src_has 'if (!canWrite(res)) return;' || fail "max_response: writers must refuse after the deadline"
+grep -Fq 'if (!res.destroyed) req.destroy();' "$deadline_ts" || fail "max_response: deadline must cut an unfinished drain"
+grep -Fq "connection: 'close'" "$deadline_ts" || fail "max_response: deadline 503 must close the connection"
 src_has 'export function rejectUnserved' || fail "known_local: uncached known GETs must 503 not served"
 grep -q 'refreshCache' "$cache_refresh" || fail "known_local: GET cache must fill off the request path"
 src_has "GET /v1/statistic/status" || fail "known_local: statistic status must fan-out from the list root"
@@ -354,7 +356,15 @@ if src_has 'return isCacheable(req)' || src_has 'return this.isCacheable(req)'; 
 fi
 grep -Fq "if (!this.allowlist.isKnownLocalRequest(req))" "$front_server" || fail "known_local: budget must not wrap forwarded requests"
 grep -Fq "forbidden** to" "$repo_root/CONTRIBUTING.md" || fail "known_local: CONTRIBUTING must forbid waiting on the backend for known routes"
-grep -Fq "no** 100ms" "$repo_root/CONTRIBUTING.md" || fail "unknown_forward: CONTRIBUTING must say forwarded requests have no 100ms rule"
+grep -Fq "no** deadline" "$repo_root/CONTRIBUTING.md" || fail "unknown_forward: CONTRIBUTING must say forwarded requests have no deadline in this process"
+rule_doc="$repo_root/docs/response-time-rule.md"
+test -f "$rule_doc" || fail "max_response: docs/response-time-rule.md missing"
+[ ! -e "$repo_root/docs/100-ms-rule.md" ] || fail "max_response: the rule stands in docs/response-time-rule.md alone"
+for doc in README.md CONTRIBUTING.md REVIEW.md docs/target.md docs/wallet-login-metrics.md; do
+  if grep -Eq '100-ms-(rule|inventory)|100 ?ms (rule|bound|budget)' "$repo_root/$doc"; then
+    fail "max_response: $doc must not name the former bound"
+  fi
+done
 grep -Fq 'Those routes are **not** endpoints of this process; they belong to the upstream HTTP backend.' "$repo_root/CONTRIBUTING.md" || fail "unknown_forward: CONTRIBUTING process bullet must say those routes are not endpoints of this process"
 grep -Fq 'Forwarding an unknown route does not make it a listed route.' "$repo_root/CONTRIBUTING.md" || fail "unknown_forward: CONTRIBUTING process bullet must say forwarding an unknown route does not list it"
 grep -Fq 'Unlisted traffic is forwarded to the upstream HTTP backend and is **not** an endpoint of this process.' "$repo_root/README.md" || fail "unknown_forward: README must say unlisted routes are not this process"
@@ -379,10 +389,10 @@ grep -Fq 'The worker, a background process of the backend, executes each command
 grep -Fq 'This process never calls an outside service.' "$target_doc" || fail "target: no outside call from this process"
 grep -Fq 'Money moves only when the worker executes a command.' "$target_doc" || fail "target: money moves only in the worker"
 grep -Fq 'A client follows its command through two generic endpoints of this process, the same for every command.' "$target_doc" || fail "target: one generic status and wait endpoint"
-grep -Fq 'A customer call finishes within 100 ms.' "$target_doc" || fail "target: customer calls finish within 100 ms"
+grep -Fq 'A customer call finishes within the maximum response time of its endpoint' "$target_doc" || fail "target: customer calls finish within the maximum of their endpoint"
 grep -Fq 'The call needs only this process and the database.' "$target_doc" || fail "target: calls need only this process and the database"
 grep -Fq 'It does not wait on the upstream for that answer.' "$target_doc" || fail "target: the call does not wait on the upstream"
-grep -Fq 'A route that stays open while it waits for an event is allowed only as a wait endpoint under the wait-endpoint exception on the front page.' "$target_doc" || fail "target: waiting only under the wait-endpoint exception"
+grep -Fq 'A route that stays open while it waits for an event is an endpoint with a row of its own whose maximum covers its documented wait.' "$target_doc" || fail "target: a waiting endpoint has a maximum of its own"
 grep -Fq 'An update of the backend or of the worker is not visible to the customer.' "$target_doc" || fail "target: backend and worker updates are invisible to customers"
 grep -Fq 'While the worker is down, a new command stays in the database as `pending` and is executed when the worker runs again.' "$target_doc" || fail "target: commands wait for the worker"
 grep -Fq 'What one endpoint does when such a value is too old is decided by that endpoint' "$target_doc" || fail "target: each endpoint decides about stale values"
@@ -398,8 +408,8 @@ grep -Fq 'must **never wait** on `BACKEND_URL`' "$repo_root/CONTRIBUTING.md" || 
 grep -Fq 'Forwarding a listed route is a hard fail' "$repo_root/REVIEW.md" || fail "known_local: REVIEW must fail listed forwarding"
 grep -q 'Unknown routes' "$repo_root/REVIEW.md" || fail "unknown_forward: REVIEW must require forwarding unknown routes"
 grep -Fq 'They are not endpoints of this process; they belong to the upstream HTTP backend.' "$repo_root/REVIEW.md" || fail "unknown_forward: REVIEW must say unknown routes are not endpoints of this process"
-grep -q 'forbidden' "$repo_root/CONTRIBUTING.md" || fail "max_response_100: CONTRIBUTING must forbid code that cannot meet 100ms on known routes"
-grep -q 'ERROR' "$repo_root/CONTRIBUTING.md" || fail "max_response_100: CONTRIBUTING must require an ERROR log on a deadline miss"
+grep -q 'forbidden' "$repo_root/CONTRIBUTING.md" || fail "max_response: CONTRIBUTING must forbid code that cannot meet the maximum on known routes"
+grep -q 'ERROR' "$repo_root/CONTRIBUTING.md" || fail "max_response: CONTRIBUTING must require an ERROR log on a deadline miss"
 grep -q 'FRONT_API_EXIT_AFTER_BOOT=1' "$repo_root/test/run-main-coverage.sh" || fail "coverage_100: require.main collection missing"
 grep -Fq 'node dist/main.js' "$repo_root/test/run-main-coverage.sh" || fail "coverage_100: require.main collection must run the compiled entry"
 grep -q 'coverage:report' "$pkg" || fail "coverage_100: coverage:report script missing"

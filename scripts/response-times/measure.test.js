@@ -6,12 +6,14 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { main, runOne } = require('./measure');
+const { defaultMaximum } = require('./maximum');
 const { listEndpoints } = require('./routes');
-const { ROOT, formatCsv, parseRecords, readRows } = require('./update');
+const { HEADER, ROOT, formatCsv, parseRecords, readRows } = require('./update');
 
 const ENDPOINTS = ['GET /a', 'GET /b', 'ANY /*'];
 const TIME = '2026-01-31T08:58:08.537Z';
 const OLD = '2026-01-30T08:58:08.537Z';
+const OWN = `,,${defaultMaximum()},`; // not ignored, the default maximum, no reason
 
 // Runs measure.js with a stand-in for the application, which leaves `records`.
 async function measure(args, records) {
@@ -19,7 +21,7 @@ async function measure(args, records) {
   const file = path.join(directory, 'response-times.csv');
   const lines = [];
   const asked = [];
-  fs.writeFileSync(file, `endpoint,duration_ms,measured_at\nGET /a,1.0,${OLD}\nGET /b,0,0\nANY /*,0,0\n`);
+  fs.writeFileSync(file, `${HEADER}\nGET /a,1.0,${OLD}${OWN}\nGET /b,0,0${OWN}\nANY /*,0,0${OWN}\n`);
   try {
     const stub = (endpoint) => {
       asked.push(endpoint);
@@ -37,7 +39,7 @@ test('enters the measured endpoints and leaves the others', async () => {
 
   assert.equal(result.code, 0);
   assert.deepEqual(result.asked, ['GET /b']);
-  assert.ok(result.csv.includes(`GET /a,1.0,${OLD},\n`) && result.csv.includes(`GET /b,5.0,${TIME},\n`), result.csv);
+  assert.ok(result.csv.includes(`GET /a,1.0,${OLD}${OWN}\n`) && result.csv.includes(`GET /b,5.0,${TIME}${OWN}\n`), result.csv);
 });
 
 test('names what is left', async () => {
@@ -45,7 +47,7 @@ test('names what is left', async () => {
 
   assert.equal(result.code, 1);
   assert.deepEqual(result.asked, ['GET /a', 'ANY /*']);
-  assert.ok(result.csv.includes(`GET /a,1.0,${OLD},\n`) && result.csv.includes('ANY /*,0,0,\n'), result.csv);
+  assert.ok(result.csv.includes(`GET /a,1.0,${OLD}${OWN}\n`) && result.csv.includes(`ANY /*,0,0${OWN}\n`), result.csv);
   assert.match(result.output, /not measured, .*:\nGET \/a\nANY \/\*$/);
 });
 

@@ -1,10 +1,9 @@
 import { URL } from 'url';
+import { DEFAULT_MAX_RESPONSE_MS } from './response-time';
 
 // Settings read once from the environment when the application is created.
 // Connection settings and runtime settings are environment variables; feature
 // switches are not read here (src/feature/).
-
-export const MAX_RESPONSE_MS = 100;
 
 export function orFallback<T, F>(value: T | null | undefined, fallback: F): T | F {
   if (value === undefined || value === null || value === '') return fallback;
@@ -15,10 +14,12 @@ export function backendPortFor(target: URL): number {
   return +(orFallback(target.port, target.protocol === 'https:' ? '443' : '80'));
 }
 
+// The wait for an answer of an upstream in the background: at most the default
+// maximum, which is what an endpoint of the upstream may take.
 export function outboundTimeoutMs(raw: unknown): number {
   const n = +(raw as number);
-  if (!Number.isFinite(n) || n <= 0) return MAX_RESPONSE_MS;
-  return Math.min(MAX_RESPONSE_MS, n);
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_MAX_RESPONSE_MS;
+  return Math.min(DEFAULT_MAX_RESPONSE_MS, n);
 }
 
 // The commit the image is built from: the image workflows pass github.sha as
@@ -55,7 +56,7 @@ export function readConfig(): FrontApiConfig {
     backendUrl: process.env.BACKEND_URL as string,
     cacheTtlMs: +(orFallback(process.env.CACHE_TTL_MS, 300000)),
     cacheMax: +(orFallback(process.env.CACHE_MAX, 500)),
-    requestTimeoutMs: outboundTimeoutMs(orFallback(process.env.REQUEST_TIMEOUT_MS, MAX_RESPONSE_MS)),
+    requestTimeoutMs: outboundTimeoutMs(orFallback(process.env.REQUEST_TIMEOUT_MS, DEFAULT_MAX_RESPONSE_MS)),
     startedAt: new Date().toISOString(),
     commit: commitFrom(process.env.GIT_COMMIT),
     upstreamCheckIntervalMs: +(orFallback(process.env.UPSTREAM_CHECK_INTERVAL_MS, 10000)),

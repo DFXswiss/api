@@ -21,9 +21,10 @@ export function isEventStream(headers: http.IncomingHttpHeaders): boolean {
   return type === 'text/event-stream';
 }
 
-// A text/event-stream answer is a wait endpoint: its head and every event go
-// to the client at once instead of after the end of the stream. Each stream is
-// logged with its duration when it closes.
+// A text/event-stream answer waits for events by its nature: its head and every
+// event go to the client at once instead of after the end of the stream. Each
+// stream is logged with its duration when it closes; that duration is no answer
+// time (docs/response-time-rule.md, item 4).
 export function streamWallet(req: http.IncomingMessage, res: http.ServerResponse, up: http.IncomingMessage): void {
   const started = Date.now();
   const headers = answerHeaders(up);

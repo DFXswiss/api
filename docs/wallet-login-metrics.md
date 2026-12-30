@@ -43,7 +43,8 @@ The app's record carries no wallet version: an EIP-1193 wallet does not report o
 | `413`  | the body is larger than 2 KiB                                           |
 | `429`  | more than 20 records per second (burst 100) in this process; not logged |
 
-Like every known answer, this one is due within 100ms of the request's arrival; the 408 comes before that budget ends.
+Like every known answer, this one is due within the maximum response time of its endpoint, counted from the request's
+arrival; the 408 comes well before that.
 
 ## The log line
 
@@ -53,7 +54,7 @@ wallet-login {"v":1,"attemptId":"0123456789abcdef","outcome":"timeout","phase":"
 
 The prefix `wallet-login ` and the field names are a monitoring contract: a change of them needs the matching change of
 the queries and rules below. The line is written to stderr, as every line of this process. A query filters on
-`wallet-login {`, with the brace: the record of the request itself ([100-ms-rule.md](100-ms-rule.md), "The record") ends
+`wallet-login {`, with the brace: the record of the request itself ([response-time-rule.md](response-time-rule.md), "The record") ends
 in the path of this route and may be followed by `aborted`.
 
 ## Queries

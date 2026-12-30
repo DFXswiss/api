@@ -14,8 +14,8 @@ import {
 
 // Feature walletLoginMetrics: POST and OPTIONS of exactly this path, with or
 // without Authorization, are answered here; part of isKnownLocalRequest
-// (SwaggerAllowlistService), so the 100 ms budget is attached by the front
-// server like for every other listed route. While the feature is off the path
+// (SwaggerAllowlistService), so the front server attaches the maximum of its
+// endpoint as a deadline like for every other listed route. While the feature is off the path
 // is not listed and goes to the upstream HTTP backend like any other.
 @Injectable()
 export class WalletLoginMetricsService {
@@ -30,9 +30,9 @@ export class WalletLoginMetricsService {
   }
 
   // Reads the record (at most MAX_BODY_BYTES, within BODY_TIMEOUT_MS), checks it,
-  // logs one line and answers 204. The 100ms of a known answer count from the
-  // arrival of the request like for every other listed route: a record that is
-  // not complete within BODY_TIMEOUT_MS (below the budget) is answered 408.
+  // logs one line and answers 204. The maximum of its endpoint counts from
+  // the arrival of the request like for every other listed route: a record that
+  // is not complete within BODY_TIMEOUT_MS (below that maximum) is answered 408.
   answerWalletLoginMetric(req: IncomingMessage, res: ServerResponse): void {
     if (req.method === 'OPTIONS') {
       res.writeHead(204, { ...PREFLIGHT_HEADERS, 'x-front-api': 'local' });

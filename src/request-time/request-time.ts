@@ -32,7 +32,7 @@ export function markEventStream(res: ServerResponse): void {
 
 // Logs one line per request when its response closes: the time from the request
 // line and headers received to the last byte of the answer handed to the
-// transport (docs/100-ms-rule.md, item 1), with the endpoint the caller names
+// transport (docs/response-time-rule.md, item 1), with the endpoint the caller names
 // and nothing the client sent but the method. `aborted`: the connection closed
 // before the last byte. `stream`: the time an event stream stayed open, whoever
 // closed it, which is no answer time.
