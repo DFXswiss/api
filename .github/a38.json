@@ -72,7 +72,7 @@
     {
       "workflow": ".github/workflows/release-gate-main.yml",
       "job": "release-verdict",
-      "reason": "The verdict of the release gate of main on the release pull request's own pull_request run: it judges and posts like the gate job, then ends its run by the overall state (green on success, red on a failure, and while pending it cancels its own run through the API, failing if the cancel does not land within 300 seconds). It checks out and tests nothing and starts no run; it is not an author test."
+      "reason": "The verdict of the release gate of main on the release pull request's own pull_request run: it judges and posts like the gate job, then ends its run by the overall state (green on success, red on a failure, and green while pending, when the check run release gate stays pending; a green job is no verdict). It checks out and tests nothing and starts no run; it is not an author test."
     },
     {
       "workflow": ".github/workflows/front-api-stg.yaml",

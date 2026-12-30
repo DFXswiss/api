@@ -56,8 +56,8 @@
 //   l) a workflow sets no workflow-level permissions, or any workflow or job
 //      other than the release gate's gate and verdict jobs may write check
 //      runs (checks: write or write-all): the check runs "release gate" and
-//      "release gate / <item>" are written only by them; in the release gate,
-//      only the verdict job may write Actions (to cancel its own run); commit
+//      "release gate / <item>" are written only by them; no job of the release
+//      gate may write Actions (it starts and cancels no run); commit
 //      statuses are written only by the two report jobs of the light workflow
 //      (REPORT_JOBS), which rule b pins as whole jobs.
 // What a new heavy suite is, is in CONTRIBUTING.md, heavy suites. A suite
@@ -547,8 +547,8 @@ const RELEASE_FAIL_CLOSED = new Set(['release-source-branch.yml:release-source']
 // branch (a dispatch from another branch runs that branch's copy of the file);
 // no comment, schedule or finished run starts it (develop's rule,
 // CONTRIBUTING.md). Its verdict job runs only on the release pull request's
-// own pull_request events; only it may write Actions (to cancel its own run
-// while the gate is pending). Every trigger judges one pull request in the
+// own pull_request events; it ends green while the gate is pending, which is
+// no verdict. Neither job may write Actions. Every trigger judges one pull request in the
 // group of its number. No job carries a check name of the gate (a skipped job
 // of that name would count as passed), no other job may write check runs
 // (rule l), and no workflow name, job name or check name carries "A38" (rule
@@ -579,9 +579,8 @@ const RELEASE_VERDICT_IF = "github.event_name == 'pull_request' && github.event.
 // the same queue.
 const RELEASE_GATE_GROUP = 'release-gate-main-pr-${{ inputs.pr }}';
 const RELEASE_VERDICT_GROUP = 'release-gate-main-pr-${{ github.event.pull_request.number }}';
+// both jobs: check runs only, no Actions (no run is started or cancelled)
 const RELEASE_GATE_PERMISSIONS = { checks: 'write', contents: 'read', 'pull-requests': 'read', statuses: 'read' };
-// actions: write only to cancel its own run while the gate is pending
-const RELEASE_VERDICT_PERMISSIONS = { actions: 'write', checks: 'write', contents: 'read', 'pull-requests': 'read', statuses: 'read' };
 const RELEASE_GATE_STEP_ENV = {
   GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}',
   REPO: '${{ github.repository }}',
@@ -589,7 +588,6 @@ const RELEASE_GATE_STEP_ENV = {
   EVENT_NAME: '${{ github.event_name }}',
   // a pull_request run judges exactly the head of its event
   PR_HEAD: '${{ github.event.pull_request.head.sha }}',
-  RUN_ID: '${{ github.run_id }}',
   RUN_URL: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}',
   E2E_REPO: 'DFXswiss/app',
   E2E_WORKFLOW: 'full-stack-e2e.yml',
@@ -996,8 +994,8 @@ function check(dir) {
         if (JSON.stringify(body.permissions) !== JSON.stringify(RELEASE_GATE_PERMISSIONS)) {
           fail('b', `${RELEASE_GATE} job permissions must be exactly ${JSON.stringify(RELEASE_GATE_PERMISSIONS)} (found ${JSON.stringify(body.permissions)})`);
         }
-        if (JSON.stringify(verdict.permissions) !== JSON.stringify(RELEASE_VERDICT_PERMISSIONS)) {
-          fail('b', `${RELEASE_VERDICT} job permissions must be exactly ${JSON.stringify(RELEASE_VERDICT_PERMISSIONS)} (found ${JSON.stringify(verdict.permissions)})`);
+        if (JSON.stringify(verdict.permissions) !== JSON.stringify(RELEASE_GATE_PERMISSIONS)) {
+          fail('b', `${RELEASE_VERDICT} job permissions must be exactly ${JSON.stringify(RELEASE_GATE_PERMISSIONS)} (found ${JSON.stringify(verdict.permissions)})`);
         }
         if (workflow.env !== undefined || body.env !== undefined || verdict.env !== undefined) fail('b', `${file} must have no workflow or job env`);
         // both judging jobs run the one gate script (written out in each job,
@@ -1038,13 +1036,12 @@ function check(dir) {
       if (permissions === undefined) continue;
       const writesChecks = typeof permissions === 'string' ? /write/i.test(permissions) : String(permissions?.checks ?? '').toLowerCase() === 'write';
       if (writesChecks && !allowed) fail('l',`${where} may write check runs; only ${RELEASE_GATE} and ${RELEASE_VERDICT} write the check runs of the release gate`);
-      // in the release gate, only the verdict job may write Actions (to
-      // cancel its own run)
+      // no job of the release gate may write Actions
       const writesActions = typeof permissions === 'string' ? /write/i.test(permissions) : String(permissions?.actions ?? '').toLowerCase() === 'write';
       if (String(permissions?.statuses ?? '').toLowerCase() === 'write' && !(where in REPORT_JOBS)) {
         fail('l', `${where} may write commit statuses; only ${Object.keys(REPORT_JOBS).join(' and ')} may`);
       }
-      if (file === RELEASE_GATE_FILE && writesActions && where !== RELEASE_VERDICT) fail('l', `${where} may write Actions; in the release gate only ${RELEASE_VERDICT} may (to cancel its own run)`);
+      if (file === RELEASE_GATE_FILE && writesActions) fail('l', `${where} may write Actions; the release gate starts and cancels no run`);
     }
 
     // b) exact permissions of the light workflow and its canceller
@@ -1413,8 +1410,8 @@ const MUTATIONS = [
   { id: 'canceller-missing', file: 'cancel-light-test.yml', remove: true, rule: 'g' },
   // release source branch and other workflows
   { id: 'release-source-ordinary-pr', file: 'release-source-branch.yml', from: '    branches:\n      - staging\n      - main\n', to: '', rule: 'c' },
-  // it is the second required workflow under "Require workflows to pass"
-  // (the gate's job is skipped for another head): no job-level condition
+  // it is the one required workflow under "Require workflows to pass" (the
+  // release gate's file may never be one): no job-level condition
   { id: 'release-source-job-if', file: 'release-source-branch.yml', from: '    name: Release source branch\n', to: "    name: Release source branch\n    if: github.event.pull_request.head.ref == 'staging' || github.event.pull_request.head.ref == 'develop'\n", rule: 'c' },
   { id: 'release-source-into-develop', file: 'release-source-branch.yml', from: '      - main\n', to: '      - main\n      - develop\n', rule: 'c' },
   { id: 'new-pr-workflow', file: 'codeql.yml', add: 'name: codeql\non:\n  pull_request:\njobs:\n  analyze:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n', rule: 'a' },
@@ -1463,7 +1460,7 @@ const MUTATIONS = [
   { id: 'cond-rg-gate-on-pull-request', file: RELEASE_GATE_FILE, from: "    if: github.event_name == 'workflow_dispatch' && ", to: "    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && ", cond: true },
   { id: 'rg-verdict-on-comment', file: RELEASE_GATE_FILE, from: "    if: github.event_name == 'pull_request' && ", to: "    if: github.event_name == 'issue_comment' || github.event_name == 'pull_request' && ", rule: 'c' },
   { id: 'rg-verdict-own-script', file: RELEASE_GATE_FILE, from: '        # The script of the gate job, byte for byte (no alias; see there).\n        run: |\n', to: '        # The script of the gate job, byte for byte (no alias; see there).\n        run: |\n          exit 0\n', rule: 'b' },
-  { id: 'rg-verdict-no-actions-write', file: RELEASE_GATE_FILE, from: '      actions: write\n      checks: write\n', to: '      checks: write\n', rule: 'b' },
+  { id: 'rg-verdict-actions-write', file: RELEASE_GATE_FILE, from: '    name: release gate verdict\n    permissions:\n', to: '    name: release gate verdict\n    permissions:\n      actions: write\n', rule: 'l' },
   { id: 'rg-gate-actions-write', file: RELEASE_GATE_FILE, from: '    permissions:\n      checks: write\n      contents: read\n', to: '    permissions:\n      actions: write\n      checks: write\n      contents: read\n', rule: 'b' },
   { id: 'rg-verdict-cancels', file: RELEASE_GATE_FILE, from: 'group: release-gate-main-pr-${{ github.event.pull_request.number }}\n      cancel-in-progress: false', to: 'group: release-gate-main-pr-${{ github.event.pull_request.number }}\n      cancel-in-progress: true', rule: 'd' },
   { id: 'rg-verdict-own-group', file: RELEASE_GATE_FILE, from: 'group: release-gate-main-pr-${{ github.event.pull_request.number }}', to: 'group: release-gate-verdict-${{ github.event.pull_request.number }}', rule: 'd' },

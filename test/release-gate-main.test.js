@@ -13,8 +13,8 @@
 // staging), pending otherwise. Every text is printable ASCII of at most 140
 // characters, and a check run is posted only when its state or text changed
 // (each case runs a second time against its own posts). The verdict run ends
-// green only on success, red on a failure, and cancels its own run while the
-// gate is pending. The two reviews count only as the commit statuses that the
+// red on a failure and green otherwise, also while the gate is pending: a green
+// run is no verdict, the check run "release gate" is. The two reviews count only as the commit statuses that the
 // App of agent.dfx.swiss wrote on the head. The gate reads no comment, no
 // permission and no repository file and starts nothing: the fake gh records
 // any call that is not one of the gate's API reads or writes. The job conditions, triggers and the groups are checked in test/ci-start-rule.test.js.
@@ -45,8 +45,7 @@ const API_SHA = 'd'.repeat(40);
 const WALLET_SHA = 'e'.repeat(40);
 // the account of the platform's App, as GitHub names the creator of a status
 const APP = 'dfx-agent[bot]';
-const RUN_ID = '777';
-const RUN_URL = `https://github.com/${REPO}/actions/runs/${RUN_ID}`;
+const RUN_URL = `https://github.com/${REPO}/actions/runs/777`;
 // the check runs of the gate, in the order the gate posts them, and their keys
 // in the lines the cases match: "<key>: <state>: <text>"
 const CHECKS = [
@@ -134,8 +133,8 @@ const SUCCESS = 'success';
 const FAILURE = 'failure';
 const PENDING = 'pending';
 // often matched lines
-const RELEASE_NONE = /^release: failure: no record of agent\.dfx\.swiss for a{40}$/m;
-const SECURITY_NONE = /^security: failure: no record of agent\.dfx\.swiss for a{40}$/m;
+const RELEASE_NONE = /^release: pending: no record of agent\.dfx\.swiss for a{40}$/m;
+const SECURITY_NONE = /^security: pending: no record of agent\.dfx\.swiss for a{40}$/m;
 const RELEASE_FAIL = /^release: failure: fail recorded for a{40}$/m;
 const SECURITY_FAIL = /^security: failure: fail recorded for a{40}$/m;
 const RELEASE_OTHER = /^release: failure: the record for a{40} is neither pass nor fail$/m;
@@ -151,13 +150,13 @@ const CASES = [
   { name: 'all three items on the head pass', statuses: ALL(), runs: [run()], expect: SUCCESS, summary: [e2ePassed(9001), RELEASE_OK, SECURITY_OK, /^gate: success: every item passes on a{40}$/m], urls: { e2e: runUrl(9001), release: /actions\/runs\/777$/, gate: /actions\/runs\/777$/ } },
   // the two reviews: per item the newest commit status of its exact name on the
   // head that the platform's App itself created decides; only success passes,
-  // and no record is a failure, never pending
-  { name: 'no record at all fails both reviews', statuses: [], runs: [run()], expect: FAILURE, summary: [RELEASE_NONE, SECURITY_NONE, /^gate: failure: failed: release review, Cloudflare security review$/m] },
-  { name: 'no release review fails', statuses: [securityReview()], runs: [run()], expect: FAILURE, summary: [RELEASE_NONE, SECURITY_OK, /^gate: failure: failed: release review$/m] },
-  { name: 'no Cloudflare security review fails', statuses: [releaseReview()], runs: [run()], expect: FAILURE, summary: [RELEASE_OK, SECURITY_NONE, /^gate: failure: failed: Cloudflare security review$/m] },
+  // and no record yet is pending, never a pass
+  { name: 'no record at all keeps both reviews pending', statuses: [], runs: [run()], expect: PENDING, summary: [RELEASE_NONE, SECURITY_NONE, /^gate: pending: waiting for: release review, Cloudflare security review$/m] },
+  { name: 'no release review is pending', statuses: [securityReview()], runs: [run()], expect: PENDING, summary: [RELEASE_NONE, SECURITY_OK, /^gate: pending: waiting for: release review$/m] },
+  { name: 'no Cloudflare security review is pending', statuses: [releaseReview()], runs: [run()], expect: PENDING, summary: [RELEASE_OK, SECURITY_NONE, /^gate: pending: waiting for: Cloudflare security review$/m] },
   { name: 'a failed release review fails', statuses: [releaseReview({ state: 'failure' }), securityReview()], runs: [run()], expect: FAILURE, summary: [RELEASE_FAIL, SECURITY_OK] },
   { name: 'a failed Cloudflare security review fails', statuses: [releaseReview(), securityReview({ state: 'failure' })], runs: [run()], expect: FAILURE, summary: [RELEASE_OK, SECURITY_FAIL] },
-  { name: 'two release reviews do not stand for a security review', statuses: [releaseReview(), releaseReview()], runs: [run()], expect: FAILURE, summary: [RELEASE_OK, SECURITY_NONE] },
+  { name: 'two release reviews do not stand for a security review', statuses: [releaseReview(), releaseReview()], runs: [run()], expect: PENDING, summary: [RELEASE_OK, SECURITY_NONE] },
   ...['pending', 'error', 'x%0A::error::EVIL-STATE'].map((state) => ({ name: `a record with the state ${state} fails`, statuses: [releaseReview({ state }), securityReview()], runs: [run()], expect: FAILURE, summary: [RELEASE_OTHER, SECURITY_OK], printedNot: /EVIL-STATE/ })),
   // the newest record decides, by time and then by id, not by the list order
   { name: 'a later failed review withdraws a pass', statuses: [...ALL(), releaseReview({ state: 'failure' })], runs: [run()], expect: FAILURE, summary: [RELEASE_FAIL, SECURITY_OK] },
@@ -168,30 +167,31 @@ const CASES = [
   // the runner sees one page per status: every page is read
   { name: 'a record on a later page counts', statuses: [...Array.from({ length: 3 }, (_, i) => status('x', { context: `other ${i}` })), ...ALL()], runs: [run()], expect: SUCCESS },
   // only the platform's App counts: a status of anyone else neither passes nor blocks
-  { name: 'a pass of a workflow token does not count', statuses: [releaseReview({ login: 'github-actions[bot]' }), securityReview()], runs: [run()], expect: FAILURE, summary: [RELEASE_NONE, SECURITY_OK] },
-  { name: 'a pass of a person does not count', statuses: [releaseReview({ login: 'alice', type: 'User' }), securityReview()], runs: [run()], expect: FAILURE, summary: RELEASE_NONE },
-  { name: 'a pass of another App does not count', statuses: [releaseReview({ login: 'other-app[bot]' }), securityReview()], runs: [run()], expect: FAILURE, summary: RELEASE_NONE },
-  { name: "a pass of an account that is no Bot does not count under the App's name", statuses: [releaseReview({ type: 'User' }), securityReview()], runs: [run()], expect: FAILURE, summary: RELEASE_NONE },
-  { name: 'a pass without a creator does not count', statuses: [releaseReview({ creator: null }), securityReview()], runs: [run()], expect: FAILURE, summary: RELEASE_NONE },
+  { name: 'a pass of a workflow token does not count', statuses: [releaseReview({ login: 'github-actions[bot]' }), securityReview()], runs: [run()], expect: PENDING, summary: [RELEASE_NONE, SECURITY_OK] },
+  { name: 'a pass of a person does not count', statuses: [releaseReview({ login: 'alice', type: 'User' }), securityReview()], runs: [run()], expect: PENDING, summary: RELEASE_NONE },
+  { name: 'a pass of another App does not count', statuses: [releaseReview({ login: 'other-app[bot]' }), securityReview()], runs: [run()], expect: PENDING, summary: RELEASE_NONE },
+  { name: "a pass of an account that is no Bot does not count under the App's name", statuses: [releaseReview({ type: 'User' }), securityReview()], runs: [run()], expect: PENDING, summary: RELEASE_NONE },
+  { name: 'a pass without a creator does not count', statuses: [releaseReview({ creator: null }), securityReview()], runs: [run()], expect: PENDING, summary: RELEASE_NONE },
   { name: "a stranger's later fail does not block", statuses: [...ALL(), releaseReview({ login: 'mallory', type: 'User', state: 'failure' })], runs: [run()], expect: SUCCESS },
   { name: "a stranger's later pass does not replace a fail", statuses: [releaseReview({ state: 'failure' }), securityReview(), releaseReview({ login: 'mallory', type: 'User' })], runs: [run()], expect: FAILURE, summary: RELEASE_FAIL },
   // exactly the two names
-  { name: 'a status of the gate item name is no record', statuses: [releaseReview({ context: 'release gate / release review' }), securityReview()], runs: [run()], expect: FAILURE, summary: RELEASE_NONE },
-  { name: 'a record name in another case is no record', statuses: [releaseReview({ context: 'Release record / release review' }), securityReview()], runs: [run()], expect: FAILURE, summary: RELEASE_NONE },
-  { name: 'a longer record name is no record', statuses: [releaseReview({ context: 'release record / release review 2' }), securityReview()], runs: [run()], expect: FAILURE, summary: RELEASE_NONE },
+  { name: 'a status of the gate item name is no record', statuses: [releaseReview({ context: 'release gate / release review' }), securityReview()], runs: [run()], expect: PENDING, summary: RELEASE_NONE },
+  { name: 'a record name in another case is no record', statuses: [releaseReview({ context: 'Release record / release review' }), securityReview()], runs: [run()], expect: PENDING, summary: RELEASE_NONE },
+  { name: 'a longer record name is no record', statuses: [releaseReview({ context: 'release record / release review 2' }), securityReview()], runs: [run()], expect: PENDING, summary: RELEASE_NONE },
   // no text of a status reaches the log or a check run
   { name: 'the text of a status is never printed', statuses: [releaseReview({ description: 'x%0A::error::EVIL-TEXT' }), securityReview({ state: 'failure', description: 'EVIL-TEXT' })], runs: [run()], expect: FAILURE, summary: SECURITY_FAIL, printedNot: /EVIL-TEXT/ },
   { name: 'a failed read of the statuses fails closed', statuses: ALL(), runs: [run()], fake: 'statuses-down', stopped: true, exit: 1 },
-  // the verdict run (the release pull request's own pull_request run): green
-  // only on success, red on a failure, and while pending it cancels its own
-  // run and fails if the cancel does not land in time
-  { name: 'a passing verdict run passes its job and cancels nothing', event: 'pull_request', statuses: ALL(), runs: [run()], expect: SUCCESS },
+  // the verdict run (the release pull request's own pull_request run): red on
+  // a failure, green on success and while pending, when its log names the open
+  // items and the check run "release gate" stays pending
+  { name: 'a passing verdict run passes its job', event: 'pull_request', statuses: ALL(), runs: [run()], expect: SUCCESS },
   { name: 'a failing verdict run fails its job', event: 'pull_request', statuses: [releaseReview({ state: 'failure' }), securityReview()], runs: [run()], expect: FAILURE, exit: 1, stdout: /The release gate fails on a{40}: failed: release review/ },
-  { name: 'a verdict run without the records is red and cancels nothing', event: 'pull_request', statuses: [], runs: [run()], expect: FAILURE, exit: 1, stdout: /The release gate fails on a{40}: failed: release review, Cloudflare security review/ },
-  { name: 'a pending verdict run cancels its own run and fails when the cancel does not land', event: 'pull_request', statuses: ALL(), runs: [run({ status: 'in_progress', conclusion: null })], expect: PENDING, exit: 1, cancel: true, stdout: /The run was not cancelled within 0 seconds; pending is no success/ },
-  { name: 'a pending verdict run whose cancel is refused fails', event: 'pull_request', fake: 'cancel-down', statuses: ALL(), runs: [], expect: PENDING, exit: 1, stdout: /The run could not cancel itself; pending is no success/ },
-  { name: 'a pending verdict run without E2E cancels itself', event: 'pull_request', statuses: ALL(), runs: [], expect: PENDING, exit: 1, cancel: true },
-  { name: 'a pending manual run ends green and cancels nothing', event: 'workflow_dispatch', statuses: ALL(), runs: [], expect: PENDING, summary: [RELEASE_OK, SECURITY_OK, /^gate: pending: waiting for: Full-stack E2E$/m] },
+  { name: 'a verdict run without the records is pending and ends green', event: 'pull_request', statuses: [], runs: [run()], expect: PENDING, stdout: /The release gate is pending on a{40}: waiting for: release review, Cloudflare security review\. This green job is no verdict/ },
+  { name: 'a verdict run right after the push, with nothing there yet, is pending and ends green', event: 'pull_request', statuses: [], runs: [], expect: PENDING, stdout: /The release gate is pending on a{40}: waiting for: Full-stack E2E, release review, Cloudflare security review\. / },
+  { name: 'a verdict run with a failed and a missing record is red', event: 'pull_request', statuses: [releaseReview({ state: 'failure' })], runs: [run()], expect: FAILURE, exit: 1, summary: [RELEASE_FAIL, SECURITY_NONE], stdout: /The release gate fails on a{40}: failed: release review$/m },
+  { name: 'a verdict run while the E2E runs is pending and ends green', event: 'pull_request', statuses: ALL(), runs: [run({ status: 'in_progress', conclusion: null })], expect: PENDING, stdout: /The release gate is pending on a{40}: waiting for: Full-stack E2E\. / },
+  { name: 'a pending verdict run without E2E ends green', event: 'pull_request', statuses: ALL(), runs: [], expect: PENDING },
+  { name: 'a pending manual run ends green', event: 'workflow_dispatch', statuses: ALL(), runs: [], expect: PENDING, summary: [RELEASE_OK, SECURITY_OK, /^gate: pending: waiting for: Full-stack E2E$/m] },
   { name: 'a failing manual run ends green', event: 'workflow_dispatch', statuses: [releaseReview({ state: 'failure' }), securityReview()], runs: [run()], expect: FAILURE },
   { name: 'an E2E run from staging of the app on the release stack counts', statuses: ALL(), runs: [run({ branch: 'staging' })], expect: SUCCESS },
   // the accepted E2E run tested the release stack: input branch staging, no
@@ -302,7 +302,6 @@ const CASES = [
   { name: 'a failed item that links another run is posted again with the deciding run', statuses: ALL(), runs: [run({ conclusion: 'failure' })], expect: FAILURE, alter: (l) => { l.e2e.details_url = 'https://github.com/DFXswiss/app/actions/runs/1234'; }, reposted: ['e2e'] },
   { name: "check runs that link the gate's own run do not compare the link", statuses: ALL(), runs: [], expect: PENDING, alter: (l) => { for (const k of ['e2e', 'release', 'security', 'gate']) l[k].details_url = 'https://github.com/DFXswiss/front-api/actions/runs/1'; }, reposted: [] },
   { name: 'an item check run that was never posted is posted alone', statuses: ALL(), runs: [run()], expect: SUCCESS, alter: (l) => { delete l.security; }, reposted: ['security'] },
-  { name: 'an unchanged pending verdict run still cancels itself', event: 'pull_request', statuses: ALL(), runs: [], expect: PENDING, exit: 1, cancel: true },
   { name: 'a failed read of the newest check run posts the verdict', statuses: ALL(), fake: 'latest-down', runs: [run()], expect: SUCCESS, reposted: ['e2e', 'release', 'security', 'gate'] },
   { name: 'a pull request number that is no number fails without a check run', prNumber: '5;x', statuses: ALL(), runs: [run()], expect: null, exit: 1 },
   // one canonical form: "070" would build another queue name than "70"
@@ -311,8 +310,8 @@ const CASES = [
   { name: 'a head that is no SHA fails without a check run', pr: prJson({ sha: 'nope' }), statuses: ALL(), runs: [run()], expect: null, exit: 1 },
 ];
 
-// The fake gh: answers the API reads from files, records the check-run writes
-// and the cancel of the run; anything else (gh workflow run, gh run rerun, an
+// The fake gh: answers the API reads from files and records the check-run
+// writes; anything else (gh workflow run, gh run rerun, the cancel of a run, an
 // unknown path or method) is recorded as unexpected and fails the call.
 const FAKE_GH = `#!/usr/bin/env bash
 set -euo pipefail
@@ -335,11 +334,6 @@ case "$method:$path" in
   POST:repos/DFXswiss/front-api/check-runs)
     for f in "\${fields[@]}"; do printf '%s\\n' "$f"; done | jq -R 'capture("^(?<k>[^=]+)=(?<v>.*)$")' | jq -sc 'map({(.k): .v}) | add' >>"$FAKE_DIR/posts.log"
     echo '{"id":4242}' ;;
-  # the cancel of the verdict run itself
-  POST:repos/DFXswiss/front-api/actions/runs/*/cancel)
-    [ "\${FAKE_MODE:-}" != cancel-down ] || { echo 'gh: Forbidden (HTTP 403)' >&2; exit 1; }
-    printf '%s %s\\n' "$method" "$path" >>"$FAKE_DIR/cancel.log"
-    echo '{}' ;;
   # the newest check run of a name on the head (latest-<encoded name>.json)
   GET:"repos/DFXswiss/front-api/commits/$FAKE_HEAD/check-runs?check_name="*"&filter=latest")
     [ "\${FAKE_MODE:-}" != latest-down ] || { echo 'gh: Server Error (HTTP 500)' >&2; exit 1; }
@@ -422,12 +416,9 @@ function runOnce(workflowText, c, latest) {
       EVENT_NAME: event,
       // the head of a pull_request event (empty for other events, as on GitHub)
       PR_HEAD: c.prHead ?? (event === 'pull_request' ? HEAD : ''),
-      RUN_ID,
       RUN_URL,
       E2E_REPO: env.E2E_REPO,
       E2E_WORKFLOW: env.E2E_WORKFLOW,
-      // the verdict run waits 300 seconds for its cancel on GitHub; here none
-      CANCEL_WAIT: '0',
     },
   });
   const read = (f) => (fs.existsSync(path.join(fake, f)) ? fs.readFileSync(path.join(fake, f), 'utf8').trim() : '');
@@ -435,7 +426,6 @@ function runOnce(workflowText, c, latest) {
     result,
     posts: read('posts.log').split('\n').filter(Boolean).map((l) => JSON.parse(l)),
     postsText: read('posts.log'),
-    cancel: read('cancel.log'),
     unexpected: read('unexpected.log'),
   };
   fs.rmSync(fake, { recursive: true, force: true });
@@ -455,9 +445,6 @@ function checkRun(c, r, failures, label) {
   if (c.printedNot && c.printedNot.test(`${result.stdout}\n${result.stderr}\n${r.postsText}`)) failures.push(`${name}: printed untrusted text matching ${c.printedNot}`);
   // the gate starts nothing and calls nothing but its reads and writes
   if (r.unexpected) failures.push(`${name}: unexpected gh call (${r.unexpected})`);
-  // only a pending verdict run cancels, and only its own run
-  const wantCancel = c.cancel ? `POST repos/${REPO}/actions/runs/${RUN_ID}/cancel` : '';
-  if (r.cancel !== wantCancel) failures.push(`${name}: cancel '${r.cancel}', expected '${wantCancel}'`);
 }
 
 function checkPosts(c, posts, failures) {
@@ -532,15 +519,13 @@ function runCases(workflowText, { cases = CASES, stopAtFirst = false } = {}) {
   return failures;
 }
 
-// Static: the verdict run waits 300 seconds for its cancel by default (the
-// cases set CANCEL_WAIT 0), and its job may run that long.
+// Static: what no case shows.
 function staticProblems(workflowText) {
   const problems = [];
   const workflow = YAML.parse(workflowText);
   const script = String(workflow.jobs['release-verdict']?.steps?.[0]?.run ?? '');
-  if (!script.includes('cancel_wait="${CANCEL_WAIT:-300}"')) problems.push('the verdict run must wait 300 seconds for its cancel by default');
-  if ('CANCEL_WAIT' in (workflow.jobs['release-verdict']?.steps?.[0]?.env ?? {})) problems.push('the verdict step must not set CANCEL_WAIT');
-  if (!(Number(workflow.jobs['release-verdict']?.['timeout-minutes']) * 60 > 300)) problems.push('the verdict job must be allowed to run longer than 300 seconds');
+  // a pending gate ends its run at once
+  if (/\bsleep\b/.test(script)) problems.push('the gate must not wait');
   // the cut of a text: no text of the gate is that long today, so no case shows it
   if (!script.includes('text=${text:0:140}')) problems.push('a text must be cut to 140 characters');
   // both jobs run the same script
@@ -561,8 +546,8 @@ const MUTATIONS = [
   { id: 'overall-without-security-review', from: 'for name in "$E2E_ITEM" "$RELEASE_ITEM" "$SECURITY_ITEM"; do\n            case', to: 'for name in "$E2E_ITEM" "$RELEASE_ITEM"; do\n            case' },
   { id: 'items-not-posted', from: 'post "${GATE} / ${name}"', to: 'true "${GATE} / ${name}"' },
   { id: 'item-link-ignored', from: 'item_url[$1]=${4:-$RUN_URL}', to: 'item_url[$1]=$RUN_URL' },
-  { id: 'record-none-as-success', from: 'none) item "$name" failure', to: 'none) item "$name" success' },
-  { id: 'record-none-as-pending', from: 'none) item "$name" failure', to: 'none) item "$name" pending' },
+  { id: 'record-none-as-success', from: 'none) item "$name" pending', to: 'none) item "$name" success' },
+  { id: 'record-none-as-failure', from: 'none) item "$name" pending', to: 'none) item "$name" failure' },
   { id: 'record-fail-as-success', from: 'failure) item "$name" failure', to: 'failure) item "$name" success' },
   { id: 'record-other-state-as-success', from: '*) item "$name" failure', to: '*) item "$name" success' },
   // which status is a record: exactly the name, exactly the platform's App
@@ -639,16 +624,15 @@ const MUTATIONS = [
   { id: 'posted-in-progress', from: '-f status=completed -f conclusion="$verdict"', to: '-f status=in_progress' },
   { id: 'pending-posted-completed', from: '-f status=in_progress -f details_url', to: '-f status=completed -f conclusion=neutral -f details_url' },
   { id: 'text-not-cut', from: 'text=${text:0:140}', to: 'true' },
-  // the verdict run: green only on success, red on a failure, pending cancels
-  // its own run and fails if the cancel does not land
-  { id: 'verdict-pending-green', from: '            pending)\n              # Pending', to: '            pending)\n              exit 0\n              # Pending' },
-  { id: 'verdict-no-cancel', from: 'if ! gh api -X POST "repos/${REPO}/actions/runs/${RUN_ID}/cancel" >/dev/null </dev/null; then', to: 'if false; then' },
-  { id: 'verdict-cancel-failure-ignored', from: '                echo "::error::The run could not cancel itself; pending is no success."\n                exit 1\n', to: '' },
-  { id: 'verdict-wait-ends-green', from: '              echo "::error::The run was not cancelled within ${cancel_wait} seconds; pending is no success."\n              exit 1\n', to: '              exit 0\n' },
+  // the verdict run: red on a failure, green on success and while pending,
+  // without a cancel of its own run and without waiting
+  { id: 'verdict-pending-red', from: 'the check run ${GATE} stays pending."\n              exit 0\n', to: 'the check run ${GATE} stays pending."\n              exit 1\n' },
+  { id: 'verdict-pending-unnamed', from: 'is pending on ${head_sha}: ${overall_text}.', to: 'is pending on ${head_sha}.' },
+  { id: 'verdict-pending-cancels', from: '            pending)\n', to: '            pending)\n              gh api -X POST "repos/${REPO}/actions/runs/777/cancel" || true\n' },
+  { id: 'verdict-pending-waits', from: '            pending)\n', to: '            pending)\n              sleep 1\n' },
   { id: 'verdict-failure-green', from: '              echo "::error::The release gate fails on ${head_sha}: ${overall_text}"\n              exit 1\n', to: '              exit 0\n' },
   { id: 'verdict-success-red', from: '            success)\n              exit 0\n', to: '            success)\n              exit 1\n' },
   { id: 'every-run-verdict', from: '          if [ "$EVENT_NAME" != "pull_request" ]; then\n            exit 0\n          fi\n', to: '' },
-  { id: 'cancel-wait-short', from: 'cancel_wait="${CANCEL_WAIT:-300}"', to: 'cancel_wait="${CANCEL_WAIT:-30}"' },
   // a pull_request run never ends green without judging
   { id: 'closed-pr-green', from: '              echo "::error::Pull request #${PR} is not open; this pull_request run judges nothing and fails."\n              exit 1\n', to: '              exit 0\n' },
   { id: 'error-leaves-pass', from: 'post "$GATE" failure "the evaluation stopped', to: 'post "$GATE" success "the evaluation stopped' },
@@ -668,15 +652,15 @@ const CATCH = {
   'no-head-ref-check': 'a head branch name is never printed',
   'no-head-repo-check': 'a fork head staging fails the gate',
   'overall-not-release-ignored': 'a head branch name is never printed',
-  'overall-failures-ignored': 'no record at all fails both reviews',
-  'overall-pending-ignored': 'a pending manual run ends green and cancels nothing',
-  'overall-without-e2e': 'a pending verdict run without E2E cancels itself',
-  'overall-without-release-review': 'no release review fails',
-  'overall-without-security-review': 'no Cloudflare security review fails',
+  'overall-failures-ignored': 'a failed release review fails',
+  'overall-pending-ignored': 'a pending manual run ends green',
+  'overall-without-e2e': 'a pending verdict run without E2E ends green',
+  'overall-without-release-review': 'no release review is pending',
+  'overall-without-security-review': 'no Cloudflare security review is pending',
   'items-not-posted': 'all three items on the head pass',
   'item-link-ignored': 'all three items on the head pass',
-  'record-none-as-success': 'no release review fails',
-  'record-none-as-pending': 'no release review fails',
+  'record-none-as-success': 'no release review is pending',
+  'record-none-as-failure': 'no release review is pending',
   'record-fail-as-success': 'a failed release review fails',
   'record-other-state-as-success': 'a record with the state pending fails',
   'record-any-name': 'two release reviews do not stand for a security review',
@@ -690,7 +674,7 @@ const CATCH = {
   'record-id-decides': 'a newer failed record with a lower id than an older pass decides',
   'record-first-page-only': 'all three items on the head pass',
   'record-read-failure-ignored': 'a failed read of the statuses fails closed',
-  'e2e-none-success': 'a pending verdict run without E2E cancels itself',
+  'e2e-none-success': 'a pending verdict run without E2E ends green',
   'e2e-running-success': 'a newer release-stack run in progress makes the item pending',
   'e2e-failure-pending': 'a run conclusion outside GitHub words is named unknown',
   'e2e-jobs-unchecked': 'a job conclusion outside GitHub words is named unknown',
@@ -741,25 +725,24 @@ const CATCH = {
   'dedupe-ignores-item-link': 'a running item that links another run is posted again with the deciding run',
   'dedupe-item-link-unread': 'all three items on the head pass',
   'dedupe-compares-own-link': "check runs that link the gate's own run do not compare the link",
-  'dedupe-in-progress-as-conclusion': 'a pending manual run ends green and cancels nothing',
+  'dedupe-in-progress-as-conclusion': 'a pending manual run ends green',
   'posted-in-progress': 'all three items on the head pass',
-  'pending-posted-completed': 'a pending manual run ends green and cancels nothing',
+  'pending-posted-completed': 'a pending manual run ends green',
   'text-not-cut': 'static',
-  'verdict-pending-green': 'a pending verdict run cancels its own run and fails when the cancel does not land',
-  'verdict-no-cancel': 'a pending verdict run cancels its own run and fails when the cancel does not land',
-  'verdict-cancel-failure-ignored': 'a passing verdict run passes its job and cancels nothing',
-  'verdict-wait-ends-green': 'a pending verdict run cancels its own run and fails when the cancel does not land',
+  'verdict-pending-red': 'a verdict run without the records is pending and ends green',
+  'verdict-pending-unnamed': 'a verdict run without the records is pending and ends green',
+  'verdict-pending-cancels': 'a pending verdict run without E2E ends green',
+  'verdict-pending-waits': 'static',
   'verdict-failure-green': 'a failing verdict run fails its job',
-  'verdict-success-red': 'a passing verdict run passes its job and cancels nothing',
-  'every-run-verdict': 'a pending manual run ends green and cancels nothing',
-  'cancel-wait-short': 'static',
+  'verdict-success-red': 'a passing verdict run passes its job',
+  'every-run-verdict': 'a failing manual run ends green',
   'closed-pr-green': 'a pull_request run of a closed pull request fails without a check run',
   'error-leaves-pass': 'a failed read of the E2E runs fails closed',
   'no-exit-trap': 'a failed read of the E2E runs fails closed',
   'base-any': 'a manual run on a base Main writes nothing and ends green',
   'pr-number-leading-zero': 'a pull request number with a leading zero (070) fails without a check run',
   'closed-judged': 'a closed pull request gets no check run',
-  'starts-the-e2e': 'a pending verdict run without E2E cancels itself',
+  'starts-the-e2e': 'a pending verdict run without E2E ends green',
 };
 
 // The workflow writes the gate script out in both jobs (no YAML alias, so the
