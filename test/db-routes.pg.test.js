@@ -12,6 +12,7 @@ const http = require('http');
 const { Client } = require('pg');
 const { CountryDtoMapper, LanguageDtoMapper } = require('@dfx.swiss/api-core');
 const { loadFrontApi, withEnv, dist } = require('./support/front-api');
+const { mustFinish } = require('./support/must-finish');
 
 const { openDataSource } = dist('db-read/data-source.js');
 
@@ -32,6 +33,57 @@ function request(port, method, urlPath) {
     });
     req.on('error', reject);
     req.end();
+  });
+}
+
+// The connection is capped at 90 ms for the connect and for each statement, so
+// on a slow machine a single attempt may be cut off. Like the background timer
+// of the process, the test then tries again; that it takes several attempts is
+// no verdict. The watchdog names what never succeeds instead of a hang.
+const WATCHDOG_MS = 60000;
+
+async function repeatUntil(what, attempt) {
+  const watchdog = setTimeout(() => fail(what + ' never happened'), WATCHDOG_MS);
+  for (;;) {
+    const result = await attempt();
+    if (result) {
+      clearTimeout(watchdog);
+      return result;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+// The outcome of one statement; null when a limit of the connection cut it off
+// before the outcome this check is about.
+async function outcome(dataSource, sql, cut) {
+  try {
+    return { rows: await dataSource.query(sql) };
+  } catch (error) {
+    return cut.test(error.message) ? null : { error };
+  }
+}
+const CONNECT_CUT = /connection timeout|timeout exceeded when trying to connect/;
+const ANY_CUT = /connection timeout|timeout exceeded when trying to connect|statement timeout/;
+
+// One background pass with nothing left of an earlier one, and the lines it
+// logged. It runs again only when a limit of the connection cut it off; every
+// other outcome is the one the checks judge.
+function refreshOnce(s) {
+  return repeatUntil('a refresh that no limit of the connection cuts off', async () => {
+    const lines = [];
+    const orig = console.error;
+    console.error = (...args) => {
+      lines.push(args.join(' '));
+      orig(...args);
+    };
+    s.dbRead.snapshots.clear();
+    try {
+      await s.dbRead.refresh();
+    } finally {
+      console.error = orig;
+    }
+    return lines.some((line) => ANY_CUT.test(line)) ? null : lines;
   });
 }
 
@@ -144,7 +196,7 @@ async function main() {
     const s = await loadFrontApi({ featureSelection: { env: 'dev', config: { dbMasterData: true } }, dataSource });
     const port = await listen(s.server);
 
-    await s.dbRead.refresh();
+    await refreshOnce(s);
     if (!dataSource.isInitialized) fail('the refresh must connect');
     const expectedCountry = JSON.stringify(CountryDtoMapper.entitiesToDto(upstreamCountries));
     const expectedLanguage = JSON.stringify(LanguageDtoMapper.entitiesToDto(upstreamLanguages));
@@ -157,21 +209,14 @@ async function main() {
     if (got.status !== 200 || got.body !== expectedLanguage) fail('language body differs:\n' + got.body + '\n' + expectedLanguage);
 
     // The role and the limits of every connection.
-    const timeout = await dataSource.query('SHOW statement_timeout');
+    const { rows: timeout, error: showError } = await repeatUntil('SHOW statement_timeout', () => outcome(dataSource, 'SHOW statement_timeout', ANY_CUT));
+    if (showError) fail('SHOW statement_timeout: ' + showError.message);
     if (timeout[0].statement_timeout !== '90ms') fail('statement_timeout must be 90ms: ' + JSON.stringify(timeout));
-    let slowError = null;
-    try {
-      await dataSource.query('SELECT pg_sleep(0.5)');
-    } catch (err) {
-      slowError = err;
-    }
+    const { error: slowError } = await repeatUntil('a statement of 500 ms', () => outcome(dataSource, 'SELECT pg_sleep(0.5)', CONNECT_CUT));
     if (!slowError || !/statement timeout/.test(slowError.message)) fail('a statement over 90 ms must be cancelled: ' + (slowError && slowError.message));
-    let writeError = null;
-    try {
-      await dataSource.query("INSERT INTO language (symbol, name, \"foreignName\") VALUES ('XX', 'x', 'x')");
-    } catch (err) {
-      writeError = err;
-    }
+    const { error: writeError } = await repeatUntil('the refused write', () =>
+      outcome(dataSource, "INSERT INTO language (symbol, name, \"foreignName\") VALUES ('XX', 'x', 'x')", ANY_CUT),
+    );
     if (!writeError || !/permission denied/.test(writeError.message)) fail('the role front_api must not write');
 
     await s.server.close();
@@ -188,11 +233,7 @@ async function main() {
     const dataSource = openDataSource();
     const s = await loadFrontApi({ featureSelection: { env: 'dev', config: { dbMasterData: true } }, dataSource });
     const port = await listen(s.server);
-    const errors = [];
-    const orig = console.error;
-    console.error = (...args) => errors.push(args.join(' '));
-    await s.dbRead.refresh();
-    console.error = orig;
+    const errors = await refreshOnce(s);
     if (!errors.some((line) => line.startsWith('db read /v1/country ') && line.includes('taxTinFormatDescription'))) fail('a missing column must be logged by the country read: ' + errors);
     let got = await request(port, 'GET', '/v1/country');
     if (got.status !== 503 || got.headers['x-front-api'] !== 'local' || !got.body.includes('not served')) fail('a missing column must leave /v1/country 503 not served: ' + got.status);
@@ -222,8 +263,12 @@ async function main() {
 
   await db.end();
   console.log('ok front-api db routes on Postgres');
+  finished();
+  // A connect that was cut off may leave a pool behind that ends only later.
+  process.exit(0);
 }
 
+const finished = mustFinish('db_routes_pg');
 main().catch((err) => {
   console.error('FAIL: db_routes_pg:', err && err.stack ? err.stack : err);
   process.exit(1);
