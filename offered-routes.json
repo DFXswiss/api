@@ -26,8 +26,8 @@
       "usedIn": [
         {
           "repo": "DFXswiss/app",
-          "path": ".github/workflows/full-stack-e2e.yml",
-          "note": "The on-demand full-stack E2E reads GET /version to record the API commit front-api reaches."
+          "path": "e2e-stack/specs/shared/front-api-version.spec.ts",
+          "note": "The full-stack E2E of the app opens GET /version to check the commit front-api was built from."
         }
       ],
       "e2e": [

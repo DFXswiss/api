@@ -8,9 +8,9 @@ name: test
 # allows it, draft or not, without the label `ci`. It starts by itself only on
 # a push to develop, staging or main and on the release pull requests
 # develop -> staging and staging -> main of this repository, which get no review
-# records. No label starts it. The one heavy suite of this repository,
-# `db routes pg` (db-routes-pg.yml, the Postgres integration test), starts
-# only by hand.
+# records. No label starts it. No heavy check runs in the CI, neither by itself
+# nor by hand (CONTRIBUTING.md, Heavy suites): the job reads only the rows of
+# the heavy test runs and judges them.
 on:
   push:
     branches: [develop, staging, main]
@@ -126,8 +126,8 @@ jobs:
               ;;
             *) echo "Release source branch judges the list for the release into main." ;;
           esac
-      # The step above fetched develop. A heavy run starts only after green light
-      # checks, so on a dispatch elsewhere than develop a missing or red row
+      # The step above fetched develop. A heavy run, always outside the CI, comes
+      # after green light checks, so on a dispatch elsewhere than develop a missing or red row
       # fails nothing here: the verdict is the output of this job, and
       # report-result posts it as the commit status `heavy test rows`. A list
       # that cannot be judged fails the step.

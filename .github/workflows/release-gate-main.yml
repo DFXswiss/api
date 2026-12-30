@@ -2,31 +2,19 @@ name: release gate
 
 # Stage 3 of the test and review protocol (CONTRIBUTING.md, Test and review
 # protocol): before every merge of the release pull request staging -> main,
-# on exactly its head, the newest Full-stack E2E run of the release stack
-# succeeded, and agent.dfx.swiss recorded a passed release review and a passed
-# Cloudflare security review. This workflow judges each item and writes
+# on exactly its head, agent.dfx.swiss recorded a passed release review and a
+# passed Cloudflare security review. This workflow judges each item and writes
 # one check run per item on the head commit through the checks API:
-#   "release gate / Full-stack E2E", "release gate / release review",
+#   "release gate / release review",
 #   "release gate / Cloudflare security review",
 # and the overall check run "release gate", the required check of main:
-# success only when every item is success, failure when any item fails,
-# pending (a check run in progress) otherwise. No job carries the name of one
-# of these check runs: a skipped job of that name would count as passed.
+# success only when every item is success, failure otherwise. No job carries
+# the name of one of these check runs: a skipped job of that name would count
+# as passed.
 #
-# Item states. Full-stack E2E: no run of the release stack -> pending "not
-# started", with the manual start command of the heavy suite as a printed
-# hint (the gate starts no workflow; the one data line of the hint is the
-# only exception the start-rule tests allow); queued or running -> pending
-# "running (attempt N)";
-# completed with success, every job of that attempt success and its summary
-# job "Full-stack E2E (branch staging, app ..., front-api <head>)" there ->
-# success;
-# otherwise failure "failed: <conclusion>; start a new run by hand". The two
-# reviews: the newest record of the review on the head passed -> success; it
-# failed, or there is none -> failure. Each check run links the run that
-# decides it (details_url), else this run. A check run is posted only when its
-# state or text, or the link of an item that links a run of its own, differs
-# from the newest check run of that name on the head;
+# Item states: the newest record of the review on the head passed -> success;
+# it failed, or there is none -> failure. A check run is posted only when its
+# state or text differs from the newest check run of that name on the head;
 # every text is fixed, printable ASCII and at most 140 characters, and no
 # text of a record reaches the log or a check run.
 #
@@ -34,9 +22,12 @@ name: release gate
 # check run as failure. A head that never got a run has no check run "release
 # gate", which blocks the merge too.
 #
-# It starts nothing: no heavy suite, no light check, no re-run. It checks out
-# nothing and runs no code of the pull request; it reads the pull request, the
-# commit statuses of its head and the runs of the heavy suite with the API. The
+# It starts nothing and waits for no heavy run: no heavy check runs in the CI
+# (CONTRIBUTING.md, Heavy suites). The rows of the heavy runs, those of the
+# full-stack E2E of DFXswiss/app included, are judged by Release source branch,
+# the second required workflow of main. The gate checks out
+# nothing and runs no code of the pull request; it reads the pull request and
+# the commit statuses of its head with the API. The
 # records are the commit statuses "release record / release review" and
 # "release record / Cloudflare security review" that the App of agent.dfx.swiss
 # (dfx-agent[bot]) writes; who may have a review recorded is kept there. No
@@ -44,11 +35,8 @@ name: release gate
 #
 # The verdict job (release gate verdict) runs only on the release pull
 # request's own pull_request events into main. It judges and posts like the
-# other runs, then ends its run by the overall state: success -> green;
-# failure -> red; pending -> it cancels its own run through the API, so the
-# required workflow shows "cancelled", never success, and if the cancel does
-# not land within 300 seconds it fails. Only this job may write Actions (to
-# cancel its own run). The admin ruleset "Require workflows to pass" pins this
+# other runs, then ends its run by the overall state: success -> green,
+# failure -> red. The admin ruleset "Require workflows to pass" pins this
 # file on the default branch for pull requests into main; its result is the
 # one verdict a workflow on another branch cannot forge (CONTRIBUTING.md,
 # Test and review protocol). Manual runs end green and leave the verdict in
@@ -58,10 +46,10 @@ name: release gate
 # reopened) and a manual run for a pull request number, only from the default
 # branch (a dispatch from another branch would run that branch's copy of this
 # file). Nothing else starts it: no comment, no schedule and no finished run
-# (develop's rule, CONTRIBUTING.md). A record of agent.dfx.swiss or a run of
-# the heavy suite in another repository therefore starts nothing here: after
-# the reviews are recorded or the E2E run finished, a person runs this workflow by
-# hand for the pull request, or closes and reopens the release pull request.
+# (develop's rule, CONTRIBUTING.md). A record of agent.dfx.swiss therefore
+# starts nothing here: after the reviews are recorded, a person runs this
+# workflow by hand for the pull request, or closes and reopens the release pull
+# request.
 # GitHub compares the job condition without case, so a pull_request of a
 # branch Staging into main (or staging into Main) runs the verdict job; its
 # step then fails it, case-sensitively, and never ends green. On a manual run
@@ -93,9 +81,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     # One queue per pull request at job level, the same for the manual run and
     # the verdict job. A run in progress is never cancelled; a newer run
-    # replaces a waiting one, and the newest run judges last. No group is
-    # shared with the heavy suite (it runs in another repository), so this gate
-    # never cancels it.
+    # replaces a waiting one, and the newest run judges last.
     concurrency:
       group: release-gate-main-pr-${{ inputs.pr }}
       cancel-in-progress: false
@@ -109,10 +95,7 @@ jobs:
           PR: ${{ inputs.pr }}
           EVENT_NAME: ${{ github.event_name }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          E2E_REPO: DFXswiss/app
-          E2E_WORKFLOW: full-stack-e2e.yml
         # The one gate script. The verdict job runs the same text, written out
         # there in full: no YAML anchor or alias, so every line check of the
         # workflows reads it (test/release-gate-main.test.js and
@@ -171,56 +154,40 @@ jobs:
           fi
           # The check runs of the gate on the head. One is posted only when its
           # state or its text differs from the newest check run of that name
-          # on the head (a check run in progress is pending), so a repeated run
-          # adds no check runs to an unchanged head. An item
-          # that links a run of its own (the deciding E2E run) compares its
-          # link too, so it never keeps the link of a run that no longer
-          # decides; a check run that links the gate's own run does not
-          # compare it (every run of the gate has another URL). The text
-          # is printable ASCII, at most 140 characters, built from fixed words,
-          # GitHub's own words (validated), numbers and SHAs. A failed
-          # read of the newest check run posts.
+          # on the head (one that is not completed has no state), so a repeated
+          # run adds no check runs to an unchanged head. The link is not
+          # compared: every run of the gate has another URL. The text
+          # is printable ASCII, at most 140 characters, built from fixed words
+          # and SHAs. A failed read of the newest check run posts.
           GATE='release gate'
-          E2E_ITEM='Full-stack E2E'
           RELEASE_ITEM='release review'
           SECURITY_ITEM='Cloudflare security review'
           judged=""
           post() {
-            local name="$1" verdict="$2" text url="$4" name_q latest want
+            local name="$1" verdict="$2" text name_q latest want
             text=$(printf '%s' "$3" | LC_ALL=C tr -cd ' -~')
             text=${text:0:140}
             name_q=$(jq -rn --arg n "$name" '$n | @uri')
-            latest=$(gh api "repos/${REPO}/commits/${head_sha}/check-runs?check_name=${name_q}&filter=latest" --jq '[.check_runs[]] | sort_by(.id) | last // {} | [(if .status == "completed" then (.conclusion // "") elif .status == null then "" else "pending" end), (.output.summary // ""), (.details_url // "")] | @json' </dev/null) || latest=""
-            if [ "$url" = "$RUN_URL" ]; then
-              # the gate's own run: state and text only
-              want=$(jq -cn --arg c "$verdict" --arg s "$text" '[$c, $s]')
-              if [ -n "$latest" ]; then latest=$(jq -c '.[0:2]' <<<"$latest") || latest=""; fi
-            else
-              want=$(jq -cn --arg c "$verdict" --arg s "$text" --arg u "$url" '[$c, $s, $u]')
-            fi
+            latest=$(gh api "repos/${REPO}/commits/${head_sha}/check-runs?check_name=${name_q}&filter=latest" --jq '[.check_runs[]] | sort_by(.id) | last // {} | [(if .status == "completed" then (.conclusion // "") else "" end), (.output.summary // "")] | @json' </dev/null) || latest=""
+            want=$(jq -cn --arg c "$verdict" --arg s "$text" '[$c, $s]')
             if [ -n "$latest" ] && [ "$latest" = "$want" ]; then
               echo "${name}: ${verdict} (unchanged; not posted again)"
               return 0
             fi
-            if [ "$verdict" = "pending" ]; then
-              gh api -X POST "repos/${REPO}/check-runs" -f name="$name" -f head_sha="$head_sha" -f status=in_progress -f details_url="$url" -f "output[title]=pending" -f "output[summary]=$text" >/dev/null
-            else
-              gh api -X POST "repos/${REPO}/check-runs" -f name="$name" -f head_sha="$head_sha" -f status=completed -f conclusion="$verdict" -f details_url="$url" -f "output[title]=$verdict" -f "output[summary]=$text" >/dev/null
-            fi
+            gh api -X POST "repos/${REPO}/check-runs" -f name="$name" -f head_sha="$head_sha" -f status=completed -f conclusion="$verdict" -f details_url="$RUN_URL" -f "output[title]=$verdict" -f "output[summary]=$text" >/dev/null
             echo "${name}: ${verdict} - ${text}"
           }
           on_exit() {
             local code=$?
             if [ -z "$judged" ]; then
-              post "$GATE" failure "the evaluation stopped (exit ${code}); run the workflow release gate by hand" "$RUN_URL" || true
+              post "$GATE" failure "the evaluation stopped (exit ${code}); run the workflow release gate by hand" || true
             fi
           }
           trap on_exit EXIT
-          declare -A item_state=() item_text=() item_url=()
+          declare -A item_state=() item_text=()
           item() {
             item_state[$1]=$2
             item_text[$1]=$3
-            item_url[$1]=${4:-$RUN_URL}
           }
           # 0. Only the release pull request staging -> main of this
           #    repository can pass (names compared case-sensitively).
@@ -255,139 +222,13 @@ jobs:
           }
           record_item "$RELEASE_ITEM"
           record_item "$SECURITY_ITEM"
-          # 2. The heavy suite: the newest run of Full-stack E2E of
-          #    ${E2E_REPO}, started by hand (event workflow_dispatch, never a
-          #    pull_request run) in that repository itself from one of its
-          #    long-lived branches, that tested the release stack, decides:
-          #    queued or running -> pending; completed with success and every
-          #    job of its newest attempt success -> success; any other end
-          #    (failed, cancelled, a job not success) -> failure until a newer
-          #    run. So a later failed or cancelled run withdraws a success,
-          #    and a later run that is still queued or in progress (also a
-          #    re-run, which turns the same run back to in progress) makes it
-          #    pending. Runs of every status are read, newest start of their
-          #    newest attempt first (run_started_at; a re-run of an older run
-          #    starts anew). The list holds runs created since the head's
-          #    commit, at most 100; the created filter is GitHub's. A run's
-          #    stack is the one its newest attempt resolved; when that attempt
-          #    resolved none (queued, or cancelled early), a run still in
-          #    progress counts as pending unless its newest attempt resolved
-          #    another stack, and a completed run counts when any earlier
-          #    attempt resolved the release stack (a re-run cancelled before
-          #    Resolve heads still withdraws). A completed run that never
-          #    resolved its heads tested nothing and is no evidence. The
-          #    release stack, read from the log of its job "Resolve heads": the
-          #    input branch is staging (its env line BRANCH: staging), no
-          #    override of app, wallet-api or the API (their env lines empty or
-          #    absent), front-api either not overridden or overridden with
-          #    exactly this head, and the resolved line "Branch staging: ...
-          #    front-api <this head>". Any other run is no evidence.
-          release_stack() {
-            grep -Eq "Branch staging: app [0-9a-f]{40}, API [0-9a-f]{40}, wallet-api [0-9a-f]{40}, front-api ${head_sha}\$" "$1" || return 1
-            grep -Eq '^[^ ]+ +BRANCH: staging$' "$1" || return 1
-            if grep -Eq '^[^ ]+ +(APP|WALLET_API|BACKEND):[ ]*[^ ]' "$1"; then
-              return 1
-            fi
-            local front_api_input
-            front_api_input=$(sed -nE 's/^[^ ]+ +FRONT_API:[ ]*(.*[^ ])? *$/\1/p' "$1")
-            [ -z "$front_api_input" ] || [ "$front_api_input" = "$head_sha" ] || return 1
-          }
-          head_date=$(gh api "repos/${REPO}/commits/${head_sha}" --jq '.commit.committer.date')
-          gh api "repos/${E2E_REPO}/actions/workflows/${E2E_WORKFLOW}/runs?event=workflow_dispatch&created=%3E%3D${head_date}&per_page=100" >"$workdir/runs.json"
-          # A tab is whitespace for read, so empty fields would collapse: a
-          # missing conclusion (a run not completed) becomes "-".
-          jq -r --arg repo "$E2E_REPO" '.workflow_runs | sort_by(.run_started_at // .created_at) | reverse | .[] | select(.event == "workflow_dispatch" and .head_repository.full_name == $repo and (.head_branch == "develop" or .head_branch == "staging" or .head_branch == "main")) | [.id, (.status // "-"), (.conclusion // "-"), .head_sha, .head_branch, .run_attempt] | @tsv' "$workdir/runs.json" >"$workdir/runs.tsv"
-          e2e_run=""
-          e2e_status=""
-          e2e_conclusion=""
-          e2e_attempt=""
-          while IFS=$'\t' read -r run_id run_status run_conclusion run_sha run_branch run_attempt; do
-            [[ "$run_id" =~ ^[0-9]+$ ]] || continue
-            # head_branch also carries a tag name (a run started with --ref
-            # refs/tags/staging), whose commit can hold any workflow file. A
-            # run counts only when its commit is on the branch of that name:
-            # the compare of the run's commit with refs/heads/<branch> says
-            # identical or ahead. Any other status, or any error, is no
-            # evidence.
-            [[ "$run_sha" =~ ^[0-9a-f]{40}$ ]] || continue
-            on_branch=$(gh api "repos/${E2E_REPO}/compare/${run_sha}...refs/heads/${run_branch}" --jq '.status' </dev/null 2>/dev/null) || on_branch=""
-            case "$on_branch" in
-              identical | ahead) ;;
-              *) continue ;;
-            esac
-            # the jobs of every attempt; a malformed attempt number is an error
-            gh api "repos/${E2E_REPO}/actions/runs/${run_id}/jobs?filter=all&per_page=100" </dev/null >"$workdir/jobs.json"
-            resolve_job=$(jq -r --argjson a "$run_attempt" '[.jobs[] | select(.name == "Resolve heads" and .conclusion == "success" and .run_attempt == $a) | .id] | first // ""' "$workdir/jobs.json")
-            stack=unknown
-            if [ -n "$resolve_job" ]; then
-              gh api "repos/${E2E_REPO}/actions/jobs/${resolve_job}/logs" </dev/null | tr -d '\r' >"$workdir/resolve.log"
-              if release_stack "$workdir/resolve.log"; then stack=release; else stack=other; fi
-            else
-              for earlier_job in $(jq -r '[.jobs[] | select(.name == "Resolve heads" and .conclusion == "success")] | .[].id' "$workdir/jobs.json"); do
-                gh api "repos/${E2E_REPO}/actions/jobs/${earlier_job}/logs" </dev/null | tr -d '\r' >"$workdir/resolve.log"
-                if release_stack "$workdir/resolve.log"; then
-                  stack=release
-                  break
-                fi
-              done
-            fi
-            case "$stack" in
-              other) continue ;;
-              unknown) if [ "$run_status" = "completed" ]; then continue; fi ;;
-            esac
-            e2e_run=$run_id
-            e2e_status=$run_status
-            e2e_conclusion=$run_conclusion
-            e2e_attempt=$run_attempt
-            break
-          done <"$workdir/runs.tsv"
-          # GitHub's words only; anything else is named as unknown
-          [[ "$e2e_status" =~ ^[a-z_]{1,20}$ ]] || e2e_status=unknown
-          [[ "$e2e_conclusion" =~ ^[a-z_-]{1,20}$ ]] || e2e_conclusion=unknown
-          [[ "$e2e_attempt" =~ ^[0-9]{1,6}$ ]] || e2e_attempt="?"
-          e2e_url="https://github.com/${E2E_REPO}/actions/runs/${e2e_run}"
-          # The hint below is data: a printed text, never a command of the gate.
-          # It sets the input branch to staging (the suite's input defaults to
-          # develop, whose run is no evidence); front_api stays empty, which
-          # resolves the head of staging, the release head.
-          e2e_start_hint="not started - start by hand: gh workflow run ${E2E_WORKFLOW} --repo ${E2E_REPO} --ref staging -f branch=staging"
-          if [ -z "$e2e_run" ]; then
-            item "$E2E_ITEM" pending "$e2e_start_hint"
-          elif [ "$e2e_status" != "completed" ]; then
-            item "$E2E_ITEM" pending "running (attempt ${e2e_attempt}); run ${e2e_run} of ${E2E_REPO}" "$e2e_url"
-          elif [ "$e2e_conclusion" != "success" ]; then
-            item "$E2E_ITEM" failure "failed: ${e2e_conclusion}; start a new run by hand; run ${e2e_run} of ${E2E_REPO}" "$e2e_url"
-          else
-            # every job of the deciding attempt must have succeeded
-            job_state=$(jq -r --argjson a "$e2e_attempt" '[.jobs[] | select(.run_attempt == $a)] | if length == 0 then "missing" elif all(.conclusion == "success") then "success" else (map(select(.conclusion != "success")) | first | .conclusion // "none" | tostring) end' "$workdir/jobs.json")
-            [[ "$job_state" =~ ^[a-z_-]{1,20}$ ]] || job_state=unknown
-            # The suite's summary job names the stack it tested, "Full-stack
-            # E2E (branch staging, app <sha>, api <sha>, wallet-api <sha>,
-            # front-api <this head>)" with the commits of the resolved line;
-            # the deciding attempt needs exactly that job, succeeded.
-            stack_shas=$(sed -nE "s/^.*Branch staging: app ([0-9a-f]{40}), API ([0-9a-f]{40}), wallet-api ([0-9a-f]{40}), front-api ${head_sha}\$/app \1, api \2, wallet-api \3/p" "$workdir/resolve.log" | tail -n 1)
-            summary_job="Full-stack E2E (branch staging, ${stack_shas}, front-api ${head_sha})"
-            summary_ok=$(jq -r --argjson a "$e2e_attempt" --arg n "$summary_job" 'any(.jobs[]; .run_attempt == $a and .name == $n and .conclusion == "success")' "$workdir/jobs.json")
-            if [ "$job_state" != "success" ]; then
-              item "$E2E_ITEM" failure "failed: job ${job_state}; start a new run by hand; run ${e2e_run} of ${E2E_REPO}" "$e2e_url"
-            elif [ "$summary_ok" != "true" ]; then
-              item "$E2E_ITEM" failure "failed: no summary job of the release stack; start a new run by hand; run ${e2e_run} of ${E2E_REPO}" "$e2e_url"
-            else
-              item "$E2E_ITEM" success "run ${e2e_run} of ${E2E_REPO} passed with front-api at ${head_sha}" "$e2e_url"
-            fi
-          fi
-          # 3. The overall check run: success only when every item is success,
+          # 2. The overall check run: success only when every item is success,
           #    failure when any item fails (or the head is not the release
-          #    head), pending otherwise. The items are posted first, the
-          #    overall check run last, so it never shows success before them.
+          #    head). The items are posted first, the overall check run last,
+          #    so it never shows success before them.
           failed=()
-          waiting=()
-          for name in "$E2E_ITEM" "$RELEASE_ITEM" "$SECURITY_ITEM"; do
-            case "${item_state[$name]}" in
-              success) ;;
-              pending) waiting+=("$name") ;;
-              *) failed+=("$name") ;;
-            esac
+          for name in "$RELEASE_ITEM" "$SECURITY_ITEM"; do
+            if [ "${item_state[$name]}" != "success" ]; then failed+=("$name"); fi
           done
           if [ -z "$release_pr" ]; then
             overall=failure
@@ -395,60 +236,27 @@ jobs:
           elif [ "${#failed[@]}" -gt 0 ]; then
             overall=failure
             overall_text="failed: $(printf '%s, ' "${failed[@]}" | sed 's/, $//')"
-          elif [ "${#waiting[@]}" -gt 0 ]; then
-            overall=pending
-            overall_text="waiting for: $(printf '%s, ' "${waiting[@]}" | sed 's/, $//')"
           else
             overall=success
             overall_text="every item passes on ${head_sha}"
           fi
-          for name in "$E2E_ITEM" "$RELEASE_ITEM" "$SECURITY_ITEM"; do
-            post "${GATE} / ${name}" "${item_state[$name]}" "${item_text[$name]}" "${item_url[$name]}"
+          for name in "$RELEASE_ITEM" "$SECURITY_ITEM"; do
+            post "${GATE} / ${name}" "${item_state[$name]}" "${item_text[$name]}"
           done
-          post "$GATE" "$overall" "$overall_text" "$RUN_URL"
+          post "$GATE" "$overall" "$overall_text"
           judged=yes
-          # Manual runs end green: their verdict is the check runs. The verdict run of the release pull request ends by the
-          # overall state.
-          if [ "$EVENT_NAME" != "pull_request" ]; then
-            exit 0
+          # Manual runs end green: their verdict is the check runs. The verdict
+          # run of the release pull request ends by the overall state.
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$overall" != "success" ]; then
+            echo "::error::The release gate fails on ${head_sha}: ${overall_text}"
+            exit 1
           fi
-          case "$overall" in
-            success)
-              exit 0
-              ;;
-            pending)
-              # Pending is no verdict: the run cancels itself, so the required
-              # workflow shows "cancelled" and blocks the merge until a later
-              # run of this pull request passes. If the cancel fails or does
-              # not land within 300 seconds, the job fails.
-              echo "The release gate is pending on ${head_sha}: ${overall_text}"
-              if ! [[ "$RUN_ID" =~ ^[0-9]+$ ]]; then
-                echo "::error::No run id to cancel; pending is no success."
-                exit 1
-              fi
-              if ! gh api -X POST "repos/${REPO}/actions/runs/${RUN_ID}/cancel" >/dev/null </dev/null; then
-                echo "::error::The run could not cancel itself; pending is no success."
-                exit 1
-              fi
-              cancel_wait="${CANCEL_WAIT:-300}"
-              [[ "$cancel_wait" =~ ^[0-9]{1,3}$ ]] || cancel_wait=300
-              sleep "$cancel_wait"
-              echo "::error::The run was not cancelled within ${cancel_wait} seconds; pending is no success."
-              exit 1
-              ;;
-            *)
-              echo "::error::The release gate fails on ${head_sha}: ${overall_text}"
-              exit 1
-              ;;
-          esac
 
   release-verdict:
     # The release pull request's own pull_request run (the run the required
     # workflow of main carries). Not the name of a check run of the gate.
     name: release gate verdict
-    # actions: write only to cancel its own run while the gate is pending
     permissions:
-      actions: write
       checks: write
       contents: read
       pull-requests: read
@@ -459,8 +267,7 @@ jobs:
       group: release-gate-main-pr-${{ github.event.pull_request.number }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    # judging (well under a minute) plus at most 300 seconds for its cancel
-    timeout-minutes: 6
+    timeout-minutes: 3
     steps:
       - name: Judge the release pull request and end its run by the release gate
         env:
@@ -469,10 +276,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           EVENT_NAME: ${{ github.event_name }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          E2E_REPO: DFXswiss/app
-          E2E_WORKFLOW: full-stack-e2e.yml
         # The script of the gate job, byte for byte (no alias; see there).
         run: |
           set -euo pipefail
@@ -528,56 +332,40 @@ jobs:
           fi
           # The check runs of the gate on the head. One is posted only when its
           # state or its text differs from the newest check run of that name
-          # on the head (a check run in progress is pending), so a repeated run
-          # adds no check runs to an unchanged head. An item
-          # that links a run of its own (the deciding E2E run) compares its
-          # link too, so it never keeps the link of a run that no longer
-          # decides; a check run that links the gate's own run does not
-          # compare it (every run of the gate has another URL). The text
-          # is printable ASCII, at most 140 characters, built from fixed words,
-          # GitHub's own words (validated), numbers and SHAs. A failed
-          # read of the newest check run posts.
+          # on the head (one that is not completed has no state), so a repeated
+          # run adds no check runs to an unchanged head. The link is not
+          # compared: every run of the gate has another URL. The text
+          # is printable ASCII, at most 140 characters, built from fixed words
+          # and SHAs. A failed read of the newest check run posts.
           GATE='release gate'
-          E2E_ITEM='Full-stack E2E'
           RELEASE_ITEM='release review'
           SECURITY_ITEM='Cloudflare security review'
           judged=""
           post() {
-            local name="$1" verdict="$2" text url="$4" name_q latest want
+            local name="$1" verdict="$2" text name_q latest want
             text=$(printf '%s' "$3" | LC_ALL=C tr -cd ' -~')
             text=${text:0:140}
             name_q=$(jq -rn --arg n "$name" '$n | @uri')
-            latest=$(gh api "repos/${REPO}/commits/${head_sha}/check-runs?check_name=${name_q}&filter=latest" --jq '[.check_runs[]] | sort_by(.id) | last // {} | [(if .status == "completed" then (.conclusion // "") elif .status == null then "" else "pending" end), (.output.summary // ""), (.details_url // "")] | @json' </dev/null) || latest=""
-            if [ "$url" = "$RUN_URL" ]; then
-              # the gate's own run: state and text only
-              want=$(jq -cn --arg c "$verdict" --arg s "$text" '[$c, $s]')
-              if [ -n "$latest" ]; then latest=$(jq -c '.[0:2]' <<<"$latest") || latest=""; fi
-            else
-              want=$(jq -cn --arg c "$verdict" --arg s "$text" --arg u "$url" '[$c, $s, $u]')
-            fi
+            latest=$(gh api "repos/${REPO}/commits/${head_sha}/check-runs?check_name=${name_q}&filter=latest" --jq '[.check_runs[]] | sort_by(.id) | last // {} | [(if .status == "completed" then (.conclusion // "") else "" end), (.output.summary // "")] | @json' </dev/null) || latest=""
+            want=$(jq -cn --arg c "$verdict" --arg s "$text" '[$c, $s]')
             if [ -n "$latest" ] && [ "$latest" = "$want" ]; then
               echo "${name}: ${verdict} (unchanged; not posted again)"
               return 0
             fi
-            if [ "$verdict" = "pending" ]; then
-              gh api -X POST "repos/${REPO}/check-runs" -f name="$name" -f head_sha="$head_sha" -f status=in_progress -f details_url="$url" -f "output[title]=pending" -f "output[summary]=$text" >/dev/null
-            else
-              gh api -X POST "repos/${REPO}/check-runs" -f name="$name" -f head_sha="$head_sha" -f status=completed -f conclusion="$verdict" -f details_url="$url" -f "output[title]=$verdict" -f "output[summary]=$text" >/dev/null
-            fi
+            gh api -X POST "repos/${REPO}/check-runs" -f name="$name" -f head_sha="$head_sha" -f status=completed -f conclusion="$verdict" -f details_url="$RUN_URL" -f "output[title]=$verdict" -f "output[summary]=$text" >/dev/null
             echo "${name}: ${verdict} - ${text}"
           }
           on_exit() {
             local code=$?
             if [ -z "$judged" ]; then
-              post "$GATE" failure "the evaluation stopped (exit ${code}); run the workflow release gate by hand" "$RUN_URL" || true
+              post "$GATE" failure "the evaluation stopped (exit ${code}); run the workflow release gate by hand" || true
             fi
           }
           trap on_exit EXIT
-          declare -A item_state=() item_text=() item_url=()
+          declare -A item_state=() item_text=()
           item() {
             item_state[$1]=$2
             item_text[$1]=$3
-            item_url[$1]=${4:-$RUN_URL}
           }
           # 0. Only the release pull request staging -> main of this
           #    repository can pass (names compared case-sensitively).
@@ -612,139 +400,13 @@ jobs:
           }
           record_item "$RELEASE_ITEM"
           record_item "$SECURITY_ITEM"
-          # 2. The heavy suite: the newest run of Full-stack E2E of
-          #    ${E2E_REPO}, started by hand (event workflow_dispatch, never a
-          #    pull_request run) in that repository itself from one of its
-          #    long-lived branches, that tested the release stack, decides:
-          #    queued or running -> pending; completed with success and every
-          #    job of its newest attempt success -> success; any other end
-          #    (failed, cancelled, a job not success) -> failure until a newer
-          #    run. So a later failed or cancelled run withdraws a success,
-          #    and a later run that is still queued or in progress (also a
-          #    re-run, which turns the same run back to in progress) makes it
-          #    pending. Runs of every status are read, newest start of their
-          #    newest attempt first (run_started_at; a re-run of an older run
-          #    starts anew). The list holds runs created since the head's
-          #    commit, at most 100; the created filter is GitHub's. A run's
-          #    stack is the one its newest attempt resolved; when that attempt
-          #    resolved none (queued, or cancelled early), a run still in
-          #    progress counts as pending unless its newest attempt resolved
-          #    another stack, and a completed run counts when any earlier
-          #    attempt resolved the release stack (a re-run cancelled before
-          #    Resolve heads still withdraws). A completed run that never
-          #    resolved its heads tested nothing and is no evidence. The
-          #    release stack, read from the log of its job "Resolve heads": the
-          #    input branch is staging (its env line BRANCH: staging), no
-          #    override of app, wallet-api or the API (their env lines empty or
-          #    absent), front-api either not overridden or overridden with
-          #    exactly this head, and the resolved line "Branch staging: ...
-          #    front-api <this head>". Any other run is no evidence.
-          release_stack() {
-            grep -Eq "Branch staging: app [0-9a-f]{40}, API [0-9a-f]{40}, wallet-api [0-9a-f]{40}, front-api ${head_sha}\$" "$1" || return 1
-            grep -Eq '^[^ ]+ +BRANCH: staging$' "$1" || return 1
-            if grep -Eq '^[^ ]+ +(APP|WALLET_API|BACKEND):[ ]*[^ ]' "$1"; then
-              return 1
-            fi
-            local front_api_input
-            front_api_input=$(sed -nE 's/^[^ ]+ +FRONT_API:[ ]*(.*[^ ])? *$/\1/p' "$1")
-            [ -z "$front_api_input" ] || [ "$front_api_input" = "$head_sha" ] || return 1
-          }
-          head_date=$(gh api "repos/${REPO}/commits/${head_sha}" --jq '.commit.committer.date')
-          gh api "repos/${E2E_REPO}/actions/workflows/${E2E_WORKFLOW}/runs?event=workflow_dispatch&created=%3E%3D${head_date}&per_page=100" >"$workdir/runs.json"
-          # A tab is whitespace for read, so empty fields would collapse: a
-          # missing conclusion (a run not completed) becomes "-".
-          jq -r --arg repo "$E2E_REPO" '.workflow_runs | sort_by(.run_started_at // .created_at) | reverse | .[] | select(.event == "workflow_dispatch" and .head_repository.full_name == $repo and (.head_branch == "develop" or .head_branch == "staging" or .head_branch == "main")) | [.id, (.status // "-"), (.conclusion // "-"), .head_sha, .head_branch, .run_attempt] | @tsv' "$workdir/runs.json" >"$workdir/runs.tsv"
-          e2e_run=""
-          e2e_status=""
-          e2e_conclusion=""
-          e2e_attempt=""
-          while IFS=$'\t' read -r run_id run_status run_conclusion run_sha run_branch run_attempt; do
-            [[ "$run_id" =~ ^[0-9]+$ ]] || continue
-            # head_branch also carries a tag name (a run started with --ref
-            # refs/tags/staging), whose commit can hold any workflow file. A
-            # run counts only when its commit is on the branch of that name:
-            # the compare of the run's commit with refs/heads/<branch> says
-            # identical or ahead. Any other status, or any error, is no
-            # evidence.
-            [[ "$run_sha" =~ ^[0-9a-f]{40}$ ]] || continue
-            on_branch=$(gh api "repos/${E2E_REPO}/compare/${run_sha}...refs/heads/${run_branch}" --jq '.status' </dev/null 2>/dev/null) || on_branch=""
-            case "$on_branch" in
-              identical | ahead) ;;
-              *) continue ;;
-            esac
-            # the jobs of every attempt; a malformed attempt number is an error
-            gh api "repos/${E2E_REPO}/actions/runs/${run_id}/jobs?filter=all&per_page=100" </dev/null >"$workdir/jobs.json"
-            resolve_job=$(jq -r --argjson a "$run_attempt" '[.jobs[] | select(.name == "Resolve heads" and .conclusion == "success" and .run_attempt == $a) | .id] | first // ""' "$workdir/jobs.json")
-            stack=unknown
-            if [ -n "$resolve_job" ]; then
-              gh api "repos/${E2E_REPO}/actions/jobs/${resolve_job}/logs" </dev/null | tr -d '\r' >"$workdir/resolve.log"
-              if release_stack "$workdir/resolve.log"; then stack=release; else stack=other; fi
-            else
-              for earlier_job in $(jq -r '[.jobs[] | select(.name == "Resolve heads" and .conclusion == "success")] | .[].id' "$workdir/jobs.json"); do
-                gh api "repos/${E2E_REPO}/actions/jobs/${earlier_job}/logs" </dev/null | tr -d '\r' >"$workdir/resolve.log"
-                if release_stack "$workdir/resolve.log"; then
-                  stack=release
-                  break
-                fi
-              done
-            fi
-            case "$stack" in
-              other) continue ;;
-              unknown) if [ "$run_status" = "completed" ]; then continue; fi ;;
-            esac
-            e2e_run=$run_id
-            e2e_status=$run_status
-            e2e_conclusion=$run_conclusion
-            e2e_attempt=$run_attempt
-            break
-          done <"$workdir/runs.tsv"
-          # GitHub's words only; anything else is named as unknown
-          [[ "$e2e_status" =~ ^[a-z_]{1,20}$ ]] || e2e_status=unknown
-          [[ "$e2e_conclusion" =~ ^[a-z_-]{1,20}$ ]] || e2e_conclusion=unknown
-          [[ "$e2e_attempt" =~ ^[0-9]{1,6}$ ]] || e2e_attempt="?"
-          e2e_url="https://github.com/${E2E_REPO}/actions/runs/${e2e_run}"
-          # The hint below is data: a printed text, never a command of the gate.
-          # It sets the input branch to staging (the suite's input defaults to
-          # develop, whose run is no evidence); front_api stays empty, which
-          # resolves the head of staging, the release head.
-          e2e_start_hint="not started - start by hand: gh workflow run ${E2E_WORKFLOW} --repo ${E2E_REPO} --ref staging -f branch=staging"
-          if [ -z "$e2e_run" ]; then
-            item "$E2E_ITEM" pending "$e2e_start_hint"
-          elif [ "$e2e_status" != "completed" ]; then
-            item "$E2E_ITEM" pending "running (attempt ${e2e_attempt}); run ${e2e_run} of ${E2E_REPO}" "$e2e_url"
-          elif [ "$e2e_conclusion" != "success" ]; then
-            item "$E2E_ITEM" failure "failed: ${e2e_conclusion}; start a new run by hand; run ${e2e_run} of ${E2E_REPO}" "$e2e_url"
-          else
-            # every job of the deciding attempt must have succeeded
-            job_state=$(jq -r --argjson a "$e2e_attempt" '[.jobs[] | select(.run_attempt == $a)] | if length == 0 then "missing" elif all(.conclusion == "success") then "success" else (map(select(.conclusion != "success")) | first | .conclusion // "none" | tostring) end' "$workdir/jobs.json")
-            [[ "$job_state" =~ ^[a-z_-]{1,20}$ ]] || job_state=unknown
-            # The suite's summary job names the stack it tested, "Full-stack
-            # E2E (branch staging, app <sha>, api <sha>, wallet-api <sha>,
-            # front-api <this head>)" with the commits of the resolved line;
-            # the deciding attempt needs exactly that job, succeeded.
-            stack_shas=$(sed -nE "s/^.*Branch staging: app ([0-9a-f]{40}), API ([0-9a-f]{40}), wallet-api ([0-9a-f]{40}), front-api ${head_sha}\$/app \1, api \2, wallet-api \3/p" "$workdir/resolve.log" | tail -n 1)
-            summary_job="Full-stack E2E (branch staging, ${stack_shas}, front-api ${head_sha})"
-            summary_ok=$(jq -r --argjson a "$e2e_attempt" --arg n "$summary_job" 'any(.jobs[]; .run_attempt == $a and .name == $n and .conclusion == "success")' "$workdir/jobs.json")
-            if [ "$job_state" != "success" ]; then
-              item "$E2E_ITEM" failure "failed: job ${job_state}; start a new run by hand; run ${e2e_run} of ${E2E_REPO}" "$e2e_url"
-            elif [ "$summary_ok" != "true" ]; then
-              item "$E2E_ITEM" failure "failed: no summary job of the release stack; start a new run by hand; run ${e2e_run} of ${E2E_REPO}" "$e2e_url"
-            else
-              item "$E2E_ITEM" success "run ${e2e_run} of ${E2E_REPO} passed with front-api at ${head_sha}" "$e2e_url"
-            fi
-          fi
-          # 3. The overall check run: success only when every item is success,
+          # 2. The overall check run: success only when every item is success,
           #    failure when any item fails (or the head is not the release
-          #    head), pending otherwise. The items are posted first, the
-          #    overall check run last, so it never shows success before them.
+          #    head). The items are posted first, the overall check run last,
+          #    so it never shows success before them.
           failed=()
-          waiting=()
-          for name in "$E2E_ITEM" "$RELEASE_ITEM" "$SECURITY_ITEM"; do
-            case "${item_state[$name]}" in
-              success) ;;
-              pending) waiting+=("$name") ;;
-              *) failed+=("$name") ;;
-            esac
+          for name in "$RELEASE_ITEM" "$SECURITY_ITEM"; do
+            if [ "${item_state[$name]}" != "success" ]; then failed+=("$name"); fi
           done
           if [ -z "$release_pr" ]; then
             overall=failure
@@ -752,49 +414,18 @@ jobs:
           elif [ "${#failed[@]}" -gt 0 ]; then
             overall=failure
             overall_text="failed: $(printf '%s, ' "${failed[@]}" | sed 's/, $//')"
-          elif [ "${#waiting[@]}" -gt 0 ]; then
-            overall=pending
-            overall_text="waiting for: $(printf '%s, ' "${waiting[@]}" | sed 's/, $//')"
           else
             overall=success
             overall_text="every item passes on ${head_sha}"
           fi
-          for name in "$E2E_ITEM" "$RELEASE_ITEM" "$SECURITY_ITEM"; do
-            post "${GATE} / ${name}" "${item_state[$name]}" "${item_text[$name]}" "${item_url[$name]}"
+          for name in "$RELEASE_ITEM" "$SECURITY_ITEM"; do
+            post "${GATE} / ${name}" "${item_state[$name]}" "${item_text[$name]}"
           done
-          post "$GATE" "$overall" "$overall_text" "$RUN_URL"
+          post "$GATE" "$overall" "$overall_text"
           judged=yes
-          # Manual runs end green: their verdict is the check runs. The verdict run of the release pull request ends by the
-          # overall state.
-          if [ "$EVENT_NAME" != "pull_request" ]; then
-            exit 0
+          # Manual runs end green: their verdict is the check runs. The verdict
+          # run of the release pull request ends by the overall state.
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$overall" != "success" ]; then
+            echo "::error::The release gate fails on ${head_sha}: ${overall_text}"
+            exit 1
           fi
-          case "$overall" in
-            success)
-              exit 0
-              ;;
-            pending)
-              # Pending is no verdict: the run cancels itself, so the required
-              # workflow shows "cancelled" and blocks the merge until a later
-              # run of this pull request passes. If the cancel fails or does
-              # not land within 300 seconds, the job fails.
-              echo "The release gate is pending on ${head_sha}: ${overall_text}"
-              if ! [[ "$RUN_ID" =~ ^[0-9]+$ ]]; then
-                echo "::error::No run id to cancel; pending is no success."
-                exit 1
-              fi
-              if ! gh api -X POST "repos/${REPO}/actions/runs/${RUN_ID}/cancel" >/dev/null </dev/null; then
-                echo "::error::The run could not cancel itself; pending is no success."
-                exit 1
-              fi
-              cancel_wait="${CANCEL_WAIT:-300}"
-              [[ "$cancel_wait" =~ ^[0-9]{1,3}$ ]] || cancel_wait=300
-              sleep "$cancel_wait"
-              echo "::error::The run was not cancelled within ${cancel_wait} seconds; pending is no success."
-              exit 1
-              ;;
-            *)
-              echo "::error::The release gate fails on ${head_sha}: ${overall_text}"
-              exit 1
-              ;;
-          esac

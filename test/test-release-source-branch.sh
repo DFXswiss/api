@@ -15,6 +15,7 @@
 #   one merge base (scripts/release-ancestry.sh)     ancestry
 #   response times checked on main release only      response_times
 #   heavy test runs checked on main release only     heavy_runs
+#   E2E rows of the app checked on main release only app_e2e
 #   mismatch exits 1                                 fail_closed
 #   runs-on ubuntu-latest                            runner
 #   no YAML if: key (skipped required check = pass)  no_skip_if
@@ -81,14 +82,15 @@ current_step() {
   inside { sub(/^          /, ""); print }
 ' "$wf"
 }
-# The step's shell with a stand-in for node: it runs the check for main only and
-# fails with it. Prints what is wrong with the step.
+# The step's shell with stand-ins for node, mktemp and git, so it fetches
+# nothing: it runs the check for main only and fails with it. Prints what is
+# wrong with the step.
 current_gate() {
   local script=$1 step
   step=$(current_step "$2")
   [ -n "$step" ] || { echo "step missing"; return; }
   gate() {
-    BASE_REF=$1 CHECK=$2 SCRIPT=$script bash -c 'node() { [ "$*" = "$SCRIPT" ] && return "$CHECK"; return 9; }; '"$step" >/dev/null 2>&1
+    BASE_REF=$1 CHECK=$2 SCRIPT=$script bash -c 'mktemp() { echo /app; }; git() { echo "$*" >>"${FETCHED:-/dev/null}"; }; node() { [ "$*" = "$SCRIPT" ] && return "$CHECK"; return 9; }; '"$step" >/dev/null 2>&1
   }
   gate staging 1 || echo "a release into staging must not be checked"
   gate main 0 || echo "a passed check must pass"
@@ -99,6 +101,18 @@ problems=$(current_gate scripts/response-times/check.js 'Require a current respo
 [ -z "$problems" ] || fail "response_times: $problems"
 problems=$(current_gate scripts/heavy-runs/check.js 'Require a current result of every heavy test run')
 [ -z "$problems" ] || fail "heavy_runs: $problems"
+app_step='Require a current result of every full-stack E2E run of DFXswiss/app'
+problems=$(current_gate 'scripts/heavy-runs/app-e2e.js --root /app' "$app_step")
+[ -z "$problems" ] || fail "app_e2e: $problems"
+# It fetches the rows of the public app as files, without a token, and asks
+# GitHub for no run of the app.
+fetched=$(mktemp)
+FETCHED=$fetched current_gate 'scripts/heavy-runs/app-e2e.js --root /app' "$app_step" >/dev/null
+expected='-C /app checkout --quiet HEAD -- docs/test-results.csv docs/test-results scripts/test-runs/runs.json
+clone --quiet --depth 1 --filter=blob:none --no-checkout --branch develop https://github.com/DFXswiss/app.git /app'
+[ "$(LC_ALL=C sort -u "$fetched")" = "$expected" ] || fail "app_e2e: the step must fetch exactly the rows and the names of the runs of DFXswiss/app"
+rm -f "$fetched"
+if current_step "$app_step" | grep -E 'gh |api\.github\.com|TOKEN' >/dev/null; then fail "app_e2e: the step must use no token and read no run of GitHub"; fi
 if grep -E '^[[:space:]]+(- )?["'"'"']?if["'"'"']?[[:space:]]*:' "$wf"; then
   fail "no_skip_if: YAML if: key would skip a required check"
 fi

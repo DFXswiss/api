@@ -69,8 +69,8 @@ const MAX_SAMPLES = 20;
 // arithmetic mean of the samples; a file without a sample shows `—`.
 // Counts at the cutoff: 20 samples each for auto-release-pr.yaml, front-api-dev.yaml,
 // release-source-branch.yml and test.yml; front-api-stg.yaml 4,
-// front-api-prd.yaml 3, cancel-light-test.yml 0 (its only job is always skipped). core-publish.yaml and
-// db-routes-pg.yml are new with this branch and have no run yet (0). release-gate-main.yml (the release gate of main)
+// front-api-prd.yaml 3, cancel-light-test.yml 0 (its only job is always skipped). core-publish.yaml
+// is new with this branch and has no run yet (0). release-gate-main.yml (the release gate of main)
 // is not on the default branch at the cutoff and is not measured (0).
 // Reproduce: repeat the queries with the same filters and cutoff; later runs change the sample, so a new measurement
 // replaces a whole entry here and its table cell together. Limits: the samples are small for workflows that run
@@ -86,7 +86,6 @@ const MEASUREMENTS = {
   ],
   'cancel-light-test.yml': [],
   'core-publish.yaml': [],
-  'db-routes-pg.yml': [],
   'front-api-dev.yaml': [
     [50169306974, 'push', 26], [49453636854, 'push', 21], [49436467263, 'push', 20], [49341772798, 'push', 26],
     [49322128641, 'push', 21], [49240107236, 'push', 26], [49011379899, 'push', 22], [49011289865, 'push', 18],
@@ -131,8 +130,6 @@ const WORKFLOWS = {
   'cancel-light-test.yml': { ...OFF, digest: '752eae41d2d750b1' },
   // A push to main publishes the core package; otherwise only by hand.
   'core-publish.yaml': { ...cells('push', NONE, NONE), digest: 'c6e759732234280d' },
-  // The Postgres integration suite starts only by hand.
-  'db-routes-pg.yml': { ...OFF, digest: '097e053c98d748ba' },
   'front-api-dev.yaml': { ...cells(NONE, NONE, 'push'), digest: 'aba857a275ec6ea6' },
   'front-api-prd.yaml': { ...cells('push', NONE, NONE), digest: '987ee577799b4daf' },
   'front-api-stg.yaml': { ...cells(NONE, 'push', NONE), digest: '3f0d30757a60e44d' },
