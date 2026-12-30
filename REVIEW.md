@@ -229,19 +229,18 @@ time.
 
 The [hard rule](CONTRIBUTING.md#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based)
 of CONTRIBUTING.md. Ask of every diff: does it add or change a path by which
-an event that the user sees (a transaction, a status, a balance, a message, an
-approval, a changed answer of a listed route) reaches the system or the user,
-and is that path a cron job, a timer, a polling loop or the end of a time to
-live instead of an event? If yes, it is a blocking defect, also when the
-interval is short and when existing code does the same.
+news for the user (for example a payment, a balance or a changed answer of a
+listed route) gets into the system or to the app, and does a schedule, repeated
+asking or the end of a time to live drive that path where an event should? If
+yes, the diff fails and is not merged. A short interval does not help, and
+neither does older code that works the same way.
 
 Fail as well if the diff
 
 - holds back, buffers or cuts an event stream between the app and a service
   behind this process, or hides from the client that it broke;
-- answers a reload only with what was stored last, without starting a real
-  comparison with the source;
-- adds a periodic comparison that is the only way to a change, or that does
-  not log what it finds as a defect of the event path;
-- relies on a source without events, and the pull request does not name the
-  source, the evidence, the fastest possible way and the owner's decision.
+- lets a reload return stored data without asking the source anew (point 4);
+- adds a periodic comparison without an event path beside it, or one whose
+  finds are not logged as defects of that path (point 6);
+- builds on a source that sends no events while the pull request lacks
+  anything point 7 asks for, the owner's decision included.

@@ -24,7 +24,7 @@ A client follows its command through two generic endpoints of this process, the 
 
 The finished command itself releases the wait endpoint: the database notifies this process when the result is stored. The endpoint never reads the status in a loop, and a client never asks the status endpoint at an interval.
 
-Events from outside, such as an incoming payment, a chain confirmation or an identification result, follow the [hard rule on events](../CONTRIBUTING.md#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based). The worker stores the new status, the database notifies this process at once, and this process passes the event on to the app over an open event stream, in less than one second from end to end. After a lost connection the app reconnects and catches up at once. The data itself comes from the endpoint of the resource.
+Events from outside, such as an incoming payment, a chain confirmation or an identification result, follow the [hard rule on events](../CONTRIBUTING.md#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based). The worker stores the new status, the database notifies this process immediately, and this process sends the event to the app on the event stream the app keeps open. The whole way takes less than one second. When that stream breaks, the app opens it again without the user and receives what it missed. The data itself comes from the endpoint of the resource.
 
 ## The maximum response time
 
