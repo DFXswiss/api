@@ -188,6 +188,9 @@ async function main() {
   const setTimer = global.setTimeout;
   const clearTimer = global.clearTimeout;
   const waitForReal = (run, ms) => setTimer(run, ms);
+  // For a case without a retry: on the standing clock a wrong one would go on
+  // forever, so the first one ends the case by name.
+  const failOnRetry = (label) => () => fail(label + ': must not be retried');
   let onRetryTimer = waitForReal;
   global.setTimeout = (run, ms, ...args) =>
     new Error().stack.includes('backend-forward') ? onRetryTimer(run, ms) : setTimer(run, ms, ...args);
@@ -245,7 +248,9 @@ async function main() {
   await listen(breaking, backendPort);
   clearErrors();
   attemptTimes.length = 0;
+  onRetryTimer = failOnRetry('upstream error with client connected');
   let got = await send(port, 'GET');
+  onRetryTimer = waitForReal;
   assertUnavailable(got, 'upstream error with client connected');
   if (errorLines.length !== 1 || !/^proxy error GET \/v1\/other reused=false retry=false after=\d+ms socket hang up$/.test(errorLines[0])) {
     fail('upstream error with client connected must log one proxy error line: ' + JSON.stringify(errorLines));
@@ -348,7 +353,9 @@ async function main() {
     const label = method + ' ' + JSON.stringify(headers) + ' refused';
     clearErrors();
     attemptTimes.length = 0;
+    onRetryTimer = failOnRetry(label);
     got = await send(port, method, headers, body);
+    onRetryTimer = waitForReal;
     assertUnavailable(got, label);
     assertOneRefusedLine(label);
     assertAttempts(attemptTimes, 1, label);
@@ -430,10 +437,9 @@ async function main() {
   const walletReq = http.request({ hostname: '127.0.0.1', port, path: '/v1/wallet/health', method: 'GET', agent: false });
   walletReq.on('error', () => {});
   walletReq.end();
-  await waitFor(() => walletReached);
+  if (!(await waitFor(() => walletReached))) fail('wallet request must reach the wallet upstream');
   walletReq.destroy();
   await sleep(150);
-  if (!walletReached) fail('wallet request must reach the wallet upstream');
   if (errorLines.length !== 0) fail('wallet client cancel must not log: ' + JSON.stringify(errorLines));
   delete process.env.WALLET_API_URL;
   await close(wallet);
