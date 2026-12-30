@@ -105,7 +105,7 @@ test('each push starts the workflows docs/ci-runner-budget.md measured, within 6
   assert.deepEqual(push('staging', 'main'), [
     'auto-release-pr.yaml',
     'front-api-stg.yaml',
-    // the verdict job of the release gate of main on the release pull request (no run yet; docs/ci-runner-budget.md)
+    // the verdict job of the release gate of main on the release pull request (no sample yet; docs/ci-runner-budget.md)
     'release-gate-main.yml',
     'release-source-branch.yml',
     'test.yml',
