@@ -1,5 +1,7 @@
 # front-api
 
+> **Hard rule: every event reaches the user in under one second, event-based.** Whatever happens that concerns what the user sees is visible in the open app in less than 1 second after our systems can know of it, passed on by events from end to end and never by a cron job, a timer or a polling loop. The binding text is in [CONTRIBUTING.md](CONTRIBUTING.md#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based); a path that breaks it is a defect.
+
 **Waiting endpoints:** An API endpoint whose purpose is to wait for an event or status change (including long polling) is an endpoint with a row of its own in [docs/response-times.csv](docs/response-times.csv): its maximum response time covers its documented wait (its timeout), and the reason in that row names this nature. Its HTTP request may remain open for that wait and is not cut before its maximum. No endpoint is exempt from a maximum. Every individual wait request must be logged with its actual waiting duration. All other quality requirements remain applicable, and a known endpoint is not forwarded because it waits. Implementing such endpoints is separate work.
 
 Public HTTP layer in front of the DFX backend. Listed routes (`GET`/`HEAD /` 302 to swagger, `/version`, GET/HEAD cache, optional database routes for country/language) are completed locally within the maximum response time of their endpoint (500 ms by default), never forwarded, and never wait on `BACKEND_URL` for that client request. Background cache and swagger refresh may ping the upstream HTTP backend. Unlisted traffic is forwarded to the upstream HTTP backend and is **not** an endpoint of this process.
@@ -60,6 +62,12 @@ Only fresh cache hits are served for known GETs. The cache is filled in the
 background, not during a client request. After the TTL the next known GET
 is `503` `not served` until a background refresh succeeds — never an
 expired cache body, never a live backend wait on that request.
+
+Timers fill this cache today: every listed path once a minute, the swagger
+snapshot every 10 minutes. A change at the upstream therefore reaches the user
+only with the next refresh. This is a defect against the
+[hard rule on events](CONTRIBUTING.md#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based),
+not the intended design.
 
 Everything this process does not list is forwarded to `BACKEND_URL` with
 no deadline of this process: a forwarded request is never cut. It is still measured end to end here, against the
@@ -163,6 +171,11 @@ capped at the default maximum response time (500 ms), and so is every
 statement (`statement_timeout`). The
 database user needs `SELECT` on `country` and `language` only; nothing is
 written, synchronized or migrated.
+
+That a timer starts these reads, and not a change in the database, is a defect
+against the
+[hard rule on events](CONTRIBUTING.md#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based),
+not the intended design.
 
 The row order is the upstream's: it reads both tables without an order, so
 Postgres returns the rows in the order of a sequential scan, and the database
