@@ -107,6 +107,39 @@ function sleep(ms) {
 // an event that never arrives replaces a hang of the job, never a time bound.
 const WATCHDOG_MS = 5000;
 
+// A limit no run reaches, for the checks that are not about the limit.
+const FAR_MS = 600000;
+
+// Ends a child process that hangs; it is no bound on how long its start takes.
+const CHILD_WATCHDOG_MS = 30000;
+
+// Waits for the end of `promise`; the watchdog names what never came.
+async function settles(what, promise) {
+  const watchdog = setTimeout(() => fail('never happened: ' + what), WATCHDOG_MS);
+  try {
+    return await promise;
+  } finally {
+    clearTimeout(watchdog);
+  }
+}
+
+// Records the delays of the timers started while `run` runs, so a deadline is
+// pinned by the time the software asks for, not by the time that passed.
+async function recordedDelays(run) {
+  const setTimer = global.setTimeout;
+  const delays = [];
+  global.setTimeout = (fn, ms, ...args) => {
+    delays.push(ms);
+    return setTimer(fn, ms, ...args);
+  };
+  try {
+    await run();
+  } finally {
+    global.setTimeout = setTimer;
+  }
+  return delays;
+}
+
 async function waitFor(check) {
   const until = Date.now() + WATCHDOG_MS;
   while (!check() && Date.now() < until) await sleep(5);
@@ -335,11 +368,7 @@ async function expectUpstreamDestroyed(label, forward, urlPath, held, trigger) {
   if (sock.destroyed) fail(label + ': upstream socket closed before the client went away');
   const closed = new Promise((resolve) => sock.once('close', () => resolve(true)));
   trigger(req, res);
-  const ok = await Promise.race([closed, sleep(1000).then(() => false)]);
-  if (!ok) {
-    sock.destroy();
-    fail(label + ': upstream request must be destroyed when the client goes away');
-  }
+  await settles(label + ': upstream request must be destroyed when the client goes away', closed);
 }
 
 // upstream_break: a buffered upstream answer whose connection closes in the
@@ -791,6 +820,19 @@ async function main() {
   if (canWrite(deadRes)) fail('canWrite destroyed');
   if (REQUEST_TIMEOUT_MS !== 50) fail('REQUEST_TIMEOUT_MS env');
   if (REQUEST_TIMEOUT_MS > MAX_RESPONSE_MS) fail('REQUEST_TIMEOUT_MS cap');
+  if (s.config.requestTimeoutMs !== 50 || s.config.cacheTtlMs !== 2000) fail('REQUEST_TIMEOUT_MS / CACHE_TTL_MS config');
+  // Runs a read that only the configured deadline can end.
+  const endedByDeadline = async (what, run) => {
+    s.config.requestTimeoutMs = REQUEST_TIMEOUT_MS;
+    const delays = await recordedDelays(() => settles(what + ' must end by its deadline', run()));
+    s.config.requestTimeoutMs = FAR_MS;
+    if (!delays.includes(REQUEST_TIMEOUT_MS)) fail(what + ': the deadline must be ' + REQUEST_TIMEOUT_MS + ' ms, got ' + delays);
+  };
+  // An answer that must arrive and a cache entry that must still be served do
+  // not depend on the speed of the run: both limits are far beyond it, except
+  // where a check is about the limit itself and sets the configured one.
+  s.config.requestTimeoutMs = FAR_MS;
+  s.config.cacheTtlMs = FAR_MS;
   if (outboundTimeoutMs(0) !== 100 || outboundTimeoutMs(-1) !== 100 || outboundTimeoutMs('nope') !== 100) {
     fail('outboundTimeoutMs invalid');
   }
@@ -1003,6 +1045,7 @@ async function main() {
     fail('upstream_status before first probe must be down');
   }
   let versionReply = { commit: 'backend-sha', startedAt: '2026-01-01T00:00:00.000Z' };
+  let answerLate;
   const versionStub = http.createServer(
     jsonHandler({
       '/version': (req, res) => {
@@ -1012,11 +1055,11 @@ async function main() {
           return;
         }
         if (versionReply === 'slow') {
-          // Answers only after the probe's deadline (REQUEST_TIMEOUT_MS) has passed.
-          setTimeout(() => {
+          // Answers only after the probe has given up (the check below sends it).
+          answerLate = () => {
             res.writeHead(200, { 'content-type': 'application/json' });
             res.end('{"commit":"late","startedAt":"late"}');
-          }, REQUEST_TIMEOUT_MS + 100);
+          };
           return;
         }
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -1025,17 +1068,8 @@ async function main() {
     }),
   );
   const versionStubUrl = 'http://127.0.0.1:' + (await listen(versionStub));
-  // The probe keeps the suite's 50 ms deadline (REQUEST_TIMEOUT_MS). On a busy
-  // runner a single probe can miss it, and then the upstream rightly stays down
-  // (the slow case below pins that). So probe until one succeeds, at most
-  // UPSTREAM_PROBE_ATTEMPTS times, and check the state after that successful probe.
-  const UPSTREAM_PROBE_ATTEMPTS = 20;
-  let upstreamProbes = 0;
-  while (!upstreamSeen.has('backend') && upstreamProbes < UPSTREAM_PROBE_ATTEMPTS) {
-    await checkUpstream({ name: 'backend', url: versionStubUrl });
-    upstreamProbes += 1;
-  }
-  if (!upstreamSeen.has('backend')) fail('upstream_status: no probe of ' + UPSTREAM_PROBE_ATTEMPTS + ' succeeded');
+  await checkUpstream({ name: 'backend', url: versionStubUrl });
+  if (!upstreamSeen.has('backend')) fail('upstream_status: a 200 of the probe must count as seen');
   const upNow = localVersion().upstreams.backend;
   if (upNow.status !== 'up' || upNow.commit !== 'backend-sha' || upNow.startedAt !== '2026-01-01T00:00:00.000Z') {
     fail('upstream_status after a successful probe must be up');
@@ -1051,7 +1085,10 @@ async function main() {
   await checkUpstream({ name: 'refused', url: 'http://127.0.0.1:9' });
   if (upstreamSeen.has('refused')) fail('upstream_status error must not count as seen');
   versionReply = 'slow';
-  await checkUpstream({ name: 'slow', url: versionStubUrl });
+  await endedByDeadline('upstream_status: a probe without an answer', () => checkUpstream({ name: 'slow', url: versionStubUrl }));
+  // The deadline may end the probe before its request reached the stub.
+  if (answerLate) answerLate();
+  await sleep(50);
   if (upstreamSeen.has('slow')) fail('upstream_status: an answer after the deadline must not count as seen');
   versionReply = { commit: 1, startedAt: ['x'] };
   await checkUpstream({ name: 'typed', url: versionStubUrl });
@@ -1073,7 +1110,7 @@ async function main() {
   const trickleUrl = 'http://127.0.0.1:' + (await listen(trickle));
   // The body never ends and never idles, so that checkUpstream returns at all
   // proves the absolute deadline; how long it took is no part of the check.
-  await checkUpstream({ name: 'trickle', url: trickleUrl });
+  await endedByDeadline('upstream_status: a probe with a trickling body', () => checkUpstream({ name: 'trickle', url: trickleUrl }));
   if (upstreamSeen.has('trickle')) fail('upstream_status trickling body must not count as seen');
   for (const sock of trickleSockets) sock.destroy();
   await close(trickle);
@@ -1831,13 +1868,28 @@ async function main() {
     if (got.status !== 200 || got.body.indexOf('BTC') < 0) fail('ttl_expire: prime');
     got = await request(port, 'GET', '/v1/asset');
     if (got.headers['x-front-api'] !== 'hit') fail('ttl_expire: cache hit before expiry');
-    await new Promise((r) => setTimeout(r, 2200));
-    await close(backend);
-    await refreshCache();
-    got = await request(port, 'GET', '/v1/asset');
-    if (got.status !== 503) fail('ttl_expire: expected 503');
-    if (got.body.indexOf('not served') < 0) fail('ttl_expire: expected not served');
-    if (got.body.indexOf('BTC') >= 0) fail('ttl_expire: must not replay expired cache body');
+    // Filled again with the configured lifetime of 2000 ms on a clock the test
+    // sets: the same entry is served until its end and never after it.
+    const realNow = Date.now;
+    const filledAt = realNow();
+    try {
+      s.config.cacheTtlMs = 2000;
+      Date.now = () => filledAt;
+      await refreshCache();
+      Date.now = () => filledAt + 1999;
+      got = await request(port, 'GET', '/v1/asset');
+      if (got.status !== 200 || got.headers['x-front-api'] !== 'hit') fail('ttl_expire: cache hit until the end of the lifetime');
+      Date.now = () => filledAt + 2001;
+      await close(backend);
+      await refreshCache();
+      got = await request(port, 'GET', '/v1/asset');
+      if (got.status !== 503) fail('ttl_expire: expected 503');
+      if (got.body.indexOf('not served') < 0) fail('ttl_expire: expected not served');
+      if (got.body.indexOf('BTC') >= 0) fail('ttl_expire: must not replay expired cache body');
+    } finally {
+      Date.now = realNow;
+    }
+    s.config.cacheTtlMs = FAR_MS;
     rejectUnserved(fakeRes());
     const blockedProxy = fakeRes();
     blockedProxy.headersSent = true;
@@ -1912,7 +1964,8 @@ async function main() {
       fail('client_gone_quiet: a client that left before the backend answered must not log a proxy error');
     }
 
-    await refreshSwagger();
+    // Only the deadline ends a refresh against a backend that never answers.
+    await endedByDeadline('refreshSwagger against a hanging backend', () => refreshSwagger());
     for (const c of heldHang) c.destroy();
     await close(hang);
 
@@ -2005,6 +2058,7 @@ async function main() {
   for (const [label, upstream] of [['bad json', badJson], ['empty', emptySwagger], ['no paths', noPaths]]) {
     const upstreamPort = await listen(upstream);
     const fresh = await withEnv({ BACKEND_URL: 'http://127.0.0.1:' + upstreamPort }, () => loadFrontApi());
+    fresh.config.requestTimeoutMs = FAR_MS;
     await fresh.refreshSwagger();
     if (fresh.getSwaggerSpec() !== null) fail('refreshSwagger ' + label + ' must leave no snapshot');
     await fresh.app.close();
@@ -2016,7 +2070,7 @@ async function main() {
   const missing = spawnSync(process.execPath, [mainJs], {
     env: childEnv({ BACKEND_URL: '' }),
     encoding: 'utf8',
-    timeout: 5000,
+    timeout: CHILD_WATCHDOG_MS,
   });
   if (missing.status === 0) fail('BACKEND_URL required');
   if (!missing.stderr.includes('BACKEND_URL required')) fail('BACKEND_URL required message: ' + missing.stderr);
@@ -2025,14 +2079,14 @@ async function main() {
   const missing2 = spawnSync(process.execPath, [mainJs], {
     env: missing2Env,
     encoding: 'utf8',
-    timeout: 5000,
+    timeout: CHILD_WATCHDOG_MS,
   });
   if (missing2.status === 0) fail('BACKEND_URL unset required');
 
   const sqlMiss = spawnSync(process.execPath, [mainJs], {
     env: childEnv({ BACKEND_URL: 'http://127.0.0.1:9', SQL_HOST: '127.0.0.1', SQL_PORT: '', SQL_DB: '', SQL_USERNAME: '' }),
     encoding: 'utf8',
-    timeout: 5000,
+    timeout: CHILD_WATCHDOG_MS,
   });
   if (sqlMiss.status === 0) fail('SQL incomplete');
   if (!sqlMiss.stderr.includes('SQL_HOST set but SQL_PORT/SQL_DB/SQL_USERNAME/SQL_PASSWORD missing')) {
@@ -2069,7 +2123,11 @@ async function main() {
   if (!loggedPool.some((line) => line === 'db pool boom')) fail('db pool error log');
 
   const { req: dReq, res: dRes } = mockReqRes();
-  attachResponseBudget(dReq, dRes, 15);
+  // 10 ms before the end of the budget the 503 is sent, at its end the
+  // connection is cut.
+  const budgetDelays = await recordedDelays(() => attachResponseBudget(dReq, dRes, 15));
+  if (budgetDelays.join(',') !== '5,15') fail('deadline timers of a budget of 15 ms: ' + budgetDelays);
+  await waitFor(() => dRes.status !== undefined);
   await sleep(40);
   if (dRes.status !== 503) fail('deadline 503');
   if (String(dRes.body).indexOf('response deadline exceeded') < 0) fail('deadline body');
@@ -2081,21 +2139,21 @@ async function main() {
     this.body = body;
   };
   attachResponseBudget(kReq, kRes, 15);
-  await sleep(40);
+  await waitFor(() => kReq.destroyed);
   if (kRes.status !== 503) fail('hard cut 503');
   if (!kReq.destroyed) fail('hard cut after 503 without finish');
 
   const { req: hReq, res: hRes } = mockReqRes();
   attachResponseBudget(hReq, hRes, 15);
   hRes.writeHead(200, {});
-  await sleep(40);
+  await waitFor(() => hReq.destroyed);
   if (!hReq.destroyed) fail('deadline after headers');
 
   const { req: eReq, res: eRes } = mockReqRes();
   eRes.headersSent = true;
   eRes.writableEnded = true;
   attachResponseBudget(eReq, eRes, 15);
-  await sleep(40);
+  await waitFor(() => eReq.destroyed);
   if (!eReq.destroyed) fail('deadline must cut ended-but-unfinished drain');
 
   const { req: zReq, res: zRes } = mockReqRes();
@@ -2121,9 +2179,10 @@ async function main() {
     logged.push(args.join(' '));
   };
   const { req: sReq, res: sRes } = mockReqRes();
-  attachResponseBudget(sReq, sRes);
-  await sleep(120);
+  const defaultDelays = await recordedDelays(() => attachResponseBudget(sReq, sRes));
+  await waitFor(() => sRes.status !== undefined);
   console.error = origErr;
+  if (defaultDelays.join(',') !== '90,100') fail('default deadline timers: ' + defaultDelays);
   if (sRes.status !== 503) fail('default deadline 503');
   if (!logged.some((line) => line.indexOf('ERROR response exceeded') >= 0)) fail('over budget ERROR log');
 
@@ -2162,7 +2221,7 @@ async function main() {
         SQL_PASSWORD: 'p',
       }),
       encoding: 'utf8',
-      timeout: 5000,
+      timeout: CHILD_WATCHDOG_MS,
     },
   );
   if (pgThrow.status === 0) fail('pg throw');
@@ -2180,6 +2239,15 @@ async function main() {
       env: childEnv({ BACKEND_URL: 'http://127.0.0.1:9', PORT: '0', BIND: '127.0.0.1' }),
     });
     let out = '';
+    const watchdog = setTimeout(() => {
+      child.kill('SIGKILL');
+      resolve(out);
+    }, CHILD_WATCHDOG_MS);
+    // A child that ends before it listens ends the wait with what it printed.
+    child.on('close', () => {
+      clearTimeout(watchdog);
+      resolve(out);
+    });
     const done = () => {
       child.kill('SIGTERM');
       resolve(out);
@@ -2192,10 +2260,6 @@ async function main() {
       out += d;
     });
     child.on('error', reject);
-    setTimeout(() => {
-      child.kill('SIGKILL');
-      resolve(out);
-    }, 4000);
   });
   if (listenOff.indexOf('listening') < 0) fail('listen off: ' + listenOff);
 
@@ -2222,9 +2286,12 @@ async function main() {
     child.stderr.on('data', (d) => {
       out += d;
     });
-    child.on('exit', () => resolve(out));
+    const watchdog = setTimeout(() => child.kill('SIGKILL'), CHILD_WATCHDOG_MS);
+    child.on('exit', () => {
+      clearTimeout(watchdog);
+      resolve(out);
+    });
     child.on('error', reject);
-    setTimeout(() => child.kill('SIGKILL'), 4000);
   });
   if (listenOn.indexOf('listening') < 0) fail('listen on: ' + listenOn);
   if (listenOn.indexOf('db routes: none (feature dbMasterData off)') < 0) fail('SQL_HOST without the feature must answer no route from the database: ' + listenOn);
@@ -2248,10 +2315,10 @@ process.env.FRONT_API_EXIT_AFTER_BOOT='1';
 require(${JSON.stringify(supportJs)}).loadFrontApi().then((s)=>{
   if(!s.maybeExitAfterBoot()) process.exit(2);
   s.server.emit('error', new Error('boot fail'));
-  setTimeout(()=>process.exit(3), 1000);
+  setTimeout(()=>process.exit(3), 20000);
 });`,
     ],
-    { env: childEnv({ FRONT_API_EXIT_AFTER_BOOT: '1' }), encoding: 'utf8', timeout: 3000 },
+    { env: childEnv({ FRONT_API_EXIT_AFTER_BOOT: '1' }), encoding: 'utf8', timeout: CHILD_WATCHDOG_MS },
   );
   if (bootErr.status !== 1) fail('maybeExitAfterBoot error exit: ' + bootErr.status);
 
