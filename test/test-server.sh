@@ -39,6 +39,7 @@
 #   wallet login records: allowlist, limits, local while on, forwarded while off  wallet_login_metrics
 #   an upstream answer that breaks off mid-body is answered 503 at once, not left to time out  upstream_break
 #   one line per request with its full time and its endpoint  request_time
+#   a test that stops before its last line is no passed test  runs_to_end
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
@@ -543,13 +544,23 @@ fi
 
 npm run build || fail "coverage_100: npm run build failed"
 
-npx c8 --reporter=text --reporter=text-summary node test/server.test.js || fail "server tests failed"
+# runs_to_end: Node ends with 0 also in the middle of a check, so every script
+# test below starts through test/run-test.sh, which asks for its last line.
+if bash "$repo_root/test/run-test.sh" 'ok' node -e 'new Promise(() => {}).then(() => console.log("ok"))' >/dev/null 2>&1; then
+  fail "runs_to_end: a test that stops before its last line must fail"
+fi
+if bash "$repo_root/test/run-test.sh" 'ok' node -e 'console.log("ok"); process.exit(3)' >/dev/null 2>&1; then
+  fail "runs_to_end: a test that ends with an error must fail"
+fi
+bash "$repo_root/test/run-test.sh" 'ok' node -e 'console.log("ok")' >/dev/null || fail "runs_to_end: a test that ran to its end must pass"
+
+bash "$repo_root/test/run-test.sh" 'ok front-api server' npx c8 --reporter=text --reporter=text-summary node test/server.test.js || fail "server tests failed"
 
 bash "$repo_root/test/run-main-coverage.sh" || fail "require.main coverage run failed"
 
-npx c8 --clean=false --reporter=none node test/features.test.js || fail "feature_config: node test/features.test.js failed"
+bash "$repo_root/test/run-test.sh" 'ok front-api features' npx c8 --clean=false --reporter=none node test/features.test.js || fail "feature_config: node test/features.test.js failed"
 
-npx c8 --clean=false --reporter=none node test/db-routes.test.js || fail "db_routes: node test/db-routes.test.js failed"
+bash "$repo_root/test/run-test.sh" 'ok front-api db routes' npx c8 --clean=false --reporter=none node test/db-routes.test.js || fail "db_routes: node test/db-routes.test.js failed"
 
 if [ -n "${TEST_SQL_HOST:-}" ]; then
   npx c8 --clean=false --reporter=none node test/db-routes.pg.test.js || fail "db_routes_pg: node test/db-routes.pg.test.js failed"
@@ -558,13 +569,13 @@ else
 fi
 
 grep -F -A1 'handleRequest(req: http.IncomingMessage, res: http.ServerResponse): void {' "$front_server" | grep -Fq 'const requestTime = recordRequestTime(req, res);' || fail "request_time: every request must be recorded from its arrival"
-npx c8 --clean=false --reporter=none node test/request-time.test.js || fail "request_time: node test/request-time.test.js failed"
+bash "$repo_root/test/run-test.sh" 'ok request-time' npx c8 --clean=false --reporter=none node test/request-time.test.js || fail "request_time: node test/request-time.test.js failed"
 
-npx c8 --clean=false --reporter=none node "$retry_test_js" || fail "proxy_cancel_retry: node test/proxy-retry.test.js failed"
+bash "$repo_root/test/run-test.sh" 'ok proxy_cancel_retry' npx c8 --clean=false --reporter=none node "$retry_test_js" || fail "proxy_cancel_retry: node test/proxy-retry.test.js failed"
 
-npx c8 --clean=false --reporter=none node "$forward_test_js" || fail "forward_headers: node test/forward-headers.test.js failed"
+bash "$repo_root/test/run-test.sh" 'ok forward_headers' npx c8 --clean=false --reporter=none node "$forward_test_js" || fail "forward_headers: node test/forward-headers.test.js failed"
 
-npx c8 --clean=false --reporter=none node "$shutdown_test" || fail "graceful_shutdown: node test/shutdown.test.js failed"
+bash "$repo_root/test/run-test.sh" 'ok graceful_shutdown' npx c8 --clean=false --reporter=none node "$shutdown_test" || fail "graceful_shutdown: node test/shutdown.test.js failed"
 metrics_dir="$src/wallet-login-metrics"
 metrics_service="$metrics_dir/wallet-login-metrics.service.ts"
 metrics_controller="$metrics_dir/wallet-login-metrics.controller.ts"
@@ -576,13 +587,14 @@ grep -Fq "console.error('wallet-login ' + JSON.stringify(record));" "$metrics_se
 if grep -Fq '|= "wallet-login "' "$repo_root/docs/wallet-login-metrics.md"; then fail "wallet_login_metrics: a query must filter on 'wallet-login {', the response-time record of an aborted request also holds 'wallet-login '"; fi
 grep -Fq 'if (this.walletLoginMetrics.isWalletLoginMetricsRequest(req)) return true;' "$swagger_allowlist" || fail "wallet_login_metrics: the records path must be part of isKnownLocalRequest (budget, never forwarded while on)"
 grep -Fq 'WalletLoginMetricsModule,' "$src/app.module.ts" || fail "wallet_login_metrics: the application must contain the module (the image compiles src/)"
-npx c8 --clean=false --reporter=none node test/wallet-login-metrics.test.js || fail "wallet_login_metrics: node test/wallet-login-metrics.test.js failed"
+bash "$repo_root/test/run-test.sh" 'ok wallet-login-metrics' npx c8 --clean=false --reporter=none node test/wallet-login-metrics.test.js || fail "wallet_login_metrics: node test/wallet-login-metrics.test.js failed"
 
 npm run coverage:report || fail "coverage 100% gate failed"
 
-node "$repo_root/test/local-start.test.js" || fail "local_start: node test/local-start.test.js failed"
+bash "$repo_root/test/run-test.sh" 'ok local-start' node "$repo_root/test/local-start.test.js" || fail "local_start: node test/local-start.test.js failed"
 
-node "$repo_root/test/routing-matrix.test.js" || fail "routing_matrix: node test/routing-matrix.test.js failed"
+# The run with every feature off starts the second one and prints its line first.
+bash "$repo_root/test/run-test.sh" 'ok routing matrix walletLoginMetrics on' node "$repo_root/test/routing-matrix.test.js" || fail "routing_matrix: node test/routing-matrix.test.js failed"
 
 # The shared core package (packages/core) has its own suite and 100% gate.
 bash "$repo_root/test/core-suite.sh" || fail "core_package: bash test/core-suite.sh failed"

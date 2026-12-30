@@ -233,7 +233,7 @@ done
 if [ ! -d "$repo_root/node_modules/yaml" ]; then
   (cd "$repo_root" && npm ci --no-audit --no-fund) || fail "ci_start_rule: npm ci failed"
 fi
-node "$repo_root/test/ci-start-rule.test.js" || fail "ci_start_rule: node test/ci-start-rule.test.js failed"
+bash "$repo_root/test/run-test.sh" 'ok front-api ci start rule' node "$repo_root/test/ci-start-rule.test.js" || fail "ci_start_rule: node test/ci-start-rule.test.js failed"
 # ci_workflow_table: docs/ci-workflows.md lists every workflow with its
 # automatic starts per branch and its measured mean (test/ci-workflows.js).
 node "$repo_root/test/ci-workflows.test.js" || fail "ci_workflow_table: node test/ci-workflows.test.js failed"
@@ -252,7 +252,7 @@ grep -Fq '**The result of the current head of `develop`.**' "$contrib" || fail "
 # fake gh in every case, and each of its conditions removed alone makes the
 # case named for it fail (test/release-gate-main.test.js). Cases and matrix
 # run in one worker process per CPU, within the limit of this job.
-node "$repo_root/test/release-gate-main.test.js" || fail "release_gate_main: node test/release-gate-main.test.js failed"
+bash "$repo_root/test/run-test.sh" 'ok front-api release gate' node "$repo_root/test/release-gate-main.test.js" || fail "release_gate_main: node test/release-gate-main.test.js failed"
 gate_wf="$repo_root/.github/workflows/release-gate-main.yml"
 grep -Fxq 'name: release gate' "$gate_wf" || fail "release_gate_main: the workflow must be named release gate"
 grep -Fxq "          GATE='release gate'" "$gate_wf" || fail "release_gate_main: the overall check run must be named release gate"
