@@ -61,11 +61,11 @@ function isComplete(text, method) {
 
 // Sends raw bytes, because an HTTP client refuses some of these headers itself,
 // and resolves with the raw answer, also when it ends with its connection. A
-// request with `Connection: close` waits for that end, well below the time after
-// which the server closes an idle connection.
+// request with `Connection: close` waits for that end, which only the answer can
+// bring: loadServer() moves the idle close of the server far beyond the test.
+// The watchdog names an answer that never comes; it only replaces a hang.
 function sendRaw(port, method, lines, body = '', version = '1.1') {
   const isClosing = lines.some((line) => line.startsWith('Connection: close'));
-  const limitMs = isClosing ? 2000 : 5000;
   return new Promise((resolve, reject) => {
     let text = '';
     const socket = net.connect(port, '127.0.0.1', () => {
@@ -74,7 +74,7 @@ function sendRaw(port, method, lines, body = '', version = '1.1') {
     const timer = setTimeout(() => {
       socket.destroy();
       reject(new Error(`no complete answer to ${method} ${lines[0]}: ${JSON.stringify(text)}`));
-    }, limitMs);
+    }, 5000);
     const done = () => {
       clearTimeout(timer);
       socket.destroy();
@@ -124,6 +124,14 @@ const upstream = http.createServer((req, res) => {
     res.end(body);
   });
 });
+
+// The application with a server that does not close an idle connection during the
+// test, so a connection that ends was closed by its answer.
+async function loadServer() {
+  const { server } = await loadFrontApi();
+  server.keepAliveTimeout = 600000;
+  return server;
+}
 
 async function requestHeaderChecks(port, target) {
   const requests = [
@@ -487,7 +495,7 @@ async function tunnelCheck(port) {
 // A BACKEND_URL that is no URL: each request gets the 503, an upgrade is closed.
 async function invalidUrlCheck() {
   process.env.BACKEND_URL = ':::';
-  const { server } = await loadFrontApi();
+  const server = await loadServer();
   const port = await listen(server);
   for (const [method, framing, body] of [
     ['GET', [], ''],
@@ -509,7 +517,7 @@ async function main() {
   process.env.BACKEND_URL = 'http://127.0.0.1:' + upstreamPort;
   process.env.WALLET_API_URL = process.env.BACKEND_URL;
   delete process.env.SQL_HOST;
-  const { server } = await loadFrontApi();
+  const server = await loadServer();
   const port = await listen(server);
 
   for (const target of Object.keys(PATHS)) {
