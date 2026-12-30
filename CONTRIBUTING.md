@@ -424,10 +424,22 @@ DFXswiss/app, which has its rows. A new heavy suite is a new run in
 `test/ci-start-rule.test.js` fails when a heavy check returns: every job of
 every workflow must be in its lists of light, canceller, control and deploy
 jobs, whatever starts it, and no listed job, no script of `test/` and no npm
-script of a `package.json` may start a heavy run. It reads their commands and
-those of the shell files they call, at any depth, also a start from another
-folder, without the file ending or over two lines; a start inside a file of
-another kind is for the review to find.
+script of any `package.json` may start a heavy run. It reads their commands and
+those of the shell files they call, wherever these are in the repository and at
+any depth. It finds a start from another folder, without the file ending, over
+two lines, by a path like `heavy-runs/./run.js`, through a variable that the
+command or the `env` of its workflow, job or step sets, and by `node --test`
+with a folder, a glob or no file at all. A command that names the tool counts as
+a start, and so does a variable that holds it, unless the name stands in a
+condition (`test`, `[`, `[[`), which starts nothing.
+
+It does not follow these, so the review has to find them: a start inside a file
+of another kind (a JavaScript file, a `Makefile`, an action), a path or a file
+name that comes from an array, a parameter, `$GITHUB_ENV` or the output of
+another command, a variable a shell file gets from its caller, the folder a
+shell file is called from (it is read as if it started in the root), a copy of
+the tool or of a heavy test under another name, and what lies in a folder named
+`node_modules`, `dist`, `build-test` or `coverage`.
 
 The workflows follow one pattern. A light workflow triggers on `push` to
 exactly `develop`, `staging` and `main`, on `workflow_dispatch` with the

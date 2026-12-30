@@ -17,11 +17,11 @@ starts, including the runs of the release pull request it opens or updates. The
 No measured push is over budget, so no trigger changed. Staging is partial until the held runs of the release pull
 request into `main` are approved. The release pull request into `main` also runs `release gate verdict` of
 [release-gate-main.yml](../.github/workflows/release-gate-main.yml) (stage 3 of the release, CONTRIBUTING.md), which
-has no sample yet: it checks out nothing and does not wait, also while the gate is pending (job limit 3
-minutes). Measure the staging push again with it. Main is unknown until `core publish` runs on its first push to `main`. A pull request
-into `develop` runs `test` only after Review 1 (131 and 156 s for the two dispatches on
-[#82](https://github.com/DFXswiss/front-api/pull/82)). A head that meets the CI start rule but has no `test` run since
-its Review 1 record is a blocker, not evidence (open for [#98](https://github.com/DFXswiss/front-api/pull/98)).
+has no sample yet: it checks out nothing and does not wait (job limit 3 minutes). Measure the staging push again with
+it. Main is unknown until `core publish` runs on its first push to `main`. A pull request into `develop` runs `test`
+only after Review 1 (131 and 156 s for the two dispatches on [#82](https://github.com/DFXswiss/front-api/pull/82)). A
+head that meets the CI start rule but has no `test` run since its Review 1 record is a blocker, not evidence (open for
+[#98](https://github.com/DFXswiss/front-api/pull/98)).
 The push run tests the pushed commit and the release pull request tests its merge, so both stay.
 
 `test/ci-workflows.test.js` fails when the set of workflows a push starts changes; measure again then.
