@@ -148,14 +148,16 @@ CREATE TABLE country (
   "taxTinEntity" VARCHAR(256) NOT NULL DEFAULT 'Required' CHECK ("taxTinEntity" IN ('Required', 'Optional', 'NotIssued')),
   "taxTinFormat" VARCHAR(256),
   "taxTinFormatDescription" VARCHAR(256),
+  "carfEnable" BOOLEAN NOT NULL DEFAULT false,
+  "carfReciprocal" BOOLEAN,
   "internalNote" VARCHAR(256)
 );
 INSERT INTO language (symbol, name, "foreignName", enable) VALUES
   ('EN', 'English', 'English', true), ('DE', 'German', 'Deutsch', true), ('FR', 'French', 'Français', false);
-INSERT INTO country (symbol, symbol3, name, "foreignName", "dfxEnable", "checkoutEnable", "realunitResidence", "realunitIpEnable", "internalNote") VALUES
-  ('CH', 'CHE', 'Switzerland', 'Schweiz', true, true, 'Switzerland', true, 'x'),
-  ('DE', 'DEU', 'Germany', NULL, false, true, 'Other', NULL, 'y'),
-  ('LI', 'LIE', 'Liechtenstein', 'Liechtenstein', true, false, 'Other', false, 'z');
+INSERT INTO country (symbol, symbol3, name, "foreignName", "dfxEnable", "checkoutEnable", "realunitResidence", "realunitIpEnable", "carfEnable", "carfReciprocal", "internalNote") VALUES
+  ('CH', 'CHE', 'Switzerland', 'Schweiz', true, true, 'Switzerland', true, false, NULL, 'x'),
+  ('DE', 'DEU', 'Germany', NULL, false, true, 'Other', NULL, true, false, 'y'),
+  ('LI', 'LIE', 'Liechtenstein', 'Liechtenstein', true, false, 'Other', false, true, true, 'z');
 -- An update writes a new row version at the end of the table: the rows are
 -- no longer in id order, like on a long-lived database.
 UPDATE country SET "foreignName" = 'Svizzera' WHERE id = 1;
@@ -204,6 +206,8 @@ async function main() {
     if (got.status !== 200 || got.headers['x-front-api'] !== 'db') fail('country from Postgres: ' + got.status);
     if (got.body !== expectedCountry) fail('country body differs:\n' + got.body + '\n' + expectedCountry);
     if (JSON.parse(got.body).map((c) => c.id).join(',') !== countryIds.join(',')) fail('row order must be the unordered scan order');
+    const carf = JSON.parse(got.body).map((c) => [c.symbol, c.carfEnable, c.carfReciprocal].join(' ')).sort();
+    if (carf.join(',') !== 'CH false ,DE true false,LI true true') fail('CARF settings: ' + carf);
     if (got.body.includes('internalNote') || got.body.includes('"created"')) fail('unselected columns must not reach the body');
     got = await request(port, 'GET', '/v1/language');
     if (got.status !== 200 || got.body !== expectedLanguage) fail('language body differs:\n' + got.body + '\n' + expectedLanguage);
