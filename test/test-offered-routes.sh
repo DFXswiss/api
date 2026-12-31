@@ -88,7 +88,7 @@ for command in 'node scripts/live-tests/check.js' 'node test/offered-routes.test
 done
 if out=$(node "$dev_only/scripts/live-tests/check.js" --release); then fail "live_tests: a release must fail for a row with only a DEV time"; fi
 grep -Fq 'greenSince.prd missing' <<<"$out" || fail "live_tests: the release must name the missing PRD time: $out"
-for doc in "$review""$repo_root/README.md" "$repo_root/docs/target.md" "$catalog"; do
+for doc in "$review" "$repo_root/README.md" "$repo_root/docs/target.md" "$catalog"; do
   grep -Fq '#live-test-before-an-endpoint-moves-here' "$doc" || fail "live_tests: $(basename "$doc") must link to the section on the live test"
 done
 for heading in '## PR Completeness' '## Testing' '## Test and review protocol (A38)'; do
