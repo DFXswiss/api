@@ -159,10 +159,15 @@ function withValues(command) {
 // stays.
 const CONDITION =
   /(^|[\n;&|(!{]|(?<![\w-])(?:if|elif|while|until|then|else|do)(?=\s))\s*(?:\[\[\s[^\n(`]*?\s\]\]|\[\s[^\n;&|(`]*?\s\]|test\s[^\n;&|()`]*)/g;
+// The root of the repository as a GitHub expression, whose spaces would split a
+// path into words, and as the variable of the runner at the end of a word.
+const WORKSPACE_EXPRESSION = /\$\{\{\s*github\.workspace\s*\}\}/gi;
+const WORKSPACE = /\$(?:GITHUB_WORKSPACE|\{GITHUB_WORKSPACE\})\/?$/;
 // A command as the shell reads it: a backslash at the end of a line joins it with
-// the next one, quotes are no part of a word, and a/./b and a//b are a/b.
+// the next one, the workspace expression is the variable of the runner, quotes are
+// no part of a word, and a/./b and a//b are a/b.
 const asShellReads = (command) =>
-  withValues(command.replace(/\\\r?\n/g, ''))
+  withValues(command.replace(/\\\r?\n/g, '').replace(WORKSPACE_EXPRESSION, () => '${GITHUB_WORKSPACE}'))
     .replace(/[\\'"]/g, '')
     .replace(/\/(?:\.?\/)*(?:\.(?=[\s;&|)]|$))?/g, '/')
     .replace(CONDITION, '$1 true');
@@ -192,7 +197,8 @@ function findsHeavyTest(text, folder) {
     const node = words.findIndex((word) => /(^|\/)node$/.test(word));
     if (node < 0 || !words.includes('--test', node)) continue;
     const named = words.slice(node + 1).filter((word) => !word.startsWith('-'));
-    const places = named.filter((word) => word.replace(UNKNOWN, '')).map((word) => placeOf(at, word));
+    // A variable alone can hold any file, but the workspace is the root itself.
+    const places = named.filter((word) => word.replace(UNKNOWN, '') || WORKSPACE.test(word)).map((word) => placeOf(at, word));
     if (!named.some((word) => /[/.*$]/.test(word))) places.push(at);
     if (places.some(holdsHeavyTest)) return true;
   }
@@ -1591,6 +1597,10 @@ const MUTATIONS = [
   { id: 'heavy-run-on-two-lines', file: 'test.yml', from: '      - run: bash test/test-server.sh\n', to: "      - run: bash test/test-server.sh\n      - run: |\n          cd scripts/heavy-runs\n          node run.js 'db routes pg'\n", rule: 'k' },
   { id: 'heavy-run-by-folder', file: 'test.yml', from: "      - run: bash test/test-server.sh\n", to: "      - run: bash test/test-server.sh\n      - run: node --test test/\n", rule: 'k' },
   { id: 'heavy-run-by-glob', file: 'test.yml', from: "      - run: bash test/test-server.sh\n", to: "      - run: bash test/test-server.sh\n      - run: node --test test/*.test.js\n", rule: 'k' },
+  { id: 'heavy-run-by-workspace-glob', file: 'test.yml', from: "      - run: bash test/test-server.sh\n", to: "      - run: bash test/test-server.sh\n      - run: node --test \"${{ github.workspace }}/test/*.test.js\"\n", rule: 'k' },
+  { id: 'heavy-run-from-workspace-env', file: 'test.yml', from: "      - run: bash test/test-server.sh\n", to: "      - run: bash test/test-server.sh\n      - run: node --test \"$ROOT/test/*.test.js\"\n        env:\n          ROOT: ${{ github.workspace }}\n", rule: 'k' },
+  { id: 'heavy-run-in-workspace-directory', file: 'test.yml', from: "      - run: bash test/test-server.sh\n", to: "      - run: bash test/test-server.sh\n      - run: node --test\n        working-directory: ${{ github.workspace }}/test\n", rule: 'k' },
+  { id: 'light-tests-by-workspace-glob-allowed', file: 'test.yml', from: "      - run: bash test/test-server.sh\n", to: "      - run: bash test/test-server.sh\n      - run: node --test \"${{ github.workspace }}/scripts/heavy-runs/*.test.js\"\n", allowed: true },
   { id: 'heavy-run-with-dot-folder', file: 'test.yml', from: "      - run: bash test/test-server.sh\n", to: "      - run: bash test/test-server.sh\n      - run: node scripts/heavy-runs/./run.js 'db routes pg'\n", rule: 'k' },
   { id: 'heavy-run-from-step-env', file: 'test.yml', from: "      - run: bash test/test-server.sh\n", to: "      - run: bash test/test-server.sh\n      - run: node \"$TOOL\" 'db routes pg'\n        env:\n          TOOL: scripts/heavy-runs/run.js\n", rule: 'k' },
   { id: 'heavy-run-name-from-step-env', file: 'test.yml', from: "      - run: bash test/test-server.sh\n", to: "      - run: bash test/test-server.sh\n      - run: node scripts/heavy-runs/${{ env.TOOL }} 'db routes pg'\n        env:\n          TOOL: run.js\n", rule: 'k' },
@@ -2213,6 +2223,21 @@ const HEAVY_COMMAND_CASES = [
   ['cd packages/core && node --test "build-test/test/**/*.test.js"', false],
   ['cd scripts/heavy-runs && node --test *.test.js', false],
   ['for file in scripts/heavy-runs/*.test.js; do node --test "$file"; done', false],
+  // the same from the workspace of GitHub, as an expression and as a variable
+  ['node --test "${{ github.workspace }}/test/*.test.js"', true],
+  ['node --test ${{github.workspace}}/test/', true],
+  ['node --test "${{ github.workspace }}"', true],
+  ['cd "${{ github.workspace }}" && node --test', true],
+  ['cd packages/core && node --test "${{ github.workspace }}/test/"', true],
+  ['root="${{ github.workspace }}"\nnode --test "$root/test/*.test.js"', true],
+  ['node --test "$GITHUB_WORKSPACE/test/*.test.js"', true],
+  ['node --test "${GITHUB_WORKSPACE}/test/*.test.js"', true],
+  ['node --test "$GITHUB_WORKSPACE"', true],
+  ['cd packages/core && node --test "${GITHUB_WORKSPACE}/"', true],
+  ['node --test "${{ github.workspace }}/scripts/heavy-runs/*.test.js"', false],
+  ['node --test "${{ github.workspace }}/test/server.test.js"', false],
+  ['cd "${{ github.workspace }}/packages/core" && node --test', false],
+  ['cd "$GITHUB_WORKSPACE/packages/core" && node --test', false],
   // a path written in another way, and a part of it in a variable
   ['node scripts/heavy-runs/./run.js', true],
   ['node scripts//heavy-runs/.//./run.js', true],
