@@ -59,7 +59,36 @@ bash "$repo_root/test/run-test.sh" 'ok offered-routes.json' node "$repo_root/tes
 node --test "$repo_root/scripts/live-tests/check.test.js" || fail "live_tests: the tests of scripts/live-tests failed"
 node "$repo_root/scripts/live-tests/check.js" || fail "live_tests: a row of offered-routes.json has no valid live test"
 [ "$(grep -Fxc '## Live test before an endpoint moves here' "$contrib")" = "1" ] || fail "live_tests: CONTRIBUTING must have the section on the live test exactly once"
-for doc in "$review" "$repo_root/README.md" "$repo_root/docs/target.md" "$catalog"; do
+# A row with only a valid DEV time may enter develop, so it turns nothing red
+# that the job test runs; only the release asks for PRD. Run every script of the
+# job that judges a liveTest on a copy whose first row has such a live test.
+dev_only=$(mktemp -d)
+trap 'rm -rf "$dev_only"' EXIT
+cp -R "$repo_root/.github" "$repo_root/scripts" "$repo_root/test" "$catalog" "$dev_only"
+ln -s "$repo_root/dist" "$repo_root/node_modules" "$dev_only"
+ROOT=$dev_only node -e '
+  const fs = require("fs");
+  const root = process.env.ROOT;
+  const edit = (file, change) => {
+    const text = fs.readFileSync(`${root}/${file}`, "utf8");
+    fs.writeFileSync(`${root}/${file}`, change(text));
+  };
+  const { GAP_ROWS, rowName } = require(`${root}/scripts/live-tests/check.js`);
+  const catalog = JSON.parse(fs.readFileSync(`${root}/offered-routes.json`, "utf8"));
+  const [row] = catalog.routes;
+  const gaps = GAP_ROWS.filter((name) => name !== rowName(row));
+  const dev = `${new Date(Date.now() - 25 * 3600000).toISOString().slice(0, 19)}Z`;
+  row.liveTest = { repo: "DFXswiss/app", path: "e2e-stack/specs/shared/a.spec.ts", test: "a", greenSince: { dev } };
+  edit("offered-routes.json", () => JSON.stringify(catalog));
+  edit("scripts/live-tests/check.js", (text) => text.replace(/^const GAP_ROWS = \[[^\]]*\];$/m, () => `const GAP_ROWS = ${JSON.stringify(gaps)};`));
+  edit("test/offered-routes.test.js", (text) => text.replace(/^const GAP_COUNT = \d+;$/m, `const GAP_COUNT = ${gaps.length};`));
+' || fail "live_tests: the copy with a DEV time only could not be written"
+for command in 'node scripts/live-tests/check.js' 'node test/offered-routes.test.js' 'node --test scripts/heavy-runs/app-e2e.test.js' 'bash test/test-release-source-branch.sh'; do
+  out=$(cd "$dev_only" && $command 2>&1) || fail "live_tests: a row with only a DEV time must not turn '${command}' red: $out"
+done
+if out=$(node "$dev_only/scripts/live-tests/check.js" --release); then fail "live_tests: a release must fail for a row with only a DEV time"; fi
+grep -Fq 'greenSince.prd missing' <<<"$out" || fail "live_tests: the release must name the missing PRD time: $out"
+for doc in "$review""$repo_root/README.md" "$repo_root/docs/target.md" "$catalog"; do
   grep -Fq '#live-test-before-an-endpoint-moves-here' "$doc" || fail "live_tests: $(basename "$doc") must link to the section on the live test"
 done
 for heading in '## PR Completeness' '## Testing' '## Test and review protocol (A38)'; do

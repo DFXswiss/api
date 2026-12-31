@@ -135,12 +135,33 @@ app_repo() {
   git -C "$dir" add -- "$@"
   git -C "$dir" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false commit -q -m rows
 }
-# app_rows <name> [<git command that fails> [<root>]]: runs the step on that
-# repository, in this repository or in the copy of it at root.
+# The step also judges the live tests on PRD (scripts/live-tests/check.js). So
+# it runs on a copy of this repository's scripts with a catalog of its own: the
+# job test must not judge PRD on the real offered-routes.json.
+live_root=$app_work/live
+mkdir "$live_root"
+cp -R "$repo_root/scripts" "$live_root"
+# live_row <hours green on PRD, or none>: the catalog of the copy is one row, no
+# gap, green on DEV for 48 hours.
+live_row() {
+  LIVE_ROOT=$live_root PRD=$1 node -e '
+    const fs = require("fs");
+    const { LIVE_ROOT: root, PRD: prd } = process.env;
+    const at = (hours) => `${new Date(Date.now() - hours * 3600000).toISOString().slice(0, 19)}Z`;
+    const check = `${root}/scripts/live-tests/check.js`;
+    fs.writeFileSync(check, fs.readFileSync(check, "utf8").replace(/^const GAP_ROWS = \[[^\]]*\];$/m, "const GAP_ROWS = [];"));
+    const greenSince = { dev: at(48), ...(prd === "none" ? {} : { prd: at(Number(prd)) }) };
+    const liveTest = { repo: "DFXswiss/app", path: "e2e-stack/specs/shared/a.spec.ts", test: "a", greenSince };
+    const routes = [{ method: "GET", path: "/v1/new", match: "prefix", liveTest }];
+    fs.writeFileSync(`${root}/offered-routes.json`, JSON.stringify({ routes }));
+  ' || fail "live_tests: the catalog of the copy could not be written"
+}
+# app_rows <name> [<git command that fails>]: runs the step on that repository,
+# in the copy.
 app_shell=$(current_step "$app_step")
 app_rows() {
   (
-    cd "${3:-$repo_root}"
+    cd "$live_root"
     export BASE_REF=main BROKEN=${2:-none} TMPDIR=$app_work
     export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$app_work/$1.insteadOf"
     export GIT_CONFIG_VALUE_0=https://github.com/DFXswiss/app.git
@@ -151,6 +172,7 @@ app_repo folded "$app_csv" "$app_runs"
 app_repo entries "$app_csv" "$app_runs" "$app_entry"
 app_repo no-list "$app_runs" "$app_entry"
 app_repo no-runs "$app_csv" "$app_entry"
+live_row 25
 out=$(app_rows folded) || fail "app_e2e: a list without a tracked entry must be judged: $out"
 if out=$(app_rows entries); then fail "app_e2e: a red run in an entry must fail"; fi
 grep -Fxq -- '- e2e/a: red' <<<"$out" || fail "app_e2e: the entries must be read when Git tracks some: $out"
@@ -160,33 +182,16 @@ done
 for broken in clone ls-tree checkout; do
   if app_rows folded "$broken" >/dev/null; then fail "app_e2e: a failed git ${broken} must fail"; fi
 done
-# live_tests: the same step also judges the live tests on PRD
-# (scripts/live-tests/check.js). It runs on a copy of this repository's scripts
-# whose row /v1/asset has a live test instead of its gap.
-live_root=$app_work/live
-mkdir "$live_root"
-cp -R "$repo_root/scripts" "$repo_root/offered-routes.json" "$live_root"
-# live_step <hours green on PRD, or none>: gives the row its times and runs the step.
-live_step() {
-  LIVE_ROOT=$live_root PRD=$1 node -e '
-    const fs = require("fs");
-    const { LIVE_ROOT: root, PRD: prd } = process.env;
-    const at = (hours) => `${new Date(Date.now() - hours * 3600000).toISOString().slice(0, 19)}Z`;
-    const check = `${root}/scripts/live-tests/check.js`;
-    fs.writeFileSync(check, fs.readFileSync(check, "utf8").replace("  \x27GET /v1/asset prefix\x27,\n", ""));
-    const catalog = JSON.parse(fs.readFileSync(`${root}/offered-routes.json`, "utf8"));
-    const greenSince = { dev: at(48), ...(prd === "none" ? {} : { prd: at(Number(prd)) }) };
-    catalog.routes.find((row) => row.path === "/v1/asset").liveTest = { repo: "DFXswiss/app", path: "e2e-stack/specs/shared/a.spec.ts", test: "a", greenSince };
-    fs.writeFileSync(`${root}/offered-routes.json`, JSON.stringify(catalog));
-  ' || return 9
-  app_rows folded none "$live_root"
-}
-out=$(live_step 25) || fail "live_tests: 24 green hours on PRD must pass: $out"
+# live_tests: the same step on the times of the row on PRD. What the job test
+# asks of the row (the check without --release) passes each time.
+out=$(app_rows folded) || fail "live_tests: 24 green hours on PRD must pass: $out"
 grep -Fq '(DEV and PRD, for a release into main)' <<<"$out" || fail "live_tests: the step must judge PRD: $out"
-if out=$(live_step 23); then fail "live_tests: less than 24 green hours on PRD must fail"; fi
-grep -Fq 'GET /v1/asset prefix: green in prd for less than 24 hours' <<<"$out" || fail "live_tests: the step must name the young row: $out"
-if out=$(live_step none); then fail "live_tests: a live test without PRD must fail"; fi
-grep -Fq 'GET /v1/asset prefix: greenSince.prd missing' <<<"$out" || fail "live_tests: the step must name the row without PRD: $out"
+for case in '23|green in prd for less than 24 hours' 'none|greenSince.prd missing'; do
+  live_row "${case%%|*}"
+  out=$(node "$live_root/scripts/live-tests/check.js") || fail "live_tests: the check without --release must not judge PRD: $out"
+  if out=$(app_rows folded); then fail "live_tests: the step must fail: ${case#*|}"; fi
+  grep -Fq "GET /v1/new prefix: ${case#*|}" <<<"$out" || fail "live_tests: the step must say '${case#*|}': $out"
+done
 if grep -E '^[[:space:]]+(- )?["'"'"']?if["'"'"']?[[:space:]]*:' "$wf"; then
   fail "no_skip_if: YAML if: key would skip a required check"
 fi
