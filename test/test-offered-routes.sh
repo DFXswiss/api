@@ -11,7 +11,7 @@
 #   REVIEW.md has the offered-route E2E item           review_item
 #   pointer forms: default, branch, pullRequest; both refused  pointer_forms
 #   node test/offered-routes.test.js (1:1 + schema)    catalog_1to1
-#   liveTest of every row; PRD for a release into main  live_tests
+#   liveTest of every row, links to its one rule       live_tests
 #   docs/response-times.csv and the script that renews it  response_times
 set -euo pipefail
 
@@ -53,13 +53,18 @@ fi
 npm run build >/dev/null || fail "catalog_1to1: npm run build failed"
 bash "$repo_root/test/run-test.sh" 'ok offered-routes.json' node "$repo_root/test/offered-routes.test.js" || fail "catalog_1to1"
 
-# live_tests: the script reads offered-routes.json only. On the release pull
-# request into main it sees GITHUB_BASE_REF and asks for PRD as well.
+# live_tests: the script reads offered-routes.json only. Here it judges DEV;
+# Release source branch judges PRD (arm live_tests of
+# test/test-release-source-branch.sh).
 node --test "$repo_root/scripts/live-tests/check.test.js" || fail "live_tests: the tests of scripts/live-tests failed"
 node "$repo_root/scripts/live-tests/check.js" || fail "live_tests: a row of offered-routes.json has no valid live test"
 [ "$(grep -Fxc '## Live test before an endpoint moves here' "$contrib")" = "1" ] || fail "live_tests: CONTRIBUTING must have the section on the live test exactly once"
-for doc in "$contrib" "$review" "$repo_root/README.md" "$repo_root/docs/target.md" "$catalog"; do
+for doc in "$review" "$repo_root/README.md" "$repo_root/docs/target.md" "$catalog"; do
   grep -Fq '#live-test-before-an-endpoint-moves-here' "$doc" || fail "live_tests: $(basename "$doc") must link to the section on the live test"
+done
+for heading in '## PR Completeness' '## Testing' '## Test and review protocol (A38)'; do
+  section=$(HEADING=$heading awk '/^## / { on = ($0 == ENVIRON["HEADING"]) } on' "$contrib")
+  grep -Fq '(#live-test-before-an-endpoint-moves-here)' <<<"$section" || fail "live_tests: the section '${heading}' of CONTRIBUTING must link to the section on the live test"
 done
 
 # response_times: the script reads the routes from src/ and never writes another

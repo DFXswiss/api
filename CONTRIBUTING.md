@@ -766,7 +766,7 @@ exactly its head:
    `main`, as before); on a release into `main`, `Release source branch` also
    fails while a heavy test run of `test/heavy-runs.json` has no current
    result in the list of `docs/test-results.csv` and its entries (`node scripts/heavy-runs/check.js`), so
-   those runs are enforced by it, not by `release gate`; there `test` also
+   those runs are enforced by it, not by `release gate`; it also
    judges the live tests on PRD
    ([Live test before an endpoint moves here](#live-test-before-an-endpoint-moves-here));
 2. the rows of the full-stack E2E: on a release into `main`, `Release source
@@ -1291,11 +1291,18 @@ in UTC:
 ```
 
 `node scripts/live-tests/check.js` judges the field in `bash test/test-offered-routes.sh`, without network or secret.
-It fails for a row without the field or with a malformed one, and while `dev` is less than 24 hours old. In the job
-`test` of the release pull request into `main` it also fails while `prd` is missing or less than 24 hours old
-(`--release` asks for the same elsewhere). It judges the moment it runs, so a run that failed for the age alone is
-started again later. It sees no wider match by query string or `Authorization`, no feature switch and no red run; the
-review does ([REVIEW.md](REVIEW.md), item 11).
+It fails for a row without the field or with a malformed one, and while `dev` is less than 24 hours old. It judges the
+moment it runs, so a run that failed for the age alone is started again later.
+
+PRD is judged by `Release source branch` alone, and only on a pull request into `main`: its step on the full-stack E2E
+of DFXswiss/app calls `node scripts/heavy-runs/app-e2e.js`, which also runs the check with `--release` and then fails
+while `prd` is missing or less than 24 hours old. A green `test` says nothing about PRD. When `Release source branch`
+runs on the release pull request, and that no branch requires it today, says "CI runs"; until it is required, whoever
+merges makes sure that it ran on the head and passed.
+
+The check does not see a match widened by a query string or `Authorization`, a feature switch that is turned on, or a
+red run in the monitoring; the review does ([REVIEW.md](REVIEW.md), item 11). It does not see either that the upstream
+newly lists a nested path in its swagger snapshot, which this process then answers without a pull request here.
 
 **Gaps.** The rows of `GAP_ROWS` in `scripts/live-tests/check.js` are answered here without a live test that meets this
 rule. Such a row has `"gap": true` and a `note` that says what is missing. A gap allows no switch: a wider match needs

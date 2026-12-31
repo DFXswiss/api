@@ -16,6 +16,7 @@
 #   response times checked on main release only      response_times
 #   heavy test runs checked on main release only     heavy_runs
 #   E2E rows of the app checked on main release only app_e2e
+#   live tests on PRD checked on main release only   live_tests
 #   mismatch exits 1                                 fail_closed
 #   runs-on ubuntu-latest                            runner
 #   no YAML if: key (skipped required check = pass)  no_skip_if
@@ -134,11 +135,12 @@ app_repo() {
   git -C "$dir" add -- "$@"
   git -C "$dir" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false commit -q -m rows
 }
-# app_rows <name> [<git command that fails>]: runs the step on that repository.
+# app_rows <name> [<git command that fails> [<root>]]: runs the step on that
+# repository, in this repository or in the copy of it at root.
 app_shell=$(current_step "$app_step")
 app_rows() {
   (
-    cd "$repo_root"
+    cd "${3:-$repo_root}"
     export BASE_REF=main BROKEN=${2:-none} TMPDIR=$app_work
     export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$app_work/$1.insteadOf"
     export GIT_CONFIG_VALUE_0=https://github.com/DFXswiss/app.git
@@ -158,6 +160,33 @@ done
 for broken in clone ls-tree checkout; do
   if app_rows folded "$broken" >/dev/null; then fail "app_e2e: a failed git ${broken} must fail"; fi
 done
+# live_tests: the same step also judges the live tests on PRD
+# (scripts/live-tests/check.js). It runs on a copy of this repository's scripts
+# whose row /v1/asset has a live test instead of its gap.
+live_root=$app_work/live
+mkdir "$live_root"
+cp -R "$repo_root/scripts" "$repo_root/offered-routes.json" "$live_root"
+# live_step <hours green on PRD, or none>: gives the row its times and runs the step.
+live_step() {
+  LIVE_ROOT=$live_root PRD=$1 node -e '
+    const fs = require("fs");
+    const { LIVE_ROOT: root, PRD: prd } = process.env;
+    const at = (hours) => `${new Date(Date.now() - hours * 3600000).toISOString().slice(0, 19)}Z`;
+    const check = `${root}/scripts/live-tests/check.js`;
+    fs.writeFileSync(check, fs.readFileSync(check, "utf8").replace("  \x27GET /v1/asset prefix\x27,\n", ""));
+    const catalog = JSON.parse(fs.readFileSync(`${root}/offered-routes.json`, "utf8"));
+    const greenSince = { dev: at(48), ...(prd === "none" ? {} : { prd: at(Number(prd)) }) };
+    catalog.routes.find((row) => row.path === "/v1/asset").liveTest = { repo: "DFXswiss/app", path: "e2e-stack/specs/shared/a.spec.ts", test: "a", greenSince };
+    fs.writeFileSync(`${root}/offered-routes.json`, JSON.stringify(catalog));
+  ' || return 9
+  app_rows folded none "$live_root"
+}
+out=$(live_step 25) || fail "live_tests: 24 green hours on PRD must pass: $out"
+grep -Fq '(DEV and PRD, for a release into main)' <<<"$out" || fail "live_tests: the step must judge PRD: $out"
+if out=$(live_step 23); then fail "live_tests: less than 24 green hours on PRD must fail"; fi
+grep -Fq 'GET /v1/asset prefix: green in prd for less than 24 hours' <<<"$out" || fail "live_tests: the step must name the young row: $out"
+if out=$(live_step none); then fail "live_tests: a live test without PRD must fail"; fi
+grep -Fq 'GET /v1/asset prefix: greenSince.prd missing' <<<"$out" || fail "live_tests: the step must name the row without PRD: $out"
 if grep -E '^[[:space:]]+(- )?["'"'"']?if["'"'"']?[[:space:]]*:' "$wf"; then
   fail "no_skip_if: YAML if: key would skip a required check"
 fi

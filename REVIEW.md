@@ -191,6 +191,9 @@ do not cover it. The reviewer
 - reads the proof in the pull request (first and last green run, number of
   runs, none red) and compares it with `greenSince`; fail without a proof, or
   when its last run is not a recent one;
+- opens, for a release into `main`, the `Release source branch` run of its head:
+  it passed, and its log has the line on the live tests with `DEV and PRD`; a
+  green `test` does not judge PRD;
 - checks for an environment where the switch already runs that the test asserts
   `x-front-api`;
 - fails a switch whose row stays a gap, a row added to `GAP_ROWS` or

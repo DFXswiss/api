@@ -13,10 +13,14 @@
  *
  * The nightly measuring run of agent.dfx.swiss renews the rows on `develop` of DFXswiss/app with `develop` of the other
  * repositories. So a green row says that this stack passed within 72 hours, not that the head of a release was in it.
+ *
+ * Only `Release source branch` calls this file, and only for a release into main. So the command also judges there what
+ * that release needs from the live tests of DFXswiss/app: 24 green hours on PRD (scripts/live-tests/check.js --release).
  */
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { main: judgeLiveTests } = require('../live-tests/check');
 const { judgeAge } = require('./check');
 const { TESTS, brokenIn, readList } = require('./entries');
 const { ignoreText, ignoresOf, partsOf, rowProblems } = require('./run');
@@ -79,6 +83,11 @@ function main(args, { log = console.log, now = Date.now() } = {}) {
   }
 }
 
-module.exports = { main };
+// Both judgements of a release into main. Each reports, and the worse exit code counts.
+function release(args, options) {
+  return Math.max(main(args, options), judgeLiveTests(['--release'], options));
+}
 
-if (require.main === module) process.exitCode = main(process.argv.slice(2));
+module.exports = { main, release };
+
+if (require.main === module) process.exitCode = release(process.argv.slice(2));

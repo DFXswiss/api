@@ -13,7 +13,8 @@
  *
  *   node scripts/live-tests/check.js [--release]     exit 0 passed, 1 a problem
  *
- * `--release` asks for Production as well. On the release pull request into main that holds without the option.
+ * `--release` asks for PRD as well. `Release source branch` does so for a release into main, through
+ * scripts/heavy-runs/app-e2e.js.
  */
 
 const fs = require('node:fs');
@@ -82,6 +83,7 @@ function liveTestProblem(name, liveTest, { now, release, gapRows }) {
     return 'path must be a spec file in e2e-stack/specs/shared/';
   }
   if (!isText(liveTest.test)) return 'test must be the title of the test';
+  if ('note' in liveTest && !isText(liveTest.note)) return 'note must be a text or absent';
   const { greenSince } = liveTest;
   if (!isObject(greenSince)) return 'greenSince missing';
   if (greenSince.dev === undefined) return 'greenSince.dev missing';
@@ -108,15 +110,12 @@ function liveTestProblems(routes, { now = Date.now(), release = false, gapRows =
   return problems;
 }
 
-// GitHub names the event and, on a pull request, its base branch.
-const isReleaseIntoMain = (env) => env.GITHUB_EVENT_NAME === 'pull_request' && env.GITHUB_BASE_REF === 'main';
-
-function main(args, { env = process.env, file = CATALOG, gapRows = GAP_ROWS, log = console.log, now = Date.now() } = {}) {
+function main(args, { file = CATALOG, gapRows = GAP_ROWS, log = console.log, now = Date.now() } = {}) {
   if (args.some((arg) => arg !== '--release')) {
     log('usage: check.js [--release]');
     return 1;
   }
-  const release = args.includes('--release') || isReleaseIntoMain(env);
+  const release = args.includes('--release');
   const { routes } = JSON.parse(fs.readFileSync(file, 'utf8'));
   const problems = liveTestProblems(routes, { now, release, gapRows });
   const scope = release ? 'DEV and PRD, for a release into main' : 'DEV';
@@ -125,6 +124,6 @@ function main(args, { env = process.env, file = CATALOG, gapRows = GAP_ROWS, log
   return problems.length ? 1 : 0;
 }
 
-module.exports = { GAP_ROWS, MIN_GREEN_HOURS, isReleaseIntoMain, liveTestProblems, main, rowName };
+module.exports = { GAP_ROWS, MIN_GREEN_HOURS, liveTestProblems, main, rowName };
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

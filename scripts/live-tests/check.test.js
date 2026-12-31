@@ -5,14 +5,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { MIN_GREEN_HOURS, isReleaseIntoMain, liveTestProblems, main, rowName } = require('./check');
+const { MIN_GREEN_HOURS, liveTestProblems, main, rowName } = require('./check');
 
 const NOW = Date.parse('2026-01-31T12:00:00Z');
 const HOUR = 3_600_000;
 const at = (hours) => `${new Date(NOW + hours * HOUR).toISOString().slice(0, 19)}Z`;
 const OLD = at(-MIN_GREEN_HOURS);
 const YOUNG = at(-MIN_GREEN_HOURS + 1);
-const RELEASE = { GITHUB_EVENT_NAME: 'pull_request', GITHUB_BASE_REF: 'main' };
 
 const live = (greenSince = { dev: OLD, prd: OLD }, more = {}) => ({
   repo: 'DFXswiss/app',
@@ -33,7 +32,7 @@ function run(t, rows, options = {}) {
   fs.writeFileSync(file, JSON.stringify({ routes: rows }));
   const lines = [];
   const { args = [], ...rest } = options;
-  const code = main(args, { env: {}, file, gapRows: [], log: (line) => lines.push(line), now: NOW, ...rest });
+  const code = main(args, { file, gapRows: [], log: (line) => lines.push(line), now: NOW, ...rest });
   return { code, text: lines.join('\n') };
 }
 
@@ -60,6 +59,10 @@ test('a malformed liveTest fails and names what is wrong', () => {
     [live(undefined, { path: undefined }), /path must be a spec file/],
     [live(undefined, { test: ' ' }), /title of the test/],
     [live(undefined, { test: undefined }), /title of the test/],
+    [live(undefined, { note: '' }), /note must be a text or absent/],
+    [live(undefined, { note: ' ' }), /note must be a text or absent/],
+    [live(undefined, { note: 1 }), /note must be a text or absent/],
+    [live(undefined, { note: null }), /note must be a text or absent/],
     [live(undefined, { pullRequest: 1 }), /unknown key pullRequest/],
     [live(undefined, { branch: 'x' }), /unknown key branch/],
     [live(null), /greenSince missing/],
@@ -121,27 +124,14 @@ test('a row that got its live test, or is gone, has to leave the list', () => {
   assert.deepEqual(liveTestProblems([], { now: NOW, gapRows }), expected);
 });
 
-test('only a pull request into main is the release into main', () => {
-  assert.equal(isReleaseIntoMain(RELEASE), true);
-  for (const env of [
-    {},
-    { ...RELEASE, GITHUB_BASE_REF: 'staging' },
-    { ...RELEASE, GITHUB_EVENT_NAME: 'push' },
-    { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_BASE_REF: '' },
-  ]) {
-    assert.equal(isReleaseIntoMain(env), false, JSON.stringify(env));
-  }
-});
-
-test('the command asks for PRD on the release pull request into main or with --release', (t) => {
+test('the command asks for PRD only with --release', (t) => {
   const rows = [row(live({ dev: OLD }))];
   assert.deepEqual(run(t, rows), { code: 0, text: '0 problems with the live tests of 1 rows (DEV); 0 gaps' });
-  for (const options of [{ env: RELEASE }, { args: ['--release'] }]) {
-    const { code, text } = run(t, rows, options);
-    assert.equal(code, 1);
-    assert.match(text, /greenSince\.prd missing/);
-    assert.equal(run(t, [row(live())], options).code, 0);
-  }
+  const args = ['--release'];
+  const { code, text } = run(t, rows, { args });
+  assert.equal(code, 1);
+  assert.match(text, /\(DEV and PRD, for a release into main\)[^]*greenSince\.prd missing/);
+  assert.equal(run(t, [row(live())], { args }).code, 0);
 });
 
 test('the command fails for a new row without liveTest, for a new gap and for an unknown option', (t) => {
