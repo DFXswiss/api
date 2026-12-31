@@ -139,10 +139,11 @@ order of a person that the pull request names.
 If cache, 503 body, `x-front-api`, or self-answered paths change:
 it is said in the PR body, a pin is present, and the swagger allowlist matches.
 
-## 11. Usage catalog and frontend E2E
+## 11. Usage catalog, frontend E2E and live test
 
 [offered-routes.json](offered-routes.json) lists every path this process
-answers itself. Each row has `usedIn` and `e2e`. A pointer is either a
+answers itself. Each row has `usedIn`, `e2e` and `liveTest` (below). A pointer
+of `usedIn` or `e2e` is either a
 public repo + file (`repo` + `path` on the default branch, `repo` +
 `branch` + `path`, or `repo` + `pullRequest` + `path` for the head of that
 pull request, also from a fork; never both `branch` and `pullRequest`), or
@@ -171,6 +172,29 @@ enough to merge.
 - Unchanged catalog rows this pull request does not touch: a weak or
   unidentified E2E is still reported; deferring it needs a written grant
   on the pull request.
+
+**Live test.** The rule is
+[Live test before an endpoint moves here](CONTRIBUTING.md#live-test-before-an-endpoint-moves-here)
+in CONTRIBUTING.md. Decide first whether the diff is a switch in its sense;
+the CI does not see a match widened by a query string or `Authorization`, nor
+a line of `config/features/*.json` that turns such an answer on. For a switch
+a missing, red or too young live test is a merge blocker, and the grants above
+do not cover it. The reviewer
+
+- opens the spec file `liveTest` names on the default branch of DFXswiss/app
+  and finds the test by its title: it walks a flow of the app that uses this
+  endpoint in the way the switch takes over, and asserts the status and the
+  content of the endpoint's answer; fail if it only opens a page or ends at
+  the login;
+- opens `e2e-stack/test-environments.json` there: the file is `true` for `dev`,
+  and for a release into `main` or a new `prd` time also for `prd`;
+- reads the proof in the pull request (first and last green run, number of
+  runs, none red) and compares it with `greenSince`; fail without a proof, or
+  when its last run is not a recent one;
+- checks for an environment where the switch already runs that the test asserts
+  `x-front-api`;
+- fails a switch whose row stays a gap, a row added to `GAP_ROWS` or
+  `FIRST_GAP_ROWS`, a raised `GAP_COUNT`, and a gap whose note is not true.
 
 Any fail on this item keeps the pull request as a draft or on changes
 requested. There is no "follow-up E2E" for a new or changed offered

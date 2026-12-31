@@ -138,7 +138,7 @@ first (it installs `c8` and `typescript`); `npm start` and the scripts that
 need `dist/` build it. Where this file says `server.js` behaviour, it means the
 behaviour of the process in `src/`.
 
-The 100% coverage gate applies to all production TypeScript in `src/`. c8 measures the compiled `dist/**/*.js` and reports it against `src/` through the source maps. The `scripts/` directory contains local start helpers, the script that renews `docs/response-times.csv` (its tests run in `bash test/test-offered-routes.sh`) and the scripts that start one heavy test run and enter its result (their tests run in `bash test/test-a38-guard.sh`) and is not copied into the Docker image, so c8 excludes `scripts/**`. The root gate also excludes `packages/**`: packages/core has its own 100% gate on its TypeScript sources (`packages/core/.c8rc.json`, run by `test/core-suite.sh` inside `bash test/test-server.sh`), and it is not copied into the Docker image either. Production code in `src/` must not be excluded, and production code must not be listed in `--exclude`.
+The 100% coverage gate applies to all production TypeScript in `src/`. c8 measures the compiled `dist/**/*.js` and reports it against `src/` through the source maps. The `scripts/` directory contains local start helpers, the script that renews `docs/response-times.csv` (its tests run in `bash test/test-offered-routes.sh`), the check of the live tests (`scripts/live-tests/`, its tests run there too) and the scripts that start one heavy test run and enter its result (their tests run in `bash test/test-a38-guard.sh`) and is not copied into the Docker image, so c8 excludes `scripts/**`. The root gate also excludes `packages/**`: packages/core has its own 100% gate on its TypeScript sources (`packages/core/.c8rc.json`, run by `test/core-suite.sh` inside `bash test/test-server.sh`), and it is not copied into the Docker image either. Production code in `src/` must not be excluded, and production code must not be listed in `--exclude`.
 
 The complete c8 exclude list is:
 
@@ -153,8 +153,9 @@ of the database routes, `test/shadow/compare-master-data.js`): like
 The required suite is the GitHub Actions job `test`. It runs `npm ci`, then
 `bash test/test-server.sh` (behaviour pins **and** the 100% coverage gate),
 `bash test/test-offered-routes.sh` (usage catalog vs the served-path
-allowlist, and the tests of `scripts/response-times/`, which also fail when
-`docs/response-times.csv` lacks an endpoint of the code),
+allowlist, the field `liveTest` of every row, and the tests of
+`scripts/response-times/`, which also fail when `docs/response-times.csv`
+lacks an endpoint of the code),
 `bash test/test-release-source-branch.sh`,
 `bash test/test-release-ancestry.sh` (the cases of
 `scripts/release-ancestry.sh` on synthetic histories),
@@ -765,7 +766,9 @@ exactly its head:
    `main`, as before); on a release into `main`, `Release source branch` also
    fails while a heavy test run of `test/heavy-runs.json` has no current
    result in the list of `docs/test-results.csv` and its entries (`node scripts/heavy-runs/check.js`), so
-   those runs are enforced by it, not by `release gate`;
+   those runs are enforced by it, not by `release gate`; there `test` also
+   judges the live tests on PRD
+   ([Live test before an endpoint moves here](#live-test-before-an-endpoint-moves-here));
 2. the rows of the full-stack E2E: on a release into `main`, `Release source
    branch` also reads the rows of the runs `e2e/…` of the public app
    repository from its `develop` (`node scripts/heavy-runs/app-e2e.js`) and
@@ -1067,6 +1070,8 @@ When applicable, every pull request must include:
    branch lives in a fork); `branch` and `pullRequest` exclude each other,
    and `test/offered-routes.test.js` refuses any other form. An `unidentified` row is catalog-complete for CI and is
    **not** a grant to change that path. Private repositories are not named.
+   The row also has the field `liveTest`:
+   [Live test before an endpoint moves here](#live-test-before-an-endpoint-moves-here).
 5. **A note in the PR body** when the outward behaviour of this layer changes
    (cache, 503 bodies, `x-front-api`, which paths are answered here versus
    forwarded). Do not name private repositories. Do not name unknown routes.
@@ -1246,6 +1251,58 @@ this repository is [docs/response-time-rule.md](docs/response-time-rule.md). Loc
   DFXswiss/app, `docs/response-time-inventory.md`, and this process keeps its own share of the call within the maximum.
 - **Review:** REVIEW.md, section 13.
 
+## Live test before an endpoint moves here
+
+The live check runs the shared tests of DFXswiss/app
+([docs/test-environments.md](https://github.com/DFXswiss/app/blob/develop/docs/test-environments.md)) against the
+running systems around the clock, every few minutes. An endpoint is switched to this process only when one of these
+tests covers its use in the app. This section is the whole rule; every other text links to it.
+
+1. **What a switch is.** Every change after which this process itself answers a method and path it forwarded before.
+   A wider match of a route that is already listed is a switch too, for example with a query string or a non-empty
+   `Authorization`, and so is turning on a feature switch that has this effect.
+2. **What covers an endpoint.** The live test walks a real flow of the app that uses the endpoint and checks the status
+   and the content of the endpoint's answer. Once the switch runs in an environment, the test also checks there that
+   this process gave the answer: `x-front-api` is `local`, `hit` or `db`, a header a forwarded answer does not get here.
+   A page that merely opens, or a redirect to the login, covers nothing.
+3. **Before the merge into `develop`** the live test has been green on DEV for 24 hours without a break.
+4. **Before the release into `main`** it has been green on PRD for 24 hours without a break as well. That is possible
+   before the switch: the upstream HTTP backend still answers the endpoint there, and the test checks the same use.
+5. **After the switch** the live test keeps running, and its failure on PRD raises an alarm. As long as the endpoint is
+   answered here, nobody removes the test, switches it off or takes its checks out.
+6. **Proof.** The CI cannot read the monitoring. Someone who can read it therefore gives the proof in the pull request
+   that enters the time: for each environment the first and the last green run, the number of runs between them, and
+   that none of them was red.
+7. **Merge blocker.** A live test that is missing, red or green for less than 24 hours blocks the merge: on DEV the
+   merge into `develop`, on PRD the release into `main`. The rule comes on top of the frontend E2E ("Testing") and
+   replaces no part of it.
+
+**The field `liveTest`.** Every row of [offered-routes.json](offered-routes.json) has it. It names the spec file on the
+default branch of DFXswiss/app, the title of the test and, per environment, the first green run of the unbroken series
+in UTC:
+
+```json
+"liveTest": {
+  "repo": "DFXswiss/app",
+  "path": "e2e-stack/specs/shared/<file>.spec.ts",
+  "test": "<title of the test>",
+  "greenSince": { "dev": "2026-01-31T12:00:00Z", "prd": "2026-02-02T12:00:00Z" }
+}
+```
+
+`node scripts/live-tests/check.js` judges the field in `bash test/test-offered-routes.sh`, without network or secret.
+It fails for a row without the field or with a malformed one, and while `dev` is less than 24 hours old. In the job
+`test` of the release pull request into `main` it also fails while `prd` is missing or less than 24 hours old
+(`--release` asks for the same elsewhere). It judges the moment it runs, so a run that failed for the age alone is
+started again later. It sees no wider match by query string or `Authorization`, no feature switch and no red run; the
+review does ([REVIEW.md](REVIEW.md), item 11).
+
+**Gaps.** The rows of `GAP_ROWS` in `scripts/live-tests/check.js` are answered here without a live test that meets this
+rule. Such a row has `"gap": true` and a `note` that says what is missing. A gap allows no switch: a wider match needs
+the live test first. No row is added to `GAP_ROWS`, and a row leaves it for good: `test/offered-routes.test.js` pins its
+names and its length. A gap is closed in one pull request with the times of both environments, because the release into
+`main` needs both; it takes the row off `GAP_ROWS` and lowers `GAP_COUNT` in that test.
+
 ## Naming & code style
 
 - camelCase, American English, methods are verbs, positive boolean names.
@@ -1328,7 +1385,9 @@ enforces the catalog, not the foreign suite. A mocked API intercept that
 never reaches this process is not E2E of this layer. Nobody, neither a
 reviewer nor an AI agent, merges a change to an offered function until that
 E2E exists (on the default branch, a named branch or the head of a named pull
-request of the named public repo).
+request of the named public repo). Before an endpoint is switched to this
+process it also needs a live test
+([Live test before an endpoint moves here](#live-test-before-an-endpoint-moves-here)).
 
 `test/features.test.js` (arm `feature_config` of `test/test-server.sh`) pins
 the versioned feature configuration: one file per environment, exactly the

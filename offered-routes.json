@@ -1,6 +1,6 @@
 {
   "title": "Offered routes: usage and frontend E2E",
-  "rules": "Every path this process answers itself has a row. Exact rows list only their names and aliases; prefix rows cover the prefix itself and the nested paths this process can fill (known from a successfully loaded swagger snapshot, plus /v1/statistic/status); a nested path it cannot fill is otherwise forwarded to the upstream HTTP backend. A request without a non-empty Authorization and without a query string on a listed GET/HEAD path is answered locally (an empty or whitespace-only Authorization counts as absent); a miss is 503 not served, never forwarded. A request with a non-empty Authorization or a query string is not listed and goes to the upstream HTTP backend. usedIn is a public consumer repo+file, or unidentified:true with a note when no public call site is named. e2e is a frontend-inclusive E2E in a public repo, or unidentified:true when none is named. A pointer is repo+path on the repo's default branch, repo+branch+path on a branch of that repo, or repo+pullRequest+path at the head of that pull request (its head branch may live in a fork); branch and pullRequest exclude each other. This repo's CI checks fields only and does not run foreign suites. Private repositories are not named. Backend routes this process does not serve are not listed.",
+  "rules": "Every path this process answers itself has a row. Exact rows list only their names and aliases; prefix rows cover the prefix itself and the nested paths this process can fill (known from a successfully loaded swagger snapshot, plus /v1/statistic/status); a nested path it cannot fill is otherwise forwarded to the upstream HTTP backend. A request without a non-empty Authorization and without a query string on a listed GET/HEAD path is answered locally (an empty or whitespace-only Authorization counts as absent); a miss is 503 not served, never forwarded. A request with a non-empty Authorization or a query string is not listed and goes to the upstream HTTP backend. usedIn is a public consumer repo+file, or unidentified:true with a note when no public call site is named. e2e is a frontend-inclusive E2E in a public repo, or unidentified:true when none is named. A pointer is repo+path on the repo's default branch, repo+branch+path on a branch of that repo, or repo+pullRequest+path at the head of that pull request (its head branch may live in a fork); branch and pullRequest exclude each other. liveTest is the live test that checks the use of the endpoint around the clock, with the time since when it has been green on DEV and PRD, or a gap; the rule and the form: CONTRIBUTING.md#live-test-before-an-endpoint-moves-here. This repo's CI checks fields only and does not run foreign suites. Private repositories are not named. Backend routes this process does not serve are not listed.",
   "routes": [
     {
       "method": "GET",
@@ -17,7 +17,11 @@
           "unidentified": true,
           "note": "No frontend E2E named that asserts GET / of this process. This process answers GET / with 302 to swagger from local state."
         }
-      ]
+      ],
+      "liveTest": {
+        "gap": true,
+        "note": "No shared test of DFXswiss/app requests it, on DEV or on PRD."
+      }
     },
     {
       "method": "GET",
@@ -37,7 +41,11 @@
           "path": "e2e-stack/specs/front-api-version.spec.ts",
           "note": "The harness browser opens the version page of front-api through the real front-api and checks the build commit (40-hex or null) and startedAt (DFXswiss/app#2321)."
         }
-      ]
+      ],
+      "liveTest": {
+        "gap": true,
+        "note": "On DEV e2e-stack/specs/shared/front-api-version.spec.ts of DFXswiss/app checks its status, its content and x-front-api. It does not run on PRD."
+      }
     },
     {
       "method": "GET",
@@ -66,7 +74,11 @@
           "path": "e2e-stack/specs/smoke.spec.ts",
           "note": "Smoke fetch of GET /v1/asset from the running stack."
         }
-      ]
+      ],
+      "liveTest": {
+        "gap": true,
+        "note": "Shared tests of DFXswiss/app may load it with a page, but none checks the status and the content of its answer, on DEV or on PRD."
+      }
     },
     {
       "method": "GET",
@@ -90,7 +102,11 @@
           "path": "e2e-stack/specs/buy.spec.ts",
           "note": "Widget buy flow: frontend Playwright checks GET /v1/fiat."
         }
-      ]
+      ],
+      "liveTest": {
+        "gap": true,
+        "note": "Shared tests of DFXswiss/app may load it with a page, but none checks the status and the content of its answer, on DEV or on PRD."
+      }
     },
     {
       "method": "GET",
@@ -121,7 +137,11 @@
           "path": "e2e-stack/specs/kyc-tax-residence.spec.ts",
           "note": "Full-stack E2E at the head of DFXswiss/app#2038, running as plain test; its stack answers GET /v1/country from this process's database route (test.json, FRONT_API_DB_ROUTES). Its openStep waits for the browser's own GET /v1/country and compares tinIndividual, tinEntity and tinFormatDescription of the countries a case uses with the values the harness writes, in the four cases 'an individual without a stored date of birth declares Switzerland and Austria with its TIN, and staff see it' (CH, AT), 'an individual declares the Netherlands, whose TIN is required: the form asks the TIN before it sends' (NL), 'a passive entity declares its controlling person with the person’s own tax residences, and staff see it' (CH, AT) and 'an individual declares \"no TIN received\" for a country whose TIN is optional, and staff see it' (DE, tinIndividual only); the form then asks or skips the TIN by those levels. tinFormat is not compared there: it is covered here by the core unit tests, test/db-routes.test.js and test/db-routes.pg.test.js, and by the deep-equal of kyc.spec.ts once that test runs."
         }
-      ]
+      ],
+      "liveTest": {
+        "gap": true,
+        "note": "Shared tests of DFXswiss/app may load it with a page, but none checks the status and the content of its answer, on DEV or on PRD."
+      }
     },
     {
       "method": "GET",
@@ -147,7 +167,11 @@
           "test": "/kyc without session loads countries and languages from front-api database routes",
           "note": "Head branch e2e-front-api-db-routes-2 of DFXswiss/app#1948, test '/kyc without session loads countries and languages from front-api database routes': the browser's GET /v1/language carries the SDK's empty Authorization, is answered locally with 200 and x-front-api: db from the database route, and its body deep-equals the upstream's answer. This process's own tests cover the other cases: a non-empty Authorization (a token) is forwarded to the upstream unchanged, and without a fresh database read the answer is 503 not served, never forwarded."
         }
-      ]
+      ],
+      "liveTest": {
+        "gap": true,
+        "note": "Shared tests of DFXswiss/app may load it with a page, but none checks the status and the content of its answer, on DEV or on PRD."
+      }
     },
     {
       "method": "GET",
@@ -164,7 +188,11 @@
           "unidentified": true,
           "note": "No frontend E2E named that hits /v1/statistic live. Required before changing this list root."
         }
-      ]
+      ],
+      "liveTest": {
+        "gap": true,
+        "note": "No shared test of DFXswiss/app requests it, on DEV or on PRD."
+      }
     },
     {
       "method": "GET",
@@ -181,7 +209,11 @@
           "unidentified": true,
           "note": "No frontend E2E named that hits /v1/coin live. Required before changing this list root."
         }
-      ]
+      ],
+      "liveTest": {
+        "gap": true,
+        "note": "No shared test of DFXswiss/app requests it, on DEV or on PRD."
+      }
     },
     {
       "method": "GET",
@@ -199,7 +231,11 @@
           "unidentified": true,
           "note": "No frontend E2E named that GETs the /v1/setting prefix live. Required before changing this prefix."
         }
-      ]
+      ],
+      "liveTest": {
+        "gap": true,
+        "note": "Shared tests of DFXswiss/app may load GET /v1/setting/infoBanner with a page, but none checks the status and the content of its answer, on DEV or on PRD."
+      }
     },
     {
       "method": "GET",
@@ -217,7 +253,11 @@
           "unidentified": true,
           "note": "No frontend E2E named that GETs /v1/bank live through the UI. Required before changing this list root."
         }
-      ]
+      ],
+      "liveTest": {
+        "gap": true,
+        "note": "No shared test of DFXswiss/app requests it, on DEV or on PRD."
+      }
     },
     {
       "method": "POST",
@@ -236,7 +276,11 @@
           "path": "e2e-stack/specs/wallet-login-metrics.spec.ts",
           "note": "Full-stack E2E on develop of DFXswiss/app (merged with #2188); its stack runs this process with FEATURE_ENV test (config/features/test.json, every feature on): a browser wallet login and a cancelled one each send one record through this process, answered 204 with x-front-api local, without an address in it."
         }
-      ]
+      ],
+      "liveTest": {
+        "gap": true,
+        "note": "No shared test of DFXswiss/app sends a record, on DEV or on PRD. The E2E named above runs in the test stack only."
+      }
     }
   ]
 }

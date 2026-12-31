@@ -232,3 +232,5 @@ Every path this process answers itself is listed in [offered-routes.json](offere
 with a public usage pointer and a frontend E2E pointer, or `unidentified: true`
 plus a note when none is named. A pointer names `repo` and `path`, and at most
 one of `branch` or `pullRequest` when the file is not on the default branch.
+Each row also names its live test, without which no endpoint moves to this process:
+[Live test before an endpoint moves here](CONTRIBUTING.md#live-test-before-an-endpoint-moves-here).

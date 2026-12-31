@@ -4,7 +4,7 @@ This page is the target. It is not what the process does today. Today, listed ro
 
 ## Customer endpoints
 
-Every customer API endpoint will be answered by this process. Endpoints move one at a time. A customer endpoint does not stay on the upstream as the lasting place that answers it.
+Every customer API endpoint will be answered by this process. Endpoints move one at a time. An endpoint moves only when a live test checks its use in the app around the clock ([CONTRIBUTING.md](../CONTRIBUTING.md#live-test-before-an-endpoint-moves-here)). A customer endpoint does not stay on the upstream as the lasting place that answers it.
 
 Staff and operator tools are not customer endpoints. This repository does not name them. They move later to a separate staff API, which is not this process.
 

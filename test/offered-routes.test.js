@@ -15,6 +15,7 @@ if (!fs.existsSync(catalogPath)) fail('missing offered-routes.json');
 const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
 if (!Array.isArray(catalog.routes) || catalog.routes.length === 0) fail('catalog.routes must be a non-empty array');
 
+const { GAP_ROWS, liveTestProblems } = require('../scripts/live-tests/check');
 const { dist } = require('./support/front-api');
 const { CACHE_PREFIXES, EXACT_GET_PATHS, isServedPath } = dist('listed-route/allowlist.js');
 const { WALLET_LOGIN_METRICS_PATH } = dist('wallet-login-metrics/wallet-login-metrics.js');
@@ -155,6 +156,53 @@ for (const p of POST_PATHS) {
 }
 for (const key of seen) {
   if (!expectedKeys.has(key)) fail('unexpected catalog row: ' + key);
+}
+
+// liveTest (CONTRIBUTING.md, "Live test before an endpoint moves here"): the
+// rows of the catalog, and the two ways past the rule that must stay shut.
+function expectLiveTestProblem(routes, expected, what) {
+  if (!liveTestProblems(routes).some((problem) => expected.test(problem))) fail(what);
+}
+const liveProblems = liveTestProblems(catalog.routes);
+if (liveProblems.length) fail('liveTest: ' + liveProblems.join('; '));
+const NEW_ROW = { method: 'GET', path: '/v1/new', match: 'prefix' };
+expectLiveTestProblem(
+  [...catalog.routes, NEW_ROW],
+  /^GET \/v1\/new prefix: liveTest missing$/,
+  'a new listed route without liveTest must be refused',
+);
+expectLiveTestProblem(
+  [...catalog.routes, { ...NEW_ROW, liveTest: { gap: true, note: 'none yet' } }],
+  /^GET \/v1\/new prefix: a gap is not allowed here/,
+  'a new gap must be refused',
+);
+for (const [index, row] of catalog.routes.entries()) {
+  const { liveTest, ...without } = row;
+  expectLiveTestProblem(catalog.routes.with(index, without), /: liveTest missing$/, 'a row without liveTest must be refused: ' + row.path);
+}
+
+// The list of the gaps only gets shorter. FIRST_GAP_ROWS never changes;
+// GAP_COUNT goes down with every gap that is closed and never up.
+const FIRST_GAP_ROWS = [
+  'GET / exact',
+  'GET /version exact',
+  'GET /v1/asset prefix',
+  'GET /v1/fiat prefix',
+  'GET /v1/country prefix',
+  'GET /v1/language prefix',
+  'GET /v1/statistic prefix',
+  'GET /v1/coin prefix',
+  'GET /v1/setting prefix',
+  'GET /v1/bank prefix',
+  'POST /v1/telemetry/wallet-login exact',
+];
+const GAP_COUNT = 11;
+for (const name of GAP_ROWS) {
+  if (!FIRST_GAP_ROWS.includes(name)) fail('GAP_ROWS must not grow: ' + name);
+}
+if (new Set(GAP_ROWS).size !== GAP_ROWS.length) fail('GAP_ROWS names a row twice');
+if (GAP_ROWS.length !== GAP_COUNT) {
+  fail('GAP_ROWS has ' + GAP_ROWS.length + ' rows, GAP_COUNT is ' + GAP_COUNT + '; lower GAP_COUNT with a closed gap, never raise it');
 }
 
 if (isServedPath('/v1/other')) fail('isServedPath unexpectedly true outside the allowlist');
