@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { main } = require('./app-e2e');
+const { main, release } = require('./app-e2e');
 const { MAX_AGE_HOURS } = require('./check');
 const { HEADER } = require('./run');
 
@@ -17,7 +17,7 @@ const fail = (name, until = '') => `${name},${at(-HOUR)},9.0,4,fail,${until}`;
 const RUNS = ['e2e/a', 'e2e/b', 'visual/a'].map((name) => ({ name }));
 
 // The exit code and the report for a checkout of the app with these rows and entries.
-function judged(t, rows, { runs = RUNS, entries = {}, end = '\n' } = {}) {
+function judged(t, rows, { runs = RUNS, entries = {}, end = '\n', routes } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'app-e2e-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const put = (file, text) => {
@@ -28,7 +28,12 @@ function judged(t, rows, { runs = RUNS, entries = {}, end = '\n' } = {}) {
   if (rows) put('docs/test-results.csv', `${[HEADER, ...rows].join('\n')}${end}`);
   for (const [name, text] of Object.entries(entries)) put(`docs/test-results/${name}`, text);
   const lines = [];
-  const code = main(['--root', root], { log: (line) => lines.push(line), now: NOW });
+  const options = { log: (line) => lines.push(line), now: NOW };
+  if (routes) {
+    put('offered-routes.json', JSON.stringify({ routes }));
+    Object.assign(options, { file: path.join(root, 'offered-routes.json'), gapRows: [] });
+  }
+  const code = (routes ? release : main)(['--root', root], options);
   return { code, text: lines.join('\n') };
 }
 
@@ -126,6 +131,27 @@ test('an entry hides no row that stands twice or cannot be read', (t) => {
     code: 0,
     text: '0 of 2 runs of the full-stack E2E of DFXswiss/app due; 0 ignored',
   });
+});
+
+test('a release also needs 24 green hours of every live test on PRD, and the worse result counts', (t) => {
+  const green = [pass('e2e/a'), pass('e2e/b')];
+  const red = [pass('e2e/a'), fail('e2e/b')];
+  const routes = (prd) => {
+    const greenSince = { dev: at(-48 * HOUR), prd };
+    const liveTest = { repo: 'DFXswiss/app', path: 'e2e-stack/specs/shared/a.spec.ts', test: 'a', greenSince };
+    return [{ method: 'GET', path: '/v1/new', match: 'prefix', liveTest }];
+  };
+  const old = routes(at(-24 * HOUR));
+  assert.equal(judged(t, green, { routes: old }).code, 0);
+  assert.equal(judged(t, red, { routes: old }).code, 1);
+  assert.equal(judged(t, undefined, { routes: old }).code, 2);
+  assert.match(judged(t, green, { routes: routes(undefined) }).text, /greenSince\.prd missing/);
+  for (const prd of [undefined, at(-23 * HOUR)]) {
+    assert.equal(judged(t, green, { routes: routes(prd) }).code, 1);
+    assert.equal(judged(t, undefined, { routes: routes(prd) }).code, 2);
+  }
+  // Both report, so a red row hides no missing time.
+  assert.match(judged(t, red, { routes: routes(undefined) }).text, /- e2e\/b: red\n[^]*greenSince\.prd missing/);
 });
 
 test('what cannot be judged never passes', (t) => {
