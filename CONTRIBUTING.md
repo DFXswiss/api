@@ -40,16 +40,16 @@ also renews the upstream status in `/version`; the app does not show that status
 ([README.md](README.md#local-answers)). An event stream between the app and a service behind this process has to pass
 through event by event. Today two kinds do: a `text/event-stream` answer of `WALLET_API_URL`, and an upgrade (for
 example a WebSocket) tunnelled to `BACKEND_URL`, whose bytes pass in both directions as they arrive. An upgrade is
-closed here, not tunnelled, when its path is invalid, when its path is `/v1/wallet` or below it (in upper or lower case,
-whatever its headers and its query string), or when the request is listed (`isKnownLocalRequest`). A listed path alone
-does not close it: with a non-empty `Authorization` or a query string, for example, the request is unlisted and its
-upgrade is tunnelled. The answer to an HTTP request forwarded to `BACKEND_URL` is held back until its end. When a stream
-breaks, the client has to learn it at once, so that the app reconnects and catches up. A reload has to start the real
-comparison at once, off the request path of a listed route, and the app has to learn that it runs and how it ended;
-today a reload of a listed route only reads what is stored. The rules of this repository on response times stay as they
-are: a listed request never waits on `BACKEND_URL`, and an event stream of `WALLET_API_URL` is judged by its opening
-([docs/response-time-rule.md](docs/response-time-rule.md), item 4). That item does not cover a tunnelled upgrade, which
-leaves no response-time line. What the app may do and which connections it may open is defined only in its own repository
+closed here, not tunnelled, when its path is invalid, when its path is `/v1/wallet` or below it, or when the request is
+listed (`isKnownLocalRequest`); every other upgrade is tunnelled to `BACKEND_URL`. Whether a request is listed depends
+on more than its path ([This process](#this-process)). The answer to an HTTP request forwarded to `BACKEND_URL` is held
+back until its end. When a stream breaks, the client has to learn it at once, so that the app reconnects and catches up.
+A reload has to start the real comparison at once, off the request path of a listed route, and the app has to learn that
+it runs and how it ended; today a reload that sends a listed request only reads what is stored. The rules of this
+repository on response times stay as they are: a listed request never waits on `BACKEND_URL`, and an event stream of
+`WALLET_API_URL` is judged by its opening ([docs/response-time-rule.md](docs/response-time-rule.md), item 4). That item
+does not cover a tunnelled upgrade, which leaves no response-time line. What the app may do and which connections it may
+open is defined only in its own repository
 ([DFXswiss/app](https://github.com/DFXswiss/app/blob/develop/CONTRIBUTING.md#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based)).
 
 ## Affected tests and response times
