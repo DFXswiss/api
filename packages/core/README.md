@@ -25,7 +25,9 @@ Contents:
   `taxTinFormat`, `taxTinFormatDescription`), which `CountryDto` carries as
   `tinIndividual`, `tinEntity`, `tinFormat` and `tinFormatDescription`; the
   CHECK constraints on the two requirement columns stay with the backend, which
-  owns its migrations.
+  owns its migrations. It also holds `carfEnable` and `carfReciprocal`, which
+  `CountryDto` carries under the same names: a country with both true receives
+  data under the automatic exchange of information on crypto-assets.
 - DTOs and mappers: `LanguageDto`/`LanguageDtoMapper`,
   `CountryDto`/`CountryDtoMapper` (with `COUNTRY_DTO_COLUMNS`),
   `FiatDto`/`FiatDetailDto`/`FiatDtoMapper`,

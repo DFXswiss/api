@@ -32,6 +32,8 @@ export class CountryDto {
   tinEntity: TaxTinRequirement;
   tinFormat: string | null;
   tinFormatDescription: string | null;
+  carfEnable: boolean;
+  carfReciprocal: boolean | null;
 }
 
 // The columns CountryDtoMapper reads; a consumer may select only these.
@@ -61,6 +63,8 @@ export const COUNTRY_DTO_COLUMNS: (keyof CountryBase)[] = [
   'taxTinEntity',
   'taxTinFormat',
   'taxTinFormatDescription',
+  'carfEnable',
+  'carfReciprocal',
 ];
 
 export class CountryDtoMapper {
@@ -95,6 +99,8 @@ export class CountryDtoMapper {
       tinEntity: country.taxTinEntity,
       tinFormat: country.taxTinFormat ?? null,
       tinFormatDescription: country.taxTinFormatDescription ?? null,
+      carfEnable: country.carfEnable,
+      carfReciprocal: country.carfReciprocal ?? null,
     };
 
     return Object.assign(new CountryDto(), dto);

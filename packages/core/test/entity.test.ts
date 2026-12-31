@@ -98,6 +98,8 @@ test('country base columns', () => {
     ['taxTinEntity', 'regular', { length: 256, default: TaxTinRequirement.REQUIRED, type: 'String' }],
     ['taxTinFormat', 'regular', { length: 256, nullable: true, type: 'String' }],
     ['taxTinFormatDescription', 'regular', { length: 256, nullable: true, type: 'String' }],
+    ['carfEnable', 'regular', defaultFalse],
+    ['carfReciprocal', 'regular', optionalFlag],
   ]);
   // The backend owns the CHECK constraints of the requirement columns.
   assert.equal(getMetadataArgsStorage().checks.filter((check) => check.target === CountryBase).length, 0);

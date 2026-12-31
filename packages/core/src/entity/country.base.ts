@@ -87,4 +87,13 @@ export abstract class CountryBase extends CoreEntity {
 
   @Column({ length: 256, nullable: true })
   taxTinFormatDescription?: string;
+
+  // Whether Switzerland exchanges information on crypto-assets with the country
+  // automatically (CARF), and whether the exchange is reciprocal: a country
+  // with both true receives data (NULL: not set).
+  @Column({ default: false })
+  carfEnable: boolean;
+
+  @Column({ nullable: true })
+  carfReciprocal?: boolean;
 }
