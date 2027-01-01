@@ -33,11 +33,14 @@ function fail(msg) {
   process.exit(1);
 }
 
-// Every logged line but the record each request leaves (request_time).
+// Every logged line but the record each request leaves (request_time), and
+// those records.
 const errorLines = [];
+const recordLines = [];
 console.error = (...args) => {
   const line = args.join(' ');
-  if (!line.startsWith('response-time ')) errorLines.push(line);
+  if (line.startsWith('response-time ')) recordLines.push(line);
+  else errorLines.push(line);
 };
 const warnLines = [];
 console.warn = (...args) => warnLines.push(args.join(' '));
@@ -45,7 +48,13 @@ console.warn = (...args) => warnLines.push(args.join(' '));
 function clearErrors() {
   errorLines.length = 0;
   warnLines.length = 0;
+  recordLines.length = 0;
 }
+
+// The line a request logs when its wait for the backend ends, with the time it
+// waited: `proxy warn: waited for the backend GET /v1/other 100ms`.
+const WAITED_LINE = /^proxy warn: waited for the backend (?:GET|HEAD|OPTIONS) \/v1\/other (\d+)ms$/;
+const RECORD_LINE = /^response-time \S+ (\d+\.\d{3})ms (\d{3}) (.+)$/;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -194,6 +203,24 @@ function assertOneErrorLine(label, pattern) {
   if (errorLines.length !== 1 || !pattern.test(errorLines[0])) {
     fail(label + ': expected one proxy error line like ' + pattern + ', got ' + JSON.stringify(errorLines));
   }
+}
+
+// The one record the request of a case left since the last clearErrors: its
+// status and the row it is judged under, and its time.
+async function takeRecord(label) {
+  if (!(await waitFor(() => recordLines.length > 0))) fail(label + ': the request left no record');
+  // A second record would follow at once; the pause lets it show.
+  await sleep(20);
+  if (recordLines.length !== 1) fail(label + ': one request leaves one record, got ' + JSON.stringify(recordLines));
+  const match = RECORD_LINE.exec(recordLines.pop());
+  if (!match) fail(label + ': form of the record');
+  return { ms: Number(match[1]), row: match[2] + ' ' + match[3] };
+}
+
+// How long the requests waited for the backend whose wait ended since the last
+// clearErrors, as each logged it.
+function waitedMs() {
+  return warnLines.map((line) => WAITED_LINE.exec(line)).filter((match) => match !== null).map((match) => Number(match[1]));
 }
 
 function assertAttempts(attemptTimes, n, label) {
@@ -558,8 +585,9 @@ async function main() {
     if (got.status !== 200 || got.body !== '"ok"') fail(label + ': status ' + got.status + ' ' + got.body);
     // The reused connection, the new one sent at once, and one retry.
     assertAttempts(attemptTimes, 3, label);
-    if (warnLines.length !== 1 || !warnLines[0].includes('reused connection closed, sent again GET /v1/other')) {
-      fail(label + ': the request sent again at once must warn once: ' + JSON.stringify(warnLines));
+    // One line for the request sent again at once, one for the wait that followed.
+    if (warnLines.length !== 2 || !warnLines[0].includes('reused connection closed, sent again GET /v1/other') || !WAITED_LINE.test(warnLines[1])) {
+      fail(label + ': the request sent again at once must warn once, and its wait once: ' + JSON.stringify(warnLines));
     }
     if (errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify(errorLines));
     assertNoneWaiting(label);
@@ -828,6 +856,9 @@ async function main() {
         fail(label + ': the request beyond the bound must warn once: ' + JSON.stringify(warnLines));
       }
       if (forward.waiting !== max) fail(label + ': the count must stay at the bound, counted ' + forward.waiting);
+      // It did not wait, so it is judged like every other forwarded request.
+      const beyond = await takeRecord(label);
+      if (beyond.row !== '503 ANY /*') fail(label + ': the request beyond the bound did not wait, its record names ' + beyond.row);
 
       // One client leaves: its place is free, and the next request waits.
       waiting[0].res.emit('close');
@@ -890,14 +921,151 @@ async function main() {
     await close(wallet);
   });
 
+  // What a request really did decides the row its time is judged under
+  // (docs/response-time-rule.md, item 3), not its path: a request that waited
+  // for the backend, because a connection failed and it was asked again in the
+  // window, has the row of the wait, whose maximum covers the window. Every
+  // other forwarded request keeps the row of what is forwarded, with the
+  // default maximum, also one that takes longer than the default.
+  add('a request that waited for the backend has a row of its own', async () => {
+    const { FORWARDED_BACKEND, WAITED_BACKEND } = dist('request-time/request-time.js');
+    const { DEFAULT_MAX_RESPONSE_MS } = dist('config/response-time.js');
+    if (FORWARDED_BACKEND !== 'ANY /*' || WAITED_BACKEND !== 'WAITED /*') {
+      fail('the rows of a forward to the backend are ANY /* and WAITED /*: ' + FORWARDED_BACKEND + ', ' + WAITED_BACKEND);
+    }
+
+    // The backend is away for the whole window: the request waited, and its
+    // wait is logged with the time it took.
+    let label = 'waited for the whole window';
+    onRetryTimer = retryAtOnce;
+    let got = await send(port, 'GET');
+    onRetryTimer = waitForReal;
+    assertUnavailable(got, label);
+    let record = await takeRecord(label);
+    if (record.row !== '503 ' + WAITED_BACKEND) fail(label + ': its record names ' + record.row);
+    if (JSON.stringify(waitedMs()) !== JSON.stringify([RETRY_WINDOW_MS])) fail(label + ': one line with the wait of the window: ' + JSON.stringify(warnLines));
+
+    // One connection attempt fails, the next one reaches the backend.
+    const back = http.createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"back":true}');
+    });
+    await listen(back, backendPort);
+    for (const method of ['GET', 'HEAD', 'OPTIONS']) {
+      label = method + ' waited, then answered';
+      clearErrors();
+      failures.push({ code: 'ECONNREFUSED' });
+      onRetryTimer = retryAtOnce;
+      got = await send(port, method);
+      onRetryTimer = waitForReal;
+      if (got.status !== 200) fail(label + ': status ' + got.status);
+      record = await takeRecord(label);
+      if (record.row !== '200 ' + WAITED_BACKEND) fail(label + ': its record names ' + record.row);
+      if (JSON.stringify(waitedMs()) !== JSON.stringify([retryDelayMs(0)])) fail(label + ': one line with its wait: ' + JSON.stringify(warnLines));
+    }
+
+    // A failed connection of a request that is not asked again is no wait.
+    label = 'a request with a body, connection failed';
+    clearErrors();
+    failures.push({ code: 'ECONNREFUSED' });
+    onRetryTimer = failOnRetry(label);
+    got = await send(port, 'POST', { 'content-type': 'application/json' }, '{}');
+    onRetryTimer = waitForReal;
+    assertUnavailable(got, label);
+    record = await takeRecord(label);
+    if (record.row !== '503 ' + FORWARDED_BACKEND) fail(label + ': its record names ' + record.row);
+    if (waitedMs().length !== 0) fail(label + ': no wait to log: ' + JSON.stringify(warnLines));
+    await close(back);
+
+    // The backend answers, but only after more than the default maximum: the
+    // request did not wait for a connection, so its record keeps the row with
+    // the default and the list names it as over its maximum. The pause is a
+    // lower bound of the answer; nothing here fails for a slow run.
+    label = 'a slow answer without a wait';
+    clearErrors();
+    const slow = http.createServer((req, res) => {
+      setTimer(() => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"slow":true}');
+      }, DEFAULT_MAX_RESPONSE_MS + 20);
+    });
+    await listen(slow, backendPort);
+    onRetryTimer = failOnRetry(label);
+    got = await send(port, 'GET');
+    onRetryTimer = waitForReal;
+    await close(slow);
+    if (got.status !== 200 || got.body !== '{"slow":true}') fail(label + ': status ' + got.status);
+    record = await takeRecord(label);
+    if (record.row !== '200 ' + FORWARDED_BACKEND) fail(label + ': its record names ' + record.row);
+    if (record.ms <= DEFAULT_MAX_RESPONSE_MS) fail(label + ': the answer came after the default maximum, recorded ' + record.ms);
+    if (waitedMs().length !== 0) fail(label + ': no wait to log: ' + JSON.stringify(warnLines));
+
+    // A reused connection the backend closed is sent again at once: a failed
+    // connection, but no wait.
+    label = 'sent again at once on a new connection';
+    const stale = rawBackend((c, index) => {
+      if (index > 0) c.destroy();
+      else c.write(KEPT_ANSWER);
+    });
+    await listen(stale, backendPort);
+    got = await send(port, 'GET');
+    if (got.status !== 200) fail(label + ': first answer ' + got.status);
+    await takeRecord(label);
+    clearErrors();
+    attemptTimes.length = 0;
+    onRetryTimer = failOnRetry(label);
+    got = await send(port, 'GET');
+    onRetryTimer = waitForReal;
+    await closeRaw(stale);
+    if (got.status !== 200 || got.body !== '"ok"') fail(label + ': status ' + got.status);
+    assertAttempts(attemptTimes, 2, label);
+    record = await takeRecord(label);
+    if (record.row !== '200 ' + FORWARDED_BACKEND) fail(label + ': its record names ' + record.row);
+    if (waitedMs().length !== 0) fail(label + ': no wait to log: ' + JSON.stringify(warnLines));
+
+    // A client that leaves while it waits: its record is one of the wait too.
+    label = 'client left while it waited';
+    clearErrors();
+    await withHeldRetry(0, async (held) => {
+      await sendAndLeave(port, waitFor(() => held.timer !== null));
+      if (!(await waitFor(() => held.isCleared))) fail(label + ': the pending retry must be cleared');
+    });
+    record = await takeRecord(label);
+    if (record.row !== '200 ' + WAITED_BACKEND + ' aborted') fail(label + ': its record names ' + record.row);
+    if (waitedMs().length !== 1) fail(label + ': one line with its wait: ' + JSON.stringify(warnLines));
+    assertNoneWaiting(label);
+  });
+
+  // The default of the window is one constant (src/config/config.ts). The
+  // maximum of the row of the wait follows from it: the window and, for the
+  // answer of the last attempt, the default maximum.
   add('default window', async () => {
+    const { DEFAULT_BACKEND_RETRY_WINDOW_MS } = dist('config/config.js');
+    const { DEFAULT_MAX_RESPONSE_MS } = dist('config/response-time.js');
+    if (!Number.isInteger(DEFAULT_BACKEND_RETRY_WINDOW_MS) || DEFAULT_BACKEND_RETRY_WINDOW_MS <= 0) {
+      fail('DEFAULT_BACKEND_RETRY_WINDOW_MS must be a positive whole number of milliseconds: ' + DEFAULT_BACKEND_RETRY_WINDOW_MS);
+    }
     const defaults = child(
       `process.env.BACKEND_URL='http://127.0.0.1:9';
 delete process.env.BACKEND_RETRY_WINDOW_MS;
-support.loadFrontApi().then((s)=>process.exit(s.config.backendRetryWindowMs === 30000 ? 0 : 2));`,
+support.loadFrontApi().then((s)=>process.exit(s.config.backendRetryWindowMs === ${DEFAULT_BACKEND_RETRY_WINDOW_MS} ? 0 : 2));`,
       30000,
     );
-    if (defaults.status !== 0) fail('BACKEND_RETRY_WINDOW_MS default must be 30000: ' + (defaults.stderr || defaults.status));
+    if (defaults.status !== 0) {
+      fail('BACKEND_RETRY_WINDOW_MS default must be DEFAULT_BACKEND_RETRY_WINDOW_MS: ' + (defaults.stderr || defaults.status));
+    }
+    const { FILE, readRows } = require('../scripts/response-times/update');
+    const rows = readRows(FILE);
+    const wait = DEFAULT_BACKEND_RETRY_WINDOW_MS + DEFAULT_MAX_RESPONSE_MS;
+    if (rows.get('WAITED /*')?.max !== String(wait)) {
+      fail(
+        'the row WAITED /* of docs/response-times.csv must have the maximum of the default window and the default maximum, ' +
+          wait + ' ms (node scripts/response-times/update.js --max): ' + rows.get('WAITED /*')?.max,
+      );
+    }
+    if (rows.get('ANY /*')?.max !== String(DEFAULT_MAX_RESPONSE_MS)) {
+      fail('the row ANY /* of docs/response-times.csv must keep the default maximum: ' + rows.get('ANY /*')?.max);
+    }
   });
 
   // BACKEND_RETRY_WINDOW_MS=0 turns the retry off: one attempt, immediate

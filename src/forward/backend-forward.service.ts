@@ -75,6 +75,9 @@ export function answerBackendUnavailable(res: http.ServerResponse): void {
 // until the backend answers or backendRetryWindowMs ends. An answer of the
 // backend, also a 5xx, a request with a body and an answer that began are never
 // asked again, and a client that goes away ends the wait.
+// A request waits once it has a retry pending. Only such a request is judged
+// under the row of the wait (WAITED_BACKEND of src/request-time/request-time.ts);
+// the resend at once on a new connection is no wait.
 @Injectable()
 export class BackendForwardService {
   // The requests that wait for the backend now (BACKEND_RETRY_MAX_WAITING).
@@ -82,7 +85,9 @@ export class BackendForwardService {
 
   constructor(@Inject(FRONT_API_CONFIG) private readonly config: FrontApiConfig) {}
 
-  proxy(req: http.IncomingMessage, res: http.ServerResponse): void {
+  // onWait: called once, when the request begins to wait for the backend, so
+  // the caller can judge its time under the row of the wait.
+  proxy(req: http.IncomingMessage, res: http.ServerResponse, onWait?: () => void): void {
     if (!canWrite(res)) return;
     discardRestAfterAnswer(req, res);
     let target: URL;
@@ -115,6 +120,7 @@ export class BackendForwardService {
     // A request waits from its first pending retry until it is answered, fails
     // for good or its client goes away.
     let isWaiting = false;
+    let waitStartedAt = 0;
     const canWait = (): boolean => {
       if (isWaiting) return true;
       if (this.waiting >= BACKEND_RETRY_MAX_WAITING) {
@@ -122,13 +128,17 @@ export class BackendForwardService {
         return false;
       }
       isWaiting = true;
+      waitStartedAt = Date.now();
       this.waiting += 1;
+      onWait?.();
       return true;
     };
+    // Every wait is logged once, when it ends, with the time it took.
     const endWait = (): void => {
       if (!isWaiting) return;
       isWaiting = false;
       this.waiting -= 1;
+      console.warn('proxy warn: waited for the backend', req.method, route, `${Date.now() - waitStartedAt}ms`);
     };
     const failed = (err: unknown): void => {
       endWait();

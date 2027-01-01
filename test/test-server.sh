@@ -112,7 +112,18 @@ awk -v h="req.on('aborted', () => {" 'index($0, h) { inside = 1; next } inside &
 grep -q 'client_gone_quiet' "$test_js" || fail "client_gone_quiet: pin missing"
 retry_test_js="$repo_root/test/proxy-retry.test.js"
 [ -f "$retry_test_js" ] || fail "proxy_cancel_retry: missing $retry_test_js"
-grep -Fxq 'export const DEFAULT_BACKEND_RETRY_WINDOW_MS = 30000;' "$config_ts" || fail "proxy_cancel_retry: the retry window default must be 30000 ms"
+# The default of the window is one constant; its value is pinned nowhere else,
+# and the row of the wait follows it (case "default window" of the test).
+[ "$(grep -Ec '^export const DEFAULT_BACKEND_RETRY_WINDOW_MS = [1-9][0-9]*;$' "$config_ts")" = "1" ] || fail "proxy_cancel_retry: the retry window default must be the one constant DEFAULT_BACKEND_RETRY_WINDOW_MS, a whole number of milliseconds"
+# What a request did decides its row: it is the row of the wait only from its
+# first pending retry on, and every wait is logged with the time it took.
+grep -Fxq "export const FORWARDED_BACKEND = 'ANY /*';" "$src/request-time/request-time.ts" || fail "request_time: what is forwarded to the backend has the row ANY /*"
+grep -Fxq "export const WAITED_BACKEND = 'WAITED /*';" "$src/request-time/request-time.ts" || fail "request_time: a request that waited for the backend has the row WAITED /*"
+[ "$(grep -Fc 'WAITED_BACKEND' "$front_server")" = "2" ] || fail "request_time: only the forward to the backend may name the row of the wait, once"
+awk '/^    const canWait = \(\): boolean => \{$/,/^    \};$/' "$forward_ts" | grep -Fxq '      onWait?.();' || fail "proxy_cancel_retry: a request is one that waited only once it may wait for a retry (canWait ... onWait?.())"
+[ "$(grep -Fc 'onWait?.();' "$forward_ts")" = "1" ] || fail "proxy_cancel_retry: nothing but a pending retry makes a request one that waited"
+grep -Fq "console.warn('proxy warn: waited for the backend', req.method, route, \`\${Date.now() - waitStartedAt}ms\`);" "$forward_ts" || fail "proxy_cancel_retry: every wait must be logged with the time it took"
+grep -Fq "'a request that waited for the backend has a row of its own'" "$retry_test_js" || fail "proxy_cancel_retry: pin missing (the row of a request that waited)"
 grep -Fq 'orFallback(process.env.BACKEND_RETRY_WINDOW_MS, DEFAULT_BACKEND_RETRY_WINDOW_MS)' "$config_ts" || fail "proxy_cancel_retry: retry window default missing"
 grep -Fq "const RETRYABLE_METHODS = ['GET', 'HEAD', 'OPTIONS'];" "$forward_ts" || fail "proxy_cancel_retry: only GET/HEAD/OPTIONS may be retried"
 grep -Fq 'const isAskedAgain = isRetryable && answerBytes() === 0 && !isClientGone && canWrite(res);' "$forward_ts" || fail "proxy_cancel_retry: only a bodyless read without an answer byte, whose client is still there, may be sent again"
@@ -292,7 +303,7 @@ grep -Fq 'connectionTimeoutMillis: DB_CONNECTION_TIMEOUT_MS,' "$data_source_ts" 
 grep -Fq 'orFallback(process.env.REQUEST_TIMEOUT_MS, DEFAULT_MAX_RESPONSE_MS)' "$config_ts" || fail "REQUEST_TIMEOUT_MS default cap"
 grep -Fq 'attachResponseBudget(req, res, maxResponseMs(requestTime.endpoint));' "$front_server" || fail "max_response: a known route must get the maximum of its endpoint as deadline"
 grep -Fq 'isKnownLocalRequest(req: RequestLine): boolean {' "$swagger_allowlist" || fail "known_local: must distinguish known GET routes from unknown"
-if ! grep -Fq 'proxy(req: http.IncomingMessage, res: http.ServerResponse): void {' "$forward_ts"; then
+if ! grep -Fq 'proxy(req: http.IncomingMessage, res: http.ServerResponse, onWait?: () => void): void {' "$forward_ts"; then
   fail "unknown_forward: unknown requests must be forwarded"
 fi
 grep -q 'req.pipe' "$forward_ts" || fail "unknown_forward: must pipe unknown requests outbound"
@@ -319,9 +330,9 @@ fi
 # parser, x-powered-by or ETag of its own.
 handle_request=$(awk '/^  handleRequest\(/,/^  }$/' "$front_server")
 echo "$handle_request" | grep -q 'this.walletForward.proxyWallet(req, res);' || fail "unknown_forward: wallet paths must be forwarded in the raw request listener"
-echo "$handle_request" | grep -q 'this.backendForward.proxy(req, res);' || fail "unknown_forward: unlisted requests must be forwarded in the raw request listener"
-[ "$(echo "$handle_request" | grep -n 'this.backendForward.proxy(req, res);' | cut -d: -f1)" -lt "$(echo "$handle_request" | grep -n 'getInstance()(req, res);' | cut -d: -f1)" ] || fail "unknown_forward: forwarding must happen before the request reaches Nest"
-[ "$(echo "$handle_request" | grep -n 'attachResponseBudget(req, res, ' | cut -d: -f1)" -gt "$(echo "$handle_request" | grep -n 'this.backendForward.proxy(req, res);' | cut -d: -f1)" ] || fail "max_response: the budget must not wrap forwarded requests"
+echo "$handle_request" | grep -q 'this.backendForward.proxy(req, res, () => {' || fail "unknown_forward: unlisted requests must be forwarded in the raw request listener"
+[ "$(echo "$handle_request" | grep -n 'this.backendForward.proxy(req, res, () => {' | cut -d: -f1)" -lt "$(echo "$handle_request" | grep -n 'getInstance()(req, res);' | cut -d: -f1)" ] || fail "unknown_forward: forwarding must happen before the request reaches Nest"
+[ "$(echo "$handle_request" | grep -n 'attachResponseBudget(req, res, ' | cut -d: -f1)" -gt "$(echo "$handle_request" | grep -n 'this.backendForward.proxy(req, res, () => {' | cut -d: -f1)" ] || fail "max_response: the budget must not wrap forwarded requests"
 grep -Fq 'http.createServer((req, res) => this.handleRequest(req, res));' "$front_server" || fail "unknown_forward: the raw request listener must be the server's only request handler"
 grep -Fq 'bodyParser: false' "$app_ts" || fail "unknown_forward: Nest must not parse request bodies"
 grep -Fq "disable('x-powered-by')" "$app_ts" || fail "known_local: Express must not add x-powered-by"

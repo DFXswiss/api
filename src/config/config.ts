@@ -28,6 +28,14 @@ export function outboundTimeoutMs(raw: unknown): number {
 // container is stopped and then started: its listener closes at once, the
 // process waits up to 10 s for running jobs, the container is recreated and the
 // application boots before it listens again.
+// The value is this one constant: the maximum of the row `WAITED /*` in
+// docs/response-times.csv follows it (the window and the default maximum,
+// set with scripts/response-times/update.js --max; test/proxy-retry.test.js,
+// case "default window", is red while the two differ), and no test or pin
+// names its number.
+// Preliminary derivation, until a measurement over further rollouts gives the
+// first failed and the first good answer of each gap: the window then becomes
+// as short as those figures allow.
 // Measured on DEV on 2027-01-01 in five rollouts: the answers were 503 for 10,
 // 12, 15, 11 and 7 s. Such a phase ends with its last 503, while the first good
 // answer is known only to some seconds later. In the phase of 7 s the start

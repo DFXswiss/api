@@ -1,6 +1,6 @@
 endpoint,duration_ms,measured_at,ignored_until,max_ms,max_reason
 GET /,6.2,2026-12-27T12:01:07.227Z,,500,
-ANY /*,10.4,2026-12-27T12:01:07.485Z,,30500,A GET HEAD or OPTIONS without a body waits up to 30000 ms (BACKEND_RETRY_WINDOW_MS) for the upstream HTTP backend while a rollout restarts it and the connection fails before a first answer byte; a forwarded request that does not wait this way is due within 500 ms
+ANY /*,10.4,2026-12-27T12:01:07.485Z,,500,
 GET /v1/asset,5.4,2026-12-27T12:01:07.726Z,,500,
 GET /v1/asset/*,7.7,2026-12-27T12:01:07.976Z,,500,
 GET /v1/bank,6.3,2026-12-27T12:01:08.212Z,,500,
@@ -22,3 +22,4 @@ OPTIONS /v1/telemetry/wallet-login,4.3,2026-12-27T12:01:11.927Z,,500,
 POST /v1/telemetry/wallet-login,5.5,2026-12-27T12:01:12.173Z,,500,
 ANY /v1/wallet/*,10.9,2026-12-27T12:01:12.425Z,,500,
 GET /version,7.0,2026-12-27T12:01:12.662Z,,500,
+WAITED /*,0,0,,30500,A GET HEAD or OPTIONS without a body whose connection to the upstream HTTP backend failed before a first answer byte waits for that backend while a rollout restarts it: up to the default of BACKEND_RETRY_WINDOW_MS and the default maximum for the answer of the last attempt; only a request that waited this way is recorded under this row
