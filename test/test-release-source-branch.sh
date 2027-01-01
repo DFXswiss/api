@@ -16,6 +16,7 @@
 #   response times checked on main release only      response_times
 #   heavy test runs checked on main release only     heavy_runs
 #   E2E rows of the app checked on main release only app_e2e
+#   live tests on PRD checked on main release only   live_tests
 #   mismatch exits 1                                 fail_closed
 #   runs-on ubuntu-latest                            runner
 #   no YAML if: key (skipped required check = pass)  no_skip_if
@@ -108,11 +109,89 @@ problems=$(current_gate 'scripts/heavy-runs/app-e2e.js --root /app' "$app_step")
 # GitHub for no run of the app.
 fetched=$(mktemp)
 FETCHED=$fetched current_gate 'scripts/heavy-runs/app-e2e.js --root /app' "$app_step" >/dev/null
-expected='-C /app checkout --quiet HEAD -- docs/test-results.csv docs/test-results scripts/test-runs/runs.json
+expected='-C /app checkout --quiet HEAD -- docs/test-results.csv scripts/test-runs/runs.json
+-C /app ls-tree --name-only HEAD -- docs/test-results
 clone --quiet --depth 1 --filter=blob:none --no-checkout --branch develop https://github.com/DFXswiss/app.git /app'
 [ "$(LC_ALL=C sort -u "$fetched")" = "$expected" ] || fail "app_e2e: the step must fetch exactly the rows and the names of the runs of DFXswiss/app"
 rm -f "$fetched"
 if current_step "$app_step" | grep -E 'gh |api\.github\.com|TOKEN' >/dev/null; then fail "app_e2e: the step must use no token and read no run of GitHub"; fi
+# The step with the real git and the real check, on local repositories in place
+# of DFXswiss/app. The row of the list is green; the entry holds a red run.
+app_work=$(mktemp -d)
+trap 'rm -rf "$app_work"' EXIT
+app_csv=docs/test-results.csv
+app_runs=scripts/test-runs/runs.json
+app_entry=docs/test-results/$(date -u +%Y%m%dT%H%M%SZ)-0123abcd.csv
+# app_repo <name> <file>...: a repository whose develop tracks only these files.
+app_repo() {
+  local dir=$app_work/$1 now
+  shift
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  git init -q -b develop "$dir"
+  mkdir -p "$dir/docs/test-results" "$dir/scripts/test-runs"
+  printf 'test,last_run,duration_seconds,cpu_cores,result,ignored_until\ne2e/a,%s,1.0,1,pass,\n' "$now" >"$dir/$app_csv"
+  printf '{"runs":[{"name":"e2e/a"}]}\n' >"$dir/$app_runs"
+  printf '0123abcd,%s,1.0,1,fail,,e2e/a\n' "$now" >"$dir/$app_entry"
+  git -C "$dir" add -- "$@"
+  git -C "$dir" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false commit -q -m rows
+}
+# The step also judges the live tests on PRD (scripts/live-tests/check.js). So
+# it runs on a copy of this repository's scripts with a catalog of its own: the
+# job test must not judge PRD on the real offered-routes.json.
+live_root=$app_work/live
+mkdir "$live_root"
+cp -R "$repo_root/scripts" "$live_root"
+# live_row <hours green on PRD, or none>: the catalog of the copy is one row, no
+# gap, green on DEV for 48 hours.
+live_row() {
+  LIVE_ROOT=$live_root PRD=$1 node -e '
+    const fs = require("fs");
+    const { LIVE_ROOT: root, PRD: prd } = process.env;
+    const at = (hours) => `${new Date(Date.now() - hours * 3600000).toISOString().slice(0, 19)}Z`;
+    const check = `${root}/scripts/live-tests/check.js`;
+    fs.writeFileSync(check, fs.readFileSync(check, "utf8").replace(/^const GAP_ROWS = \[[^\]]*\];$/m, "const GAP_ROWS = [];"));
+    const greenSince = { dev: at(48), ...(prd === "none" ? {} : { prd: at(Number(prd)) }) };
+    const liveTest = { repo: "DFXswiss/app", path: "e2e-stack/specs/shared/a.spec.ts", test: "a", greenSince };
+    const routes = [{ method: "GET", path: "/v1/new", match: "prefix", liveTest }];
+    fs.writeFileSync(`${root}/offered-routes.json`, JSON.stringify({ routes }));
+  ' || fail "live_tests: the catalog of the copy could not be written"
+}
+# app_rows <name> [<git command that fails>]: runs the step on that repository,
+# in the copy.
+app_shell=$(current_step "$app_step")
+app_rows() {
+  (
+    cd "$live_root"
+    export BASE_REF=main BROKEN=${2:-none} TMPDIR=$app_work
+    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$app_work/$1.insteadOf"
+    export GIT_CONFIG_VALUE_0=https://github.com/DFXswiss/app.git
+    bash -c 'git() { case " $* " in *" $BROKEN "*) return 128 ;; esac; command git "$@"; }; '"$app_shell" 2>&1
+  )
+}
+app_repo folded "$app_csv" "$app_runs"
+app_repo entries "$app_csv" "$app_runs" "$app_entry"
+app_repo no-list "$app_runs" "$app_entry"
+app_repo no-runs "$app_csv" "$app_entry"
+live_row 25
+out=$(app_rows folded) || fail "app_e2e: a list without a tracked entry must be judged: $out"
+if out=$(app_rows entries); then fail "app_e2e: a red run in an entry must fail"; fi
+grep -Fxq -- '- e2e/a: red' <<<"$out" || fail "app_e2e: the entries must be read when Git tracks some: $out"
+for name in no-list no-runs no-repository; do
+  if app_rows "$name" >/dev/null; then fail "app_e2e: ${name} must fail"; fi
+done
+for broken in clone ls-tree checkout; do
+  if app_rows folded "$broken" >/dev/null; then fail "app_e2e: a failed git ${broken} must fail"; fi
+done
+# live_tests: the same step on the times of the row on PRD. What the job test
+# asks of the row (the check without --release) passes each time.
+out=$(app_rows folded) || fail "live_tests: 24 green hours on PRD must pass: $out"
+grep -Fq '(DEV and PRD, for a release into main)' <<<"$out" || fail "live_tests: the step must judge PRD: $out"
+for case in '23|green in prd for less than 24 hours' 'none|greenSince.prd missing'; do
+  live_row "${case%%|*}"
+  out=$(node "$live_root/scripts/live-tests/check.js") || fail "live_tests: the check without --release must not judge PRD: $out"
+  if out=$(app_rows folded); then fail "live_tests: the step must fail: ${case#*|}"; fi
+  grep -Fq "GET /v1/new prefix: ${case#*|}" <<<"$out" || fail "live_tests: the step must say '${case#*|}': $out"
+done
 if grep -E '^[[:space:]]+(- )?["'"'"']?if["'"'"']?[[:space:]]*:' "$wf"; then
   fail "no_skip_if: YAML if: key would skip a required check"
 fi

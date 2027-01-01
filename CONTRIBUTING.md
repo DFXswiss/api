@@ -4,43 +4,53 @@ This repository works by the [A38 method](https://github.com/DFXswiss/agent/blob
 method of DFX. It is defined only there and is binding here. This file holds the facts of this repository: its
 commands, checks, workflows, lists and its deviations from the method.
 
-**Waiting endpoints:** An API endpoint whose purpose is to wait for an event or status change (including long polling) is an endpoint with a row of its own in [docs/response-times.csv](docs/response-times.csv): its maximum response time covers its documented wait (its timeout), and the reason in that row names this nature. Its HTTP request may remain open for that wait and is not cut before its maximum. No endpoint is exempt from a maximum. Every individual wait request must be logged with its actual waiting duration. All other quality requirements remain applicable, and a known endpoint is not forwarded because it waits. Implementing such endpoints is separate work.
+**Waiting endpoints:** An API endpoint whose purpose is to wait for an event or status change (including long polling) is an endpoint with a row of its own in [docs/response-times.csv](docs/response-times.csv): its maximum response time covers its documented wait (its timeout), and the reason in that row names this nature. Its HTTP request may remain open for that wait and is not cut before its maximum. The event itself has to release the request at once; an endpoint built this way is no polling loop in the sense of point 3 of the [hard rule on events](#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based), while one that asks its source at an interval is. No endpoint is exempt from a maximum. Every individual wait request must be logged with its actual waiting duration. All other quality requirements remain applicable, and a known endpoint is not forwarded because it waits. Implementing such endpoints is separate work.
 
 ## Hard rule: every event reaches the user in under one second, event-based
 
-This rule is binding for every change in this repository. It has no silent exceptions.
+This rule binds every change in this repository. Nothing is exempt from it without the decision that point 7 describes.
 
-1. **Instant experience.** Whatever happens that concerns what the user sees (a transaction, a new status of a
-   transaction, a balance, a message, an approval) is visible in the open app in less than 1 second after our systems
-   can know of it.
-2. **Event-based from end to end.** The source reports the event (subscription, stream, webhook, database
-   notification), the service passes it on at once, and the app receives it over an open connection (for example
-   server-sent events or a WebSocket) and shows it.
-3. **Forbidden.** A cron job, a timer or a polling loop is never the way a real event, such as a new transaction or a
-   status change, reaches the system or the user. A comparison once a minute is never good enough, and neither is a
-   shorter interval chosen in place of an available event.
-4. **Reload is a real comparison.** The user can ask for the current state at any time. Reload triggers a real
-   comparison with the source at once, not only a read of what was stored last, and shows that it is running until the
-   result is there.
-5. **Reconnect and catch up.** A lost connection reconnects by itself and catches up on what was missed at once.
-6. **A periodic comparison is only a safety net.** It may exist only in addition, to find events that were lost. It
-   never replaces the event path, a user never depends on it, and every event it finds is logged as a defect of the
-   event path.
-7. **A source without events is no silent exception.** When a source demonstrably offers no events, the pull request
-   names the source, the evidence and the fastest possible way, and the owner decides before the merge.
-8. **Existing violations are defects.** Existing code that breaks this rule is a defect to be repaired, not a
-   precedent. A new or changed path that breaks it is a blocking defect in every review.
+1. **Instant experience.** The user never waits for news. A new transaction, a changed status, a balance, a message,
+   an approval: anything that alters what the user sees appears in the open app within one second of the moment our
+   systems are able to know of it.
+2. **Events from end to end.** Every link of the chain pushes. The source announces the event (a subscription, a
+   stream, a webhook, a database notification), the service forwards it immediately, and the app takes it from a
+   connection it keeps open (server-sent events or a WebSocket, for example) and displays it.
+3. **No timer as the path.** Real events, such as a new transaction or a status change, must not arrive in the system
+   or at the user through a cron job, a timer or a polling loop. Checking once a minute does not meet the rule, and
+   checking more often does not either where the source can send an event.
+4. **Reload compares for real.** The user may request the current state whenever they want. A reload starts a fresh
+   comparison with the source immediately instead of merely returning the last stored state, and the app shows that
+   the comparison is in progress until its result has arrived.
+5. **Reconnect and catch up.** When the open connection breaks, it is re-established without any action of the user,
+   and everything missed in between is delivered immediately.
+6. **Periodic comparison only as a safety net.** A periodic comparison is allowed solely as an extra that detects lost
+   events. It is no substitute for the event path, no user may depend on it, and each event it detects is logged as a
+   defect of the event path.
+7. **No silent exception for a source without events.** If a source provably provides no events, the pull request
+   states the source, the evidence and the fastest way that remains, and the owner decides before the merge.
+8. **Violations are defects, old and new.** Code that already breaks this rule is a defect awaiting repair and
+   justifies nothing. A path that is added or changed and breaks the rule is a blocking defect in every review.
 
 **What this means in this repository.** This process is the API the app talks to and the layer in front of the services
-behind it. It subscribes to the sources of its own answers (the upstream HTTP backend for its cache, the database for
-the database routes) and renews an answer when its source reports a change. An event stream between the app and a
-service behind this process passes through event by event, never held back; when it breaks, the client learns it at
-once, so that the app reconnects and catches up. An endpoint that waits for an event is released by that event, never
-by a timer that looks again. A reload starts the real comparison at once, off the request path of a listed route, and
-the app learns that it runs and how it ended. The existing rules on response times, on the authority of the app and on
-allowed connections stay in force: the app opens an event stream only through the API it may use, a listed request
-never waits on `BACKEND_URL`, and a stream is judged by its opening
-([docs/response-time-rule.md](docs/response-time-rule.md), item 4).
+behind it. The following are requirements; where the code does not meet one today, that is a defect under point 8. The
+source of an answer of this process (the cache, the database routes) has to report a change, by whatever means it
+offers, and the report has to renew the answer; today timers renew it. Point 7 covers a source without events. A timer
+also renews the upstream status in `/version`; the app does not show that status, so this rule does not cover it
+([README.md](README.md#local-answers)). An event stream between the app and a service behind this process has to pass
+through event by event. Today two kinds do: a `text/event-stream` answer of `WALLET_API_URL`, and an upgrade (for
+example a WebSocket) tunnelled to `BACKEND_URL`, whose bytes pass in both directions as they arrive. An upgrade is
+closed here, not tunnelled, when its path is invalid, when its path is `/v1/wallet` or below it, or when the request is
+listed (`isKnownLocalRequest`); every other upgrade is tunnelled to `BACKEND_URL`. Whether a request is listed depends
+on more than its path ([This process](#this-process)). The answer to an HTTP request forwarded to `BACKEND_URL` is held
+back until its end. When a stream breaks, the client has to learn it at once, so that the app reconnects and catches up.
+A reload has to start the real comparison at once, off the request path of a listed route, and the app has to learn that
+it runs and how it ended; today a reload that sends a listed request only reads what is stored. The rules of this
+repository on response times stay as they are: a listed request never waits on `BACKEND_URL`, and an event stream of
+`WALLET_API_URL` is judged by its opening ([docs/response-time-rule.md](docs/response-time-rule.md), item 4). That item
+does not cover a tunnelled upgrade, which leaves no response-time line. What the app may do and which connections it may
+open is defined only in its own repository
+([DFXswiss/app](https://github.com/DFXswiss/app/blob/develop/CONTRIBUTING.md#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based)).
 
 ## Affected tests and response times
 
@@ -128,7 +138,7 @@ first (it installs `c8` and `typescript`); `npm start` and the scripts that
 need `dist/` build it. Where this file says `server.js` behaviour, it means the
 behaviour of the process in `src/`.
 
-The 100% coverage gate applies to all production TypeScript in `src/`. c8 measures the compiled `dist/**/*.js` and reports it against `src/` through the source maps. The `scripts/` directory contains local start helpers, the script that renews `docs/response-times.csv` (its tests run in `bash test/test-offered-routes.sh`) and the scripts that start one heavy test run and enter its result (their tests run in `bash test/test-a38-guard.sh`) and is not copied into the Docker image, so c8 excludes `scripts/**`. The root gate also excludes `packages/**`: packages/core has its own 100% gate on its TypeScript sources (`packages/core/.c8rc.json`, run by `test/core-suite.sh` inside `bash test/test-server.sh`), and it is not copied into the Docker image either. Production code in `src/` must not be excluded, and production code must not be listed in `--exclude`.
+The 100% coverage gate applies to all production TypeScript in `src/`. c8 measures the compiled `dist/**/*.js` and reports it against `src/` through the source maps. The `scripts/` directory contains local start helpers, the script that renews `docs/response-times.csv` (its tests run in `bash test/test-offered-routes.sh`), the check of the live tests (`scripts/live-tests/`, its tests run there too) and the scripts that start one heavy test run and enter its result (their tests run in `bash test/test-a38-guard.sh`) and is not copied into the Docker image, so c8 excludes `scripts/**`. The root gate also excludes `packages/**`: packages/core has its own 100% gate on its TypeScript sources (`packages/core/.c8rc.json`, run by `test/core-suite.sh` inside `bash test/test-server.sh`), and it is not copied into the Docker image either. Production code in `src/` must not be excluded, and production code must not be listed in `--exclude`.
 
 The complete c8 exclude list is:
 
@@ -143,8 +153,9 @@ of the database routes, `test/shadow/compare-master-data.js`): like
 The required suite is the GitHub Actions job `test`. It runs `npm ci`, then
 `bash test/test-server.sh` (behaviour pins **and** the 100% coverage gate),
 `bash test/test-offered-routes.sh` (usage catalog vs the served-path
-allowlist, and the tests of `scripts/response-times/`, which also fail when
-`docs/response-times.csv` lacks an endpoint of the code),
+allowlist, the field `liveTest` of every row, and the tests of
+`scripts/response-times/`, which also fail when `docs/response-times.csv`
+lacks an endpoint of the code),
 `bash test/test-release-source-branch.sh`,
 `bash test/test-release-ancestry.sh` (the cases of
 `scripts/release-ancestry.sh` on synthetic histories),
@@ -419,8 +430,23 @@ DFXswiss/app, which has its rows. A new heavy suite is a new run in
 
 `test/ci-start-rule.test.js` fails when a heavy check returns: every job of
 every workflow must be in its lists of light, canceller, control and deploy
-jobs, whatever starts it, and no listed job and no script of `test/` may start
-a heavy run.
+jobs, whatever starts it, and no listed job, no script of `test/` and no npm
+script of any `package.json` may start a heavy run. It reads their commands and
+those of the shell files they call, wherever these are in the repository and at
+any depth. It finds a start from another folder, without the file ending, over
+two lines, by a path like `heavy-runs/./run.js`, through a variable that the
+command or the `env` of its workflow, job or step sets, and by `node --test`
+with a folder, a glob or no file at all. A command that names the tool counts as
+a start, and so does a variable that holds it, unless the name stands in a
+condition (`test`, `[`, `[[`), which starts nothing.
+
+It does not follow these, so the review has to find them: a start inside a file
+of another kind (a JavaScript file, a `Makefile`, an action), a path or a file
+name that comes from an array, a parameter, `$GITHUB_ENV` or the output of
+another command, a variable a shell file gets from its caller, the folder a
+shell file is called from (it is read as if it started in the root), a copy of
+the tool or of a heavy test under another name, and what lies in a folder named
+`node_modules`, `dist`, `build-test` or `coverage`.
 
 The workflows follow one pattern. A light workflow triggers on `push` to
 exactly `develop`, `staging` and `main`, on `workflow_dispatch` with the
@@ -740,12 +766,15 @@ exactly its head:
    `main`, as before); on a release into `main`, `Release source branch` also
    fails while a heavy test run of `test/heavy-runs.json` has no current
    result in the list of `docs/test-results.csv` and its entries (`node scripts/heavy-runs/check.js`), so
-   those runs are enforced by it, not by `release gate`;
+   those runs are enforced by it, not by `release gate`; it also
+   judges the live tests on PRD
+   ([Live test before an endpoint moves here](#live-test-before-an-endpoint-moves-here));
 2. the rows of the full-stack E2E: on a release into `main`, `Release source
    branch` also reads the rows of the runs `e2e/…` of the public app
    repository from its `develop` (`node scripts/heavy-runs/app-e2e.js`) and
    fails unless each is green and at most 72 hours old, or ignored for now, as
-   the app's own release does. It starts no test and reads no run of GitHub.
+   the app's own release does. A row whose run is gone is only named. It
+   starts no test and reads no run of GitHub.
    What a green row says: the nightly measuring run tested `develop` of the
    app with `develop` of this repository, wallet-api and the API within 72
    hours. It does not say that exactly this release head was in that stack;
@@ -1041,6 +1070,8 @@ When applicable, every pull request must include:
    branch lives in a fork); `branch` and `pullRequest` exclude each other,
    and `test/offered-routes.test.js` refuses any other form. An `unidentified` row is catalog-complete for CI and is
    **not** a grant to change that path. Private repositories are not named.
+   The row also has the field `liveTest`:
+   [Live test before an endpoint moves here](#live-test-before-an-endpoint-moves-here).
 5. **A note in the PR body** when the outward behaviour of this layer changes
    (cache, 503 bodies, `x-front-api`, which paths are answered here versus
    forwarded). Do not name private repositories. Do not name unknown routes.
@@ -1220,6 +1251,65 @@ this repository is [docs/response-time-rule.md](docs/response-time-rule.md). Loc
   DFXswiss/app, `docs/response-time-inventory.md`, and this process keeps its own share of the call within the maximum.
 - **Review:** REVIEW.md, section 13.
 
+## Live test before an endpoint moves here
+
+The live check runs the shared tests of DFXswiss/app
+([docs/test-environments.md](https://github.com/DFXswiss/app/blob/develop/docs/test-environments.md)) against the
+running systems around the clock, every few minutes. An endpoint is switched to this process only when one of these
+tests covers its use in the app. This section is the whole rule; every other text links to it.
+
+1. **What a switch is.** Every change after which this process itself answers a method and path it forwarded before.
+   A wider match of a route that is already listed is a switch too, for example with a query string or a non-empty
+   `Authorization`, and so is turning on a feature switch that has this effect.
+2. **What covers an endpoint.** The live test walks a real flow of the app that uses the endpoint and checks the status
+   and the content of the endpoint's answer. Once the switch runs in an environment, the test also checks there that
+   this process gave the answer: `x-front-api` is `local`, `hit` or `db`, a header a forwarded answer does not get here.
+   A page that merely opens, or a redirect to the login, covers nothing.
+3. **Before the merge into `develop`** the live test has been green on DEV for 24 hours without a break.
+4. **Before the release into `main`** it has been green on PRD for 24 hours without a break as well. That is possible
+   before the switch: the upstream HTTP backend still answers the endpoint there, and the test checks the same use.
+5. **After the switch** the live test keeps running, and its failure on PRD raises an alarm. As long as the endpoint is
+   answered here, nobody removes the test, switches it off or takes its checks out.
+6. **Proof.** The CI cannot read the monitoring. Someone who can read it therefore gives the proof in the pull request
+   that enters the time: for each environment the first and the last green run, the number of runs between them, and
+   that none of them was red.
+7. **Merge blocker.** A live test that is missing, red or green for less than 24 hours blocks the merge: on DEV the
+   merge into `develop`, on PRD the release into `main`. The rule comes on top of the frontend E2E ("Testing") and
+   replaces no part of it.
+
+**The field `liveTest`.** Every row of [offered-routes.json](offered-routes.json) has it. It names the spec file on the
+default branch of DFXswiss/app, the title of the test and, per environment, the first green run of the unbroken series
+in UTC:
+
+```json
+"liveTest": {
+  "repo": "DFXswiss/app",
+  "path": "e2e-stack/specs/shared/<file>.spec.ts",
+  "test": "<title of the test>",
+  "greenSince": { "dev": "2026-01-31T12:00:00Z", "prd": "2026-02-02T12:00:00Z" }
+}
+```
+
+`node scripts/live-tests/check.js` judges the field in `bash test/test-offered-routes.sh`, without network or secret.
+It fails for a row without the field or with a malformed one, and while `dev` is less than 24 hours old. It judges the
+moment it runs, so a run that failed for the age alone is started again later.
+
+PRD is judged by `Release source branch` alone, and only on a pull request into `main`: its step on the full-stack E2E
+of DFXswiss/app calls `node scripts/heavy-runs/app-e2e.js`, which also runs the check with `--release` and then fails
+while `prd` is missing or less than 24 hours old. A green `test` says nothing about PRD. When `Release source branch`
+runs on the release pull request, and that no branch requires it today, says "CI runs"; until it is required, whoever
+merges makes sure that it ran on the head and passed.
+
+The check does not see a match widened by a query string or `Authorization`, a feature switch that is turned on, or a
+red run in the monitoring; the review does ([REVIEW.md](REVIEW.md), item 11). It does not see either that the upstream
+newly lists a nested path in its swagger snapshot, which this process then answers without a pull request here.
+
+**Gaps.** The rows of `GAP_ROWS` in `scripts/live-tests/check.js` are answered here without a live test that meets this
+rule. Such a row has `"gap": true` and a `note` that says what is missing. A gap allows no switch: a wider match needs
+the live test first. No row is added to `GAP_ROWS`, and a row leaves it for good: `test/offered-routes.test.js` pins its
+names and its length. A gap is closed in one pull request with the times of both environments, because the release into
+`main` needs both; it takes the row off `GAP_ROWS` and lowers `GAP_COUNT` in that test.
+
 ## Naming & code style
 
 - camelCase, American English, methods are verbs, positive boolean names.
@@ -1302,7 +1392,9 @@ enforces the catalog, not the foreign suite. A mocked API intercept that
 never reaches this process is not E2E of this layer. Nobody, neither a
 reviewer nor an AI agent, merges a change to an offered function until that
 E2E exists (on the default branch, a named branch or the head of a named pull
-request of the named public repo).
+request of the named public repo). Before an endpoint is switched to this
+process it also needs a live test
+([Live test before an endpoint moves here](#live-test-before-an-endpoint-moves-here)).
 
 `test/features.test.js` (arm `feature_config` of `test/test-server.sh`) pins
 the versioned feature configuration: one file per environment, exactly the

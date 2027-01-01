@@ -19,6 +19,9 @@ class Country extends CountryBase {}
 // The TIN part of a country with the column defaults and no format.
 const TIN_DEFAULTS = '"tinIndividual":"Required","tinEntity":"Required","tinFormat":null,"tinFormatDescription":null';
 
+// The CARF part of a country with the column defaults, the end of every DTO.
+const CARF_DEFAULTS = '"carfEnable":false,"carfReciprocal":null';
+
 function country(values: Partial<Country>): Country {
   return Object.assign(new Country(), {
     id: 7,
@@ -40,6 +43,7 @@ function country(values: Partial<Country>): Country {
     realunitNationality: RealUnitNationality.OK,
     taxTinIndividual: TaxTinRequirement.REQUIRED,
     taxTinEntity: TaxTinRequirement.REQUIRED,
+    carfEnable: false,
     ...values,
   });
 }
@@ -59,6 +63,8 @@ test('country dto keeps the key order of the API', () => {
       RealUnitNationality.OK +
       '","residenceExisting":null,"nationalityExisting":null,"ipEnable":true,"ipExisting":null,"taxEnable":null,"taxExisting":false},' +
       TIN_DEFAULTS +
+      ',' +
+      CARF_DEFAULTS +
       '}',
   );
 });
@@ -203,6 +209,8 @@ test('country dto maps each source flag to its own field', () => {
         REALUNIT_NULLS +
         ',' +
         TIN_DEFAULTS +
+        ',' +
+        CARF_DEFAULTS +
         '}',
     );
   }
@@ -292,7 +300,11 @@ test('country dto maps each tin requirement level of individuals and entities', 
   for (const { flags, json } of TIN_LEVEL_ROWS) {
     const dto = CountryDtoMapper.entityToDto(country(flags));
 
-    assert.ok(JSON.stringify(dto).endsWith(',' + json + ',"tinFormat":null,"tinFormatDescription":null}'));
+    assert.ok(
+      JSON.stringify(dto).endsWith(
+        ',' + json + ',"tinFormat":null,"tinFormatDescription":null,' + CARF_DEFAULTS + '}',
+      ),
+    );
   }
 });
 
@@ -303,7 +315,9 @@ test('country dto keeps the tin format and its description, and maps no format t
   assert.ok(
     JSON.stringify(withFormat).endsWith(
       ',"tinIndividual":"Required","tinEntity":"Required","tinFormat":"\\\\d{3}\\\\.\\\\d{4}\\\\.\\\\d{4}\\\\.\\\\d{2}",' +
-        '"tinFormatDescription":"756.XXXX.XXXX.XX"}',
+        '"tinFormatDescription":"756.XXXX.XXXX.XX",' +
+        CARF_DEFAULTS +
+        '}',
     ),
   );
 
@@ -321,7 +335,25 @@ test('country dto keeps the tin format and its description, and maps no format t
     const dto = CountryDtoMapper.entityToDto(
       country({ taxTinFormat: empty, taxTinFormatDescription: empty } as unknown as Partial<Country>),
     );
-    assert.ok(JSON.stringify(dto).endsWith(',' + TIN_DEFAULTS + '}'));
+    assert.ok(JSON.stringify(dto).endsWith(',' + TIN_DEFAULTS + ',' + CARF_DEFAULTS + '}'));
+  }
+});
+
+// The two flags take different values in every row but the first, so swapped
+// columns or a `||` in place of `?? null` change a JSON.
+test('country dto maps each carf flag to its own field and maps no value to null', () => {
+  const rows: { flags: Partial<Country>; json: string }[] = [
+    { flags: { carfEnable: true, carfReciprocal: true }, json: '"carfEnable":true,"carfReciprocal":true' },
+    { flags: { carfEnable: true, carfReciprocal: false }, json: '"carfEnable":true,"carfReciprocal":false' },
+    { flags: { carfEnable: false, carfReciprocal: true }, json: '"carfEnable":false,"carfReciprocal":true' },
+    { flags: { carfEnable: false, carfReciprocal: undefined }, json: CARF_DEFAULTS },
+    { flags: { carfEnable: false, carfReciprocal: null } as unknown as Partial<Country>, json: CARF_DEFAULTS },
+  ];
+
+  for (const { flags, json } of rows) {
+    const dto = CountryDtoMapper.entityToDto(country(flags));
+
+    assert.ok(JSON.stringify(dto).endsWith(',"tinFormatDescription":null,' + json + '}'));
   }
 });
 
@@ -352,5 +384,7 @@ test('country dto columns are the columns the mapper reads', () => {
     'taxTinEntity',
     'taxTinFormat',
     'taxTinFormatDescription',
+    'carfEnable',
+    'carfReciprocal',
   ]);
 });

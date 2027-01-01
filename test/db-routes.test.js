@@ -114,6 +114,8 @@ const countryRows = [
     taxTinEntity: 'Optional',
     taxTinFormat: '\\d{11}',
     taxTinFormatDescription: '11 digits',
+    carfEnable: true,
+    carfReciprocal: false,
   },
   {
     id: 1,
@@ -141,6 +143,8 @@ const countryRows = [
     taxTinEntity: 'NotIssued',
     taxTinFormat: null,
     taxTinFormatDescription: null,
+    carfEnable: false,
+    carfReciprocal: null,
   },
 ];
 const languageRows = [
@@ -240,11 +244,12 @@ async function main() {
   if (!sameJson(Object.keys(languageFind.options.select), dbRoutes.LANGUAGE_DTO_COLUMNS)) fail('language projection');
   if (!sameJson(countries, CountryDtoMapper.entitiesToDto(countryRows))) fail('country mapping must be the core mapper');
   if (!sameJson(languages, LanguageDtoMapper.entitiesToDto(languageRows))) fail('language mapping must be the core mapper');
-  const countryKeys = ['id', 'symbol', 'symbol3', 'name', 'foreignName', 'locationAllowed', 'ibanAllowed', 'kycAllowed', 'kycOrganizationAllowed', 'nationalityAllowed', 'bankAllowed', 'cardAllowed', 'cryptoAllowed', 'realunit', 'tinIndividual', 'tinEntity', 'tinFormat', 'tinFormatDescription'];
-  if (!sameJson(Object.keys(countries[0]), countryKeys)) fail('country body keys and order (with symbol3, realunit and the TIN settings): ' + Object.keys(countries[0]));
+  const countryKeys = ['id', 'symbol', 'symbol3', 'name', 'foreignName', 'locationAllowed', 'ibanAllowed', 'kycAllowed', 'kycOrganizationAllowed', 'nationalityAllowed', 'bankAllowed', 'cardAllowed', 'cryptoAllowed', 'realunit', 'tinIndividual', 'tinEntity', 'tinFormat', 'tinFormatDescription', 'carfEnable', 'carfReciprocal'];
+  if (!sameJson(Object.keys(countries[0]), countryKeys)) fail('country body keys and order (with symbol3, realunit, the TIN and the CARF settings): ' + Object.keys(countries[0]));
   if (!sameJson(countries.map((c) => [c.tinIndividual, c.tinEntity, c.tinFormat, c.tinFormatDescription]), [['Required', 'Optional', '\\d{11}', '11 digits'], ['NotIssued', 'NotIssued', null, null]])) {
     fail('country TIN settings: ' + JSON.stringify(countries));
   }
+  if (!sameJson(countries.map((c) => [c.carfEnable, c.carfReciprocal]), [[true, false], [false, null]])) fail('country CARF settings: ' + JSON.stringify(countries));
   if (!sameJson(Object.keys(countries[0].realunit), ['residence', 'nationality', 'residenceExisting', 'nationalityExisting', 'ipEnable', 'ipExisting', 'taxEnable', 'taxExisting'])) fail('realunit keys');
   if (!sameJson(Object.keys(languages[0]), ['id', 'name', 'symbol', 'foreignName', 'enable'])) fail('language body keys and order');
   if (!sameJson(countries.map((c) => c.id), [2, 1]) || !sameJson(languages.map((l) => l.id), [3, 1])) fail('row order must be the order the database returns');

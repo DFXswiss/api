@@ -50,8 +50,9 @@
 //      measuring run and with scripts/heavy-runs/run.js (CONTRIBUTING.md, Heavy
 //      suites), so no job is in none of the lists above, also not one that
 //      starts only by hand (workflow_dispatch) or from another workflow
-//      (workflow_call), and no listed job and no script of test/ starts a run
-//      of test/heavy-runs.json;
+//      (workflow_call), and no listed job, no script of test/ and no npm
+//      script of any package.json starts a run of test/heavy-runs.json, also
+//      not through a shell file anywhere in the repository;
 //   l) a workflow sets no workflow-level permissions, or any workflow or job
 //      other than the release gate's gate and verdict jobs may write check
 //      runs (checks: write or write-all): the check runs "release gate" and
@@ -74,6 +75,7 @@ const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { isDeepStrictEqual } = require('util');
 const YAML = require('yaml');
+const { heavyFiles: heavyTestsOf, readDefinition } = require('../scripts/heavy-runs/run');
 
 const repoRoot = path.resolve(__dirname, '..');
 const workflowDir = path.join(repoRoot, '.github', 'workflows');
@@ -126,9 +128,133 @@ const BUILD_OR_TEST_COMMAND = /(^|[\s;&|(`$])(npm|npx|node|yarn|pnpm|make|docker
 const BROWSER_OR_SERVICE =
   /playwright\s+(install|test)|puppeteer|browser-actions\/|cypress|systemctl\s+start|\bservice\s+\S+\s+start\b|pg_ctl/i;
 const START_WORKFLOW_COMMAND = /\bgh\s+(workflow\s+run|run\s+rerun)\b/;
-// A command that starts a run of test/heavy-runs.json, by its tool or by its test
-// file. The checks of the rows (check.js, app-e2e.js) start none.
-const HEAVY_COMMAND = /\bnode\b[^\n;&|]*(scripts\/heavy-runs\/run\.js|\.pg\.test\.js)/;
+// The commands that start a run of test/heavy-runs.json. The checks of the rows
+// (check.js, app-e2e.js) and the tests beside the tool start none.
+const HEAVY_COMMANDS = [
+  // the tool by its path, also without its ending
+  /\bheavy-runs\/run(\.js)?(?![\w.-])/,
+  // the tool after a cd into its folder or through a variable that holds the folder
+  /\bheavy-runs\/*(?![\w./*-])[\s\S]*?\bnode\b[^\n;&|]*?[\s/]run(\.js)?(?![\w.-])/,
+  // a heavy test file as an argument of node or in a variable
+  /(\bnode\b[^\n;&|]*|=\S*)\.pg\.test(\.js)?(?![\w.-])/,
+];
+// A variable a command sets, the one of a for loop, and the use of one.
+const VARIABLE =
+  /(?<![\w$.{-])([A-Za-z_]\w*)=((?:"[^"]*"|'[^']*'|[^\s;&|()<>`"'])*)|(?<![\w-])for\s+([A-Za-z_]\w*)\s+in\s+([^\n;]*)|\$\{\{\s*env\.\w+\s*\}\}|\$\{\w+\}|\$[A-Za-z_]\w*/g;
+const USED = /\$\{\{\s*env\.(\w+)\s*\}\}|\$\{(\w+)\}|\$([A-Za-z_]\w*)/g;
+// The command with the values of the variables it sets itself, each from its line
+// on. One that takes its value from another command stays a name.
+function withValues(command) {
+  const values = new Map();
+  const filled = (text) => text.replace(USED, (use, a, b, c) => values.get(a ?? b ?? c) ?? use);
+  return command.replace(VARIABLE, (found, name, value, item, items) => {
+    if (!name && !item) return filled(found);
+    const given = filled(value ?? items);
+    if (/\$\(|`|\$$/.test(given)) values.delete(name ?? item);
+    else values.set(name ?? item, given.replace(/["']/g, ''));
+    return name ? `${name}=${given}` : `for ${item} in ${given}`;
+  });
+}
+// The conditions test, [ and [[, which start nothing. One with a command inside
+// stays.
+const CONDITION =
+  /(^|[\n;&|(!{]|(?<![\w-])(?:if|elif|while|until|then|else|do)(?=\s))\s*(?:\[\[\s[^\n(`]*?\s\]\]|\[\s[^\n;&|(`]*?\s\]|test\s[^\n;&|()`]*)/g;
+// The root of the repository as a GitHub expression, whose spaces would split a
+// path into words, and as the variable of the runner at the end of a word.
+const WORKSPACE_EXPRESSION = /\$\{\{\s*github\.workspace\s*\}\}/gi;
+const WORKSPACE = /\$(?:GITHUB_WORKSPACE|\{GITHUB_WORKSPACE\})\/?$/;
+// A command as the shell reads it: a backslash at the end of a line joins it with
+// the next one, the workspace expression is the variable of the runner, quotes are
+// no part of a word, and a/./b and a//b are a/b.
+const asShellReads = (command) =>
+  withValues(command.replace(/\\\r?\n/g, '').replace(WORKSPACE_EXPRESSION, () => '${GITHUB_WORKSPACE}'))
+    .replace(/[\\'"]/g, '')
+    .replace(/\/(?:\.?\/)*(?:\.(?=[\s;&|)]|$))?/g, '/')
+    .replace(CONDITION, '$1 true');
+// The heavy test files of this repository.
+const HEAVY_TESTS = heavyTestsOf(readDefinition().heavy);
+// Whether a folder, a file or a glob from the root holds a heavy test file.
+const holdsHeavyTest = (place) =>
+  HEAVY_TESTS.some((file) => place === '.' || [place, `${place}/**`].some((glob) => path.posix.matchesGlob(file, glob)));
+// What stands before the last variable without a known value is taken for the
+// root of the repository, as in "$repo_root"/test.
+const UNKNOWN = /^.*\$(?:\{[^}]*\}|[@*]|\w*)\/?/;
+const placeOf = (folder, word) => path.posix.join(UNKNOWN.test(word) ? '.' : folder, word.replace(UNKNOWN, '')).replace(/\/$/, '');
+// The options of node --test whose value is a word of its own, and redirections.
+const NO_TEST_FILE =
+  /\s(?:-r|--require|--import|--test-(?:name-pattern|skip-pattern|concurrency|timeout|reporter|reporter-destination|shard|isolation))\s+\S+|\d*[<>]+\s*\S*/g;
+// Whether node --test finds a heavy test file: by a folder, by a glob, or because
+// it names none and takes the folder it runs in. `folder` is where the command starts.
+function findsHeavyTest(text, folder) {
+  const outer = [];
+  let at = folder;
+  for (const part of text.split(/([\n;&|()`])/)) {
+    if (part === '(') outer.push(at);
+    if (part === ')') at = outer.pop() ?? at;
+    const words = part.replace(NO_TEST_FILE, ' ').trim().split(/\s+/);
+    const cd = words.indexOf('cd');
+    if (cd >= 0) at = placeOf(at, words.slice(cd + 1).find((word) => !word.startsWith('-')) ?? '$HOME');
+    const node = words.findIndex((word) => /(^|\/)node$/.test(word));
+    if (node < 0 || !words.includes('--test', node)) continue;
+    const named = words.slice(node + 1).filter((word) => !word.startsWith('-'));
+    // A variable alone can hold any file, but the workspace is the root itself.
+    const places = named.filter((word) => word.replace(UNKNOWN, '') || WORKSPACE.test(word)).map((word) => placeOf(at, word));
+    if (!named.some((word) => /[/.*$]/.test(word))) places.push(at);
+    if (places.some(holdsHeavyTest)) return true;
+  }
+  return false;
+}
+// Whether a command starts a heavy run; `folder` is where it starts, from the root.
+function startsHeavyRun(command, folder = '.') {
+  const text = asShellReads(command);
+  return HEAVY_COMMANDS.some((pattern) => pattern.test(text)) || findsHeavyTest(text, folder);
+}
+// All files below `root` but those of folders that hold no source.
+const NO_SOURCES = new Set(['.git', 'node_modules', 'dist', 'build-test', 'coverage']);
+function filesIn(root, folder = '') {
+  return fs.readdirSync(path.join(root, folder), { withFileTypes: true }).flatMap((entry) => {
+    const name = path.posix.join(folder, entry.name);
+    if (entry.isDirectory()) return NO_SOURCES.has(entry.name) ? [] : filesIn(root, name);
+    return entry.isFile() ? [name] : [];
+  });
+}
+// The shell files a job can call, by their path below `root`, with their text.
+function shellFilesIn(root) {
+  const texts = filesIn(root).map((name) => [name, fs.readFileSync(path.join(root, name), 'utf8')]);
+  return new Map(texts.filter(([name, text]) => /\.(ba)?sh$/.test(name) || /^#!.*\b(ba|da|k|z)?sh\b/.test(text)));
+}
+// Whether a command names a shell file, by its file name alone: the folder can
+// come from a cd or a variable.
+function callsFile(command, file) {
+  const name = path.posix.basename(file).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|[^\\w.-])${name}(?![\\w.-])`).test(asShellReads(command));
+}
+// The shell files a command goes through to a heavy run, none for one that
+// starts it itself, or undefined when it reaches none. `folder` is where the
+// command starts; a shell file is read as if it started in the root. `seen` holds
+// the files followed already, so files that call each other end.
+function heavyChain(command, files, folder = '.', seen = new Set()) {
+  if (startsHeavyRun(command, folder)) return [];
+  for (const [file, text] of files) {
+    if (seen.has(file) || !callsFile(command, file)) continue;
+    seen.add(file);
+    const rest = heavyChain(text, files, '.', seen);
+    if (rest) return [file, ...rest];
+  }
+  return undefined;
+}
+// Only the shell files that reach a heavy run: a command that names none of
+// them needs no second walk through the others.
+const heavyFilesOf = (files) => new Map([...files].filter(([, text]) => heavyChain(text, files)));
+const through = (chain) => (chain.length ? ` through ${chain.join(' -> ')}` : '');
+const HEAVY_FILES = heavyFilesOf(shellFilesIn(repoRoot));
+// The command of a step with its variables and the folder it runs in.
+function commandOf(step, job, workflow) {
+  const env = [workflow, job, step].flatMap((from) => Object.entries(from.env ?? {}));
+  const given = env.map(([name, value]) => `${name}='${String(value).replaceAll("'", '')}'\n`).join('');
+  const folder = [step, job.defaults?.run, workflow.defaults?.run].map((from) => from?.['working-directory']).find(Boolean);
+  return `${given}${folder ? `cd ${folder}\n` : ''}${step.run ?? ''}`;
+}
 const DEPLOY_NOTIFY = /-f\s+event_type=image-published\b/;
 const PR_GROUP = '${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}';
 const PUSH_GROUP = '${{ github.workflow }}-${{ github.ref }}';
@@ -629,7 +755,7 @@ const normalise = (text) => String(text).replace(/\s+/g, ' ').trim();
 const FILE_PINS = {
   'release-gate-main.yml': '71dc891edbe35374556ac33be995248f5ecb267395c6ce1a21a0353f86095fc6',
   'cancel-light-test.yml': '76a267e55f8d764bfe918f542c7143f0b6d413030a43dc03845fc373610dcedf',
-  'release-source-branch.yml': '739a5b778507f13f43e74498d84427a6df94b77ca9584aeeeafbd09eac6c3285',
+  'release-source-branch.yml': '866a714b49c74ac8ad945201d954e7a117b5ed0e59e9346d367e9a247229cf7c',
 };
 const contentHash = (text) => require('crypto').createHash('sha256').update(normalise(text)).digest('hex');
 // A condition value as written: without ${{ it is an expression; with ${{ it
@@ -681,7 +807,7 @@ function groupOf(concurrency) {
   return typeof concurrency === 'string' ? concurrency : concurrency?.group;
 }
 
-function check(dir) {
+function check(dir, heavyFiles = HEAVY_FILES) {
   const problems = [];
   const fail = (rule, message) => problems.push(`${rule}) ${message}`);
   const files = fs
@@ -756,7 +882,8 @@ function check(dir) {
       const key = `${file}:${job}`;
       if (kindOf(key) === null) fail('k', `${key} is not light, canceller, control or deploy; a heavy check runs only outside the CI, also not by hand (CONTRIBUTING.md, Heavy suites)`);
       for (const step of body.steps ?? []) {
-        if (HEAVY_COMMAND.test(String(step.run ?? ''))) fail('k', `${key} starts a heavy run (${step.name ?? step.run}); a heavy check runs only outside the CI`);
+        const chain = heavyChain(commandOf(step, body, workflow), heavyFiles);
+        if (chain) fail('k', `${key} starts a heavy run${through(chain)} (${step.name ?? step.run}); a heavy check runs only outside the CI`);
       }
     }
 
@@ -1462,6 +1589,27 @@ const MUTATIONS = [
   { id: 'heavy-run-in-light-job', file: 'test.yml', from: '      - run: bash test/test-server.sh\n', to: "      - run: bash test/test-server.sh\n      - run: node scripts/heavy-runs/run.js 'db routes pg'\n", rule: 'k' },
   { id: 'heavy-test-in-light-job', file: 'test.yml', from: '      - run: bash test/test-server.sh\n', to: '      - run: bash test/test-server.sh\n      - run: node --test test/db-routes.pg.test.js\n', rule: 'k' },
   { id: 'heavy-run-in-control-job', file: 'release-source-branch.yml', from: '          node scripts/heavy-runs/check.js\n', to: "          node scripts/heavy-runs/run.js 'db routes pg'\n", rule: 'k' },
+  { id: 'heavy-run-from-its-folder', file: 'test.yml', from: '      - run: bash test/test-server.sh\n', to: "      - run: bash test/test-server.sh\n      - run: cd scripts/heavy-runs && node run.js 'db routes pg'\n", rule: 'k' },
+  { id: 'heavy-run-in-working-directory', file: 'test.yml', from: '      - run: bash test/test-server.sh\n', to: "      - run: bash test/test-server.sh\n      - run: node run.js 'db routes pg'\n        working-directory: scripts/heavy-runs\n", rule: 'k' },
+  { id: 'heavy-run-in-default-directory', file: 'front-api-dev.yaml', pairs: [['\njobs:\n', '\ndefaults:\n  run:\n    working-directory: scripts/heavy-runs\n\njobs:\n'], ['    steps:\n', "    steps:\n      - run: node run.js 'db routes pg'\n"]], rule: 'k' },
+  { id: 'heavy-run-without-ending', file: 'test.yml', from: '      - run: bash test/test-server.sh\n', to: "      - run: bash test/test-server.sh\n      - run: node scripts/heavy-runs/run 'db routes pg'\n", rule: 'k' },
+  { id: 'heavy-run-continued-line', file: 'test.yml', from: '      - run: bash test/test-server.sh\n', to: '      - run: bash test/test-server.sh\n      - run: |\n          node --test \\\n            test/db-routes.pg.test.js\n', rule: 'k' },
+  { id: 'heavy-run-on-two-lines', file: 'test.yml', from: '      - run: bash test/test-server.sh\n', to: "      - run: bash test/test-server.sh\n      - run: |\n          cd scripts/heavy-runs\n          node run.js 'db routes pg'\n", rule: 'k' },
+  { id: 'heavy-run-by-folder', file: 'test.yml', from: "      - run: bash test/test-server.sh\n", to: "      - run: bash test/test-server.sh\n      - run: node --test test/\n", rule: 'k' },
+  { id: 'heavy-run-by-glob', file: 'test.yml', from: "      - run: bash test/test-server.sh\n", to: "      - run: bash test/test-server.sh\n      - run: node --test test/*.test.js\n", rule: 'k' },
+  { id: 'heavy-run-by-workspace-glob', file: 'test.yml', from: "      - run: bash test/test-server.sh\n", to: "      - run: bash test/test-server.sh\n      - run: node --test \"${{ github.workspace }}/test/*.test.js\"\n", rule: 'k' },
+  { id: 'heavy-run-from-workspace-env', file: 'test.yml', from: "      - run: bash test/test-server.sh\n", to: "      - run: bash test/test-server.sh\n      - run: node --test \"$ROOT/test/*.test.js\"\n        env:\n          ROOT: ${{ github.workspace }}\n", rule: 'k' },
+  { id: 'heavy-run-in-workspace-directory', file: 'test.yml', from: "      - run: bash test/test-server.sh\n", to: "      - run: bash test/test-server.sh\n      - run: node --test\n        working-directory: ${{ github.workspace }}/test\n", rule: 'k' },
+  { id: 'light-tests-by-workspace-glob-allowed', file: 'test.yml', from: "      - run: bash test/test-server.sh\n", to: "      - run: bash test/test-server.sh\n      - run: node --test \"${{ github.workspace }}/scripts/heavy-runs/*.test.js\"\n", allowed: true },
+  { id: 'heavy-run-with-dot-folder', file: 'test.yml', from: "      - run: bash test/test-server.sh\n", to: "      - run: bash test/test-server.sh\n      - run: node scripts/heavy-runs/./run.js 'db routes pg'\n", rule: 'k' },
+  { id: 'heavy-run-from-step-env', file: 'test.yml', from: "      - run: bash test/test-server.sh\n", to: "      - run: bash test/test-server.sh\n      - run: node \"$TOOL\" 'db routes pg'\n        env:\n          TOOL: scripts/heavy-runs/run.js\n", rule: 'k' },
+  { id: 'heavy-run-name-from-step-env', file: 'test.yml', from: "      - run: bash test/test-server.sh\n", to: "      - run: bash test/test-server.sh\n      - run: node scripts/heavy-runs/${{ env.TOOL }} 'db routes pg'\n        env:\n          TOOL: run.js\n", rule: 'k' },
+  { id: 'heavy-run-from-workflow-env', file: 'front-api-dev.yaml', pairs: [['\n  TAG: beta\n', '\n  TAG: beta\n  TOOLS: scripts/heavy-runs\n'], ['    steps:\n', "    steps:\n      - run: node \"$TOOLS/run.js\" 'db routes pg'\n"]], rule: 'k' },
+  { id: 'heavy-run-looked-for-allowed', file: 'test.yml', from: "      - run: bash test/test-server.sh\n", to: "      - run: bash test/test-server.sh\n      - run: test -f scripts/heavy-runs/run.js\n", allowed: true },
+  { id: 'light-tests-by-glob-allowed', file: 'test.yml', from: "      - run: bash test/test-server.sh\n", to: "      - run: bash test/test-server.sh\n      - run: node --test scripts/heavy-runs/*.test.js scripts/response-times/\n", allowed: true },
+  { id: 'heavy-rows-from-step-env-allowed', file: 'test.yml', from: "      - run: bash test/test-server.sh\n", to: "      - run: bash test/test-server.sh\n      - run: node \"$TOOL\"\n        env:\n          TOOL: scripts/heavy-runs/check.js\n", allowed: true },
+  { id: 'heavy-rows-from-their-folder-allowed', file: 'test.yml', from: '      - run: bash test/test-server.sh\n', to: '      - run: bash test/test-server.sh\n      - run: cd scripts/heavy-runs && node check.js && node --test run.test.js\n', allowed: true },
+  { id: 'heavy-rows-in-working-directory-allowed', file: 'test.yml', from: '      - run: bash test/test-server.sh\n', to: '      - run: bash test/test-server.sh\n      - run: node check.js\n        working-directory: scripts/heavy-runs\n', allowed: true },
   { id: 'unlisted-by-hand', file: 'tool.yml', add: 'name: tool\non:\n  workflow_dispatch:\npermissions: {}\njobs: {}\n', rule: 'h' },
   // the rows of the app's full-stack E2E stay judged on the release into main
   { id: 'release-source-app-rows-gone', file: 'release-source-branch.yml', from: '      - name: Require a current result of every full-stack E2E run of DFXswiss/app\n', to: '      - name: Require nothing\n', rule: 'b' },
@@ -2016,27 +2164,172 @@ function collectMutationResults(results) {
   return { failures, rows };
 }
 
-// k) What a job of the CI reaches through a script of the repository: every
-// script of test/ and `npm test` start no heavy run. First the pattern itself.
+// k) What a job of the CI reaches through a script of the repository: no script
+// of test/ and no npm script starts a heavy run. An npm script counts whether a
+// job calls it or not, so it does not matter how a call is written. First the
+// commands themselves.
 const HEAVY_COMMAND_CASES = [
   ["node scripts/heavy-runs/run.js 'db routes pg'", true],
+  ["node scripts/heavy-runs/run 'db routes pg'", true],
+  ["node './scripts/heavy-runs/run.js' 'db routes pg'", true],
+  ['node "$repo_root"/scripts/heavy-runs/"run.js"', true],
+  ["node -e 'require(\"./scripts/heavy-runs/run\").main([])'", true],
+  ['cd scripts/heavy-runs && node run.js', true],
+  ['cd scripts/heavy-runs/ && node ./run', true],
+  ['(cd "$repo_root/scripts/heavy-runs"; node --no-warnings run.js)', true],
+  ['cd scripts && node heavy-runs/run.js', true],
+  ['cd scripts/heavy-runs\nnode run.js', true],
+  ['dir=scripts/heavy-runs\nnode "$dir/run.js"', true],
+  ['node \\\n  scripts/heavy-runs/run.js', true],
+  ['node scripts/heavy-\\\nruns/run.js', true],
+  ['cd scripts/heavy-runs && \\\n  node \\\n  run.js', true],
+  ['node --test \\\r\n  test/db-routes.pg.test.js', true],
+  ['node test/db-routes.pg.test', true],
+  ['pg_test="$repo_root/test/db-routes.pg.test.js"\nnode --test "$pg_test"', true],
   ['npx c8 --clean=false --reporter=none node test/db-routes.pg.test.js || fail', true],
   ['node --test "$repo_root/test/db-routes.pg.test.js"', true],
   ['node scripts/heavy-runs/check.js --base origin/develop', false],
   ['node scripts/heavy-runs/app-e2e.js --root "$app"', false],
   ['node --test "$repo_root"/scripts/heavy-runs/*.test.js', false],
   ['node test/db-routes.test.js; test -f test/db-routes.pg.test.js', false],
+  ['node test/db-routes.test.js\ntest -f test/db-routes.pg.test.js', false],
+  ['node \\\n  scripts/heavy-runs/check.js', false],
+  ['node scripts/heavy-runs/enter.js --show', false],
+  ['node --test scripts/heavy-runs/run.test.js', false],
+  ['cd scripts/heavy-runs && node check.js', false],
+  ['cd scripts/heavy-runs && node --test run.test.js', false],
+  ['(cd scripts/heavy-runs && node check.js) && npm run build', false],
+  ['bash test/run-test.sh ok node test/features.test.js', false],
+  ['npm run build && node dist/main.js', false],
+  // node --test with a folder, a glob or no file at all
+  ['node --test test/', true],
+  ['node --test test', true],
+  ['node --test .', true],
+  ['node --test', true],
+  ['node --test > "$log" 2>&1', true],
+  ['node --test --test-name-pattern "db routes"', true],
+  ['node --test test/*.test.js', true],
+  ['node --test "test/**/*.test.js"', true],
+  ['node --test "$repo_root"/test/*.test.js', true],
+  ['npx c8 node --test --test-concurrency=1 ./test/db-*.js', true],
+  ['cd test && node --test *.test.js', true],
+  ['cd scripts && node --test ../test/', true],
+  ['(cd packages/core && node --test) && node --test test/', true],
+  ['for file in test/*.test.js; do node --test "$file"; done', true],
+  ['node --test test/db-routes.test.js test/server.test.js', false],
+  ['node --test scripts/', false],
+  ['node --test --test-name-pattern "db routes" test/server.test.js', false],
+  ['cd packages/core && node --test', false],
+  ['cd packages/core && node --test "build-test/test/**/*.test.js"', false],
+  ['cd scripts/heavy-runs && node --test *.test.js', false],
+  ['for file in scripts/heavy-runs/*.test.js; do node --test "$file"; done', false],
+  // the same from the workspace of GitHub, as an expression and as a variable
+  ['node --test "${{ github.workspace }}/test/*.test.js"', true],
+  ['node --test ${{github.workspace}}/test/', true],
+  ['node --test "${{ github.workspace }}"', true],
+  ['cd "${{ github.workspace }}" && node --test', true],
+  ['cd packages/core && node --test "${{ github.workspace }}/test/"', true],
+  ['root="${{ github.workspace }}"\nnode --test "$root/test/*.test.js"', true],
+  ['node --test "$GITHUB_WORKSPACE/test/*.test.js"', true],
+  ['node --test "${GITHUB_WORKSPACE}/test/*.test.js"', true],
+  ['node --test "$GITHUB_WORKSPACE"', true],
+  ['cd packages/core && node --test "${GITHUB_WORKSPACE}/"', true],
+  ['node --test "${{ github.workspace }}/scripts/heavy-runs/*.test.js"', false],
+  ['node --test "${{ github.workspace }}/test/server.test.js"', false],
+  ['cd "${{ github.workspace }}/packages/core" && node --test', false],
+  ['cd "$GITHUB_WORKSPACE/packages/core" && node --test', false],
+  // a path written in another way, and a part of it in a variable
+  ['node scripts/heavy-runs/./run.js', true],
+  ['node scripts//heavy-runs/.//./run.js', true],
+  ['cd scripts/heavy-runs/. && node run.js', true],
+  ['tool=run.js\nnode "scripts/heavy-runs/$tool"', true],
+  ['tools="$repo_root"/scripts\nnode "$tools/heavy-runs/run.js"', true],
+  ['args="--test test/db-routes.pg.test.js"\nnode $args', true],
+  ['node scripts/heavy-runs/./check.js', false],
+  ['tool=check.js\nnode "scripts/heavy-runs/$tool"', false],
+  // a condition starts nothing, but a command beside it or in it does
+  ['test -f scripts/heavy-runs/run.js', false],
+  ['! test -f "$repo_root/scripts/heavy-runs/run.js" || exit 1', false],
+  ['[ -f scripts/heavy-runs/run.js ] || exit 1', false],
+  ['if [[ -f scripts/heavy-runs/run.js && -x test/run-test.sh ]]; then echo ok; fi', false],
+  ['test -f scripts/heavy-runs/run.js && node scripts/heavy-runs/run.js', true],
+  ['if [ -f scripts/heavy-runs/run.js ]; then node scripts/heavy-runs/run.js; fi', true],
+  ['test -n "$(node scripts/heavy-runs/run.js)"', true],
+  ['[ "$(node scripts/heavy-runs/run.js)" = ok ]', true],
+  ['npm run test scripts/heavy-runs/run.js', true],
 ];
-function runHeavyCases() {
-  const failures = HEAVY_COMMAND_CASES.filter(([command, heavy]) => HEAVY_COMMAND.test(command) !== heavy).map(
-    ([command, heavy]) => `'${command}' is ${heavy ? 'not taken' : 'taken'} for a heavy run`,
+// The shell files of test/, at any depth, and the npm scripts below `root` that
+// start a heavy run, themselves or through the shell files they call.
+function heavyScriptsIn(root) {
+  const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
+  const files = shellFilesIn(root);
+  const shell = [...files].filter(([name]) => name.startsWith('test/')).sort();
+  const manifests = filesIn(root).filter((file) => path.posix.basename(file) === 'package.json').sort();
+  // npm runs a script in the folder of its package.json.
+  const npm = manifests.flatMap((file) =>
+    Object.entries(JSON.parse(read(file)).scripts ?? {}).map(([name, command]) => [`npm script ${name} of ${file}`, command, path.posix.dirname(file)]),
   );
-  const scripts = fs.readdirSync(__dirname).filter((f) => f.endsWith('.sh')).map((f) => [`test/${f}`, fs.readFileSync(path.join(__dirname, f), 'utf8')]);
-  const { test } = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).scripts;
-  for (const [name, text] of [...scripts, ['npm test', test]]) {
-    if (HEAVY_COMMAND.test(text)) failures.push(`k) ${name} starts a heavy run; the light job runs it, and a heavy check runs only outside the CI`);
-  }
-  return failures;
+  return [...shell, ...npm].flatMap(([name, text, folder]) => {
+    const chain = heavyChain(text, files, folder);
+    return chain ? [`${name} starts a heavy run${through(chain)}`] : [];
+  });
+}
+// The same on a small repository with light and heavy scripts of each kind:
+// nested helpers, helpers that call each other, and one without a file ending.
+function runHeavyScriptCase() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'heavy-scripts-'));
+  const put = (file, text) => {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), text);
+  };
+  put('test/light.sh', 'node scripts/heavy-runs/check.js\nbash test/support/ping.sh\n');
+  put('test/support/ping.sh', '. "$dir/pong.sh"\n');
+  put('test/support/pong.sh', '. "$dir/ping.sh"\n');
+  put('test/heavy.sh', 'cd scripts/heavy-runs\nnode run.js\n');
+  put('test/nested.sh', 'bash "$repo_root/test/support/loop-a.sh"\n');
+  put('test/support/loop-a.sh', 'cd scripts && bash loop-b.sh\n');
+  put('scripts/loop-b.sh', 'bash test/support/loop-a.sh\n"$root"/scripts/database\n');
+  put('scripts/database', '#!/usr/bin/env bash\nnode --test test/db-routes.pg.test.js\n');
+  put('scripts/heavy-docs.js', '// scripts/database, node scripts/heavy-runs/run.js\n');
+  put('package.json', JSON.stringify({ scripts: { build: 'tsc', light: 'bash test/light.sh', nested: 'bash scripts/loop-b.sh', 'db:pg': "node scripts/heavy-runs/run.js 'db routes pg'" } }));
+  put('packages/core/package.json', JSON.stringify({ scripts: { test: 'node --test', pg: 'cd ../../scripts/heavy-runs && node run' } }));
+  put('packages/plain/package.json', '{}');
+  // the same outside test, scripts, packages and .github
+  put('tools/pg.sh', 'node "$repo_root/scripts/heavy-runs/./run.js"\n');
+  put('tools/look.sh', 'test -f scripts/heavy-runs/run.js\n');
+  put('tools/package.json', JSON.stringify({ scripts: { pg: 'cd .. && node --test test/', helper: 'bash pg.sh', look: 'bash look.sh', test: 'node --test' } }));
+  put('tools/node_modules/other/package.json', JSON.stringify({ scripts: { pg: 'node scripts/heavy-runs/run.js' } }));
+  // steps of a listed job: two reach the heavy run through helpers, the others only light ones
+  const steps = ['bash test/nested.sh', 'bash test/light.sh', 'bash tools/pg.sh', 'bash tools/look.sh', 'test -f tools/pg.sh'].map((run) => ({ run }));
+  put('workflows/test.yml', YAML.stringify({ on: 'push', jobs: { test: { steps } } }));
+  const found = [
+    ...heavyScriptsIn(root),
+    ...check(path.join(root, 'workflows'), heavyFilesOf(shellFilesIn(root))).filter((p) => p.startsWith('k)')),
+  ];
+  fs.rmSync(root, { recursive: true, force: true });
+  const nested = 'test/support/loop-a.sh -> scripts/loop-b.sh -> scripts/database';
+  const expected = [
+    'test/heavy.sh starts a heavy run',
+    `test/nested.sh starts a heavy run through ${nested}`,
+    'test/support/loop-a.sh starts a heavy run through scripts/loop-b.sh -> scripts/database',
+    'npm script nested of package.json starts a heavy run through scripts/loop-b.sh -> scripts/database',
+    'npm script db:pg of package.json starts a heavy run',
+    'npm script pg of packages/core/package.json starts a heavy run',
+    'npm script pg of tools/package.json starts a heavy run',
+    'npm script helper of tools/package.json starts a heavy run through tools/pg.sh',
+    `k) test.yml:test starts a heavy run through test/nested.sh -> ${nested} (bash test/nested.sh); a heavy check runs only outside the CI`,
+    'k) test.yml:test starts a heavy run through tools/pg.sh (bash tools/pg.sh); a heavy check runs only outside the CI',
+  ];
+  return isDeepStrictEqual(found, expected) ? [] : [`the heavy scripts of the case are ${JSON.stringify(found)}, expected ${JSON.stringify(expected)}`];
+}
+function runHeavyCases() {
+  return [
+    ...HEAVY_COMMAND_CASES.filter(([command, heavy]) => startsHeavyRun(command) !== heavy).map(
+      ([command, heavy]) => `'${command}' is ${heavy ? 'not taken' : 'taken'} for a heavy run`,
+    ),
+    ...runHeavyScriptCase(),
+    ...heavyScriptsIn(repoRoot).map((problem) => `k) ${problem}; a heavy check runs only outside the CI, with node scripts/heavy-runs/run.js`),
+  ];
 }
 
 // Every mutation case in this process, one after another.
