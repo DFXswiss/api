@@ -41,6 +41,11 @@ Until 2026-12-30 the bound was 100 ms for every call and statement; the owner's 
    work together. This is a measure, not a deadline: this process does not cut a forwarded request and attaches no
    deadline to the forward path (CONTRIBUTING.md, "This process"). A forwarded request over the maximum is a defect of
    the call, repaired where its time is spent; a change that makes forwarding slower is a defect of this process.
+   The maximum of `ANY /*` is above the default for one case only: a GET, HEAD or OPTIONS without a body whose
+   connection to `BACKEND_URL` fails before a first answer byte waits for the upstream HTTP backend, for at most
+   `BACKEND_RETRY_WINDOW_MS` (30 s by default), the gap a rollout of that backend leaves (README, `BACKEND_RETRY_WINDOW_MS`).
+   A forwarded request that does not wait this way is still due within the default, and one over it stays a defect,
+   although the row no longer names it as over its maximum.
 4. No endpoint is exempt. One that waits on purpose for an event has a row of its own whose maximum covers its
    documented wait (its timeout) and whose reason names that nature; every single wait is logged with its duration. This
    process answers no such endpoint today. An event stream of `WALLET_API_URL` is judged by its opening, until its head

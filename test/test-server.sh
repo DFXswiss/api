@@ -98,7 +98,7 @@ grep -Fq 'attachRequestTimeout(req, this.config.requestTimeoutMs, () => {' "$ups
 grep -q 'unknown_forward' "$test_js" || fail "unknown_forward: pin missing"
 grep -Fq "if (!isClientGone) console.error('proxy error', req.method, route, detail, err.message);" "$forward_ts" || fail "client_gone_quiet: a proxy error must be logged only while the client is still there"
 grep -Fq "p = http.request(isNewSocket ? { ...opts, agent: false } : opts" "$forward_ts" || fail "stale_socket_retry: the retry must take a new connection"
-grep -Fq 'if (sent.reusedSocket && !isRetry && isRetryable && !isClientGone && canWrite(res)) {' "$forward_ts" || fail "stale_socket_retry: only a bodyless GET/HEAD/OPTIONS on a reused connection is sent again, once"
+grep -Fq 'if (sent.reusedSocket && !isRetry && isAskedAgain) {' "$forward_ts" || fail "stale_socket_retry: only a bodyless GET/HEAD/OPTIONS on a reused connection is sent again, once"
 grep -q 'stale_socket_retry' "$test_js" || fail "stale_socket_retry: pin missing"
 grep -Fq 'export function streamWallet(' "$wallet_ts" || fail "wallet_stream: streaming of text/event-stream answers missing"
 grep -Fq "if (!up.complete) res.destroy();" "$wallet_ts" || fail "wallet_stream: an upstream that breaks off must close the client"
@@ -112,18 +112,27 @@ awk -v h="req.on('aborted', () => {" 'index($0, h) { inside = 1; next } inside &
 grep -q 'client_gone_quiet' "$test_js" || fail "client_gone_quiet: pin missing"
 retry_test_js="$repo_root/test/proxy-retry.test.js"
 [ -f "$retry_test_js" ] || fail "proxy_cancel_retry: missing $retry_test_js"
-grep -Fq 'orFallback(process.env.BACKEND_RETRY_WINDOW_MS, 6000)' "$config_ts" || fail "proxy_cancel_retry: retry window default missing"
+grep -Fxq 'export const DEFAULT_BACKEND_RETRY_WINDOW_MS = 30000;' "$config_ts" || fail "proxy_cancel_retry: the retry window default must be 30000 ms"
+grep -Fq 'orFallback(process.env.BACKEND_RETRY_WINDOW_MS, DEFAULT_BACKEND_RETRY_WINDOW_MS)' "$config_ts" || fail "proxy_cancel_retry: retry window default missing"
 grep -Fq "const RETRYABLE_METHODS = ['GET', 'HEAD', 'OPTIONS'];" "$forward_ts" || fail "proxy_cancel_retry: only GET/HEAD/OPTIONS may be retried"
-grep -Fq "err.code === 'ECONNREFUSED'" "$forward_ts" || fail "proxy_cancel_retry: only a refused connection may be retried"
+grep -Fq 'const isAskedAgain = isRetryable && answerBytes() === 0 && !isClientGone && canWrite(res);' "$forward_ts" || fail "proxy_cancel_retry: only a bodyless read without an answer byte, whose client is still there, may be sent again"
+grep -Fq 'if (isAskedAgain && isConnectionFailure(err) && remainingMs > 0 && !isLastAttempt && canWait()) {' "$forward_ts" || fail "proxy_cancel_retry: every connection failure is retried inside the window, and only while a place to wait is free"
+grep -Fq "return code !== '' && !code.startsWith('ERR_') && !code.startsWith('HPE_');" "$forward_ts" || fail "proxy_cancel_retry: an error of this process and bytes that are no answer are no connection failure"
+grep -Fxq 'export const BACKEND_RETRY_MAX_WAITING = 100;' "$forward_ts" || fail "proxy_cancel_retry: at most 100 requests may wait for the backend"
+grep -Fq 'if (this.waiting >= BACKEND_RETRY_MAX_WAITING) {' "$forward_ts" || fail "proxy_cancel_retry: a request beyond the bound must not wait"
+grep -Fq 'if (isClientGone || !canWrite(res)) return;' "$forward_ts" || fail "proxy_cancel_retry: nothing may be written to a client that went away"
 grep -Fq 'Math.min(retryDelayMs(attempt), remainingMs)' "$forward_ts" || fail "proxy_cancel_retry: the wait must follow the backoff, capped by the window"
 grep -Fxq '          attempt += 1;' "$forward_ts" || fail "proxy_cancel_retry: each retry must advance the backoff"
 grep -Fq 'retryTimer.unref();' "$forward_ts" || fail "proxy_cancel_retry: a pending retry must not keep the process alive"
 for handler in "res.on('close', () => {" "req.on('aborted', () => {"; do
   awk -v h="$handler" 'index($0, h) { inside = 1; next } inside && /^    }\);$/ { exit } inside && /^      clearTimeout\(retryTimer\);$/ { found = 1 } END { exit !found }' "$forward_ts" \
     || fail "proxy_cancel_retry: a client that goes away must stop a pending retry ($handler ... clearTimeout(retryTimer))"
+  awk -v h="$handler" 'index($0, h) { inside = 1; next } inside && /^    }\);$/ { exit } inside && /^      endWait\(\);$/ { found = 1 } END { exit !found }' "$forward_ts" \
+    || fail "proxy_cancel_retry: a client that goes away must free its place among the waiting requests ($handler ... endWait())"
 done
 grep -Fq 'BACKEND_RETRY_WINDOW_MS' "$repo_root/README.md" || fail "proxy_cancel_retry: README must document BACKEND_RETRY_WINDOW_MS"
-if grep -Eq 'ECONNREFUSED|setTimeout|backendRetryWindowMs|retryDelayMs' "$wallet_ts"; then
+grep -Fq "process.env.BACKEND_RETRY_WINDOW_MS = '0';" "$test_js" || fail "proxy_cancel_retry: test/server.test.js must not wait for the retry window"
+if grep -Eq 'ECONNREFUSED|setTimeout|backendRetryWindowMs|retryDelayMs|isConnectionFailure' "$wallet_ts"; then
   fail "proxy_cancel_retry: wallet forwards must not be retried"
 fi
 grep -q 'isWalletPath' "$test_js" || fail "wallet_forward: pin missing"

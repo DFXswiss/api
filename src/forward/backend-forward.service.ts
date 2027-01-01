@@ -13,6 +13,27 @@ import { answerHeaders, canWrite, endFailedForward, onUpstreamBreak } from '../h
 const BACKEND_RETRY_FIRST_DELAY_MS = 100;
 const BACKEND_RETRY_MAX_DELAY_MS = 1000;
 const RETRYABLE_METHODS = ['GET', 'HEAD', 'OPTIONS'];
+// How many forwarded requests may wait for the backend at the same time. A
+// waiting request holds its client connection and one timer and makes at most
+// one attempt per second, so 100 of them are at most 100 connection attempts
+// per second against a backend that is down, and at most 100 bodyless reads
+// within one second for the backend that is back. A request beyond the bound
+// gets the 503 at once.
+export const BACKEND_RETRY_MAX_WAITING = 100;
+// Node's own connect timeout over several addresses; every other `ERR_` code
+// is an error of this process.
+const CONNECT_TIMEOUT_CODE = 'ERR_SOCKET_CONNECTION_TIMEOUT';
+
+// Whether the connection to the backend itself failed: it was refused, reset,
+// timed out, its host or network cannot be reached, or its name does not
+// resolve. No connection failure: a request Node could not build or send
+// (`ERR_`, or no code at all) and bytes of the backend that are no answer
+// (`HPE_`).
+export function isConnectionFailure(err: NodeJS.ErrnoException): boolean {
+  const code = err.code ?? '';
+  if (code === CONNECT_TIMEOUT_CODE) return true;
+  return code !== '' && !code.startsWith('ERR_') && !code.startsWith('HPE_');
+}
 
 export function hasRequestBody(req: http.IncomingMessage): boolean {
   if (req.headers['transfer-encoding'] !== undefined) return true;
@@ -49,8 +70,16 @@ export function answerBackendUnavailable(res: http.ServerResponse): void {
 // answer is passed back with the headers of answerHeaders. An exception while
 // one request is built, sent or answered ends that request only. No response
 // budget applies here.
+// A GET, HEAD or OPTIONS without a body that gets no first answer byte because
+// the connection to the backend fails is asked again, with a growing pause,
+// until the backend answers or backendRetryWindowMs ends. An answer of the
+// backend, also a 5xx, a request with a body and an answer that began are never
+// asked again, and a client that goes away ends the wait.
 @Injectable()
 export class BackendForwardService {
+  // The requests that wait for the backend now (BACKEND_RETRY_MAX_WAITING).
+  waiting = 0;
+
   constructor(@Inject(FRONT_API_CONFIG) private readonly config: FrontApiConfig) {}
 
   proxy(req: http.IncomingMessage, res: http.ServerResponse): void {
@@ -83,14 +112,37 @@ export class BackendForwardService {
     // away, so the "socket hang up" it then reports is not logged as an error.
     let isClientGone = false;
     let p: http.ClientRequest;
+    // A request waits from its first pending retry until it is answered, fails
+    // for good or its client goes away.
+    let isWaiting = false;
+    const canWait = (): boolean => {
+      if (isWaiting) return true;
+      if (this.waiting >= BACKEND_RETRY_MAX_WAITING) {
+        console.warn('proxy warn: too many requests wait for the backend, not sent again', req.method, route);
+        return false;
+      }
+      isWaiting = true;
+      this.waiting += 1;
+      return true;
+    };
+    const endWait = (): void => {
+      if (!isWaiting) return;
+      isWaiting = false;
+      this.waiting -= 1;
+    };
     const failed = (err: unknown): void => {
+      endWait();
       console.error('proxy error', req.method, route, (err as Error).message);
       endFailedForward(res, () => answerBackendUnavailable(res));
     };
     // isNewSocket: the stale-socket retry takes a new connection (agent: false),
     // never another idle one of the pool.
     const forward = (isNewSocket = false): http.ClientRequest => {
+      // The bytes the backend sent on this attempt's connection since the
+      // attempt got it: a reused connection has read those of earlier answers.
+      let answerBytes = (): number => 0;
       p = http.request(isNewSocket ? { ...opts, agent: false } : opts, (up) => {
+        endWait();
         const chunks: Buffer[] = [];
         up.on('data', (c: Buffer) => chunks.push(c));
         up.on('end', () => {
@@ -110,23 +162,32 @@ export class BackendForwardService {
       });
       containSend(p);
       const sent = p;
+      p.on('socket', (socket) => {
+        const readBefore = socket.bytesRead;
+        answerBytes = () => socket.bytesRead - readBefore;
+      });
       p.on('error', (err: NodeJS.ErrnoException) => {
+        // Only a bodyless GET/HEAD/OPTIONS is ever sent a second time, and only
+        // while no byte of an answer came back, the client is still there and
+        // nothing was written to it.
+        const isAskedAgain = isRetryable && answerBytes() === 0 && !isClientGone && canWrite(res);
         // A keep-alive connection the upstream side closed while it was idle
         // fails the next request on it before any answer ("socket hang up",
         // ECONNRESET): a request without a body is sent once more, at once,
         // on a new connection.
-        if (sent.reusedSocket && !isRetry && isRetryable && !isClientGone && canWrite(res)) {
+        if (sent.reusedSocket && !isRetry && isAskedAgain) {
           console.warn('proxy warn: reused connection closed, sent again', req.method, route, err.message);
           isRetry = true;
           sendAgain(true);
           return;
         }
-        // ECONNREFUSED means no byte reached the backend, so a bodyless
-        // GET/HEAD/OPTIONS is sent again while the backend restarts.
+        // A connection that failed before a first answer byte gave the client
+        // nothing, so the request is sent again while the backend restarts,
+        // whatever the failure of the connection is.
         // The attempt at the end of the window is the last one, also when its
         // timer fires a moment early.
         const remainingMs = this.config.backendRetryWindowMs - (Date.now() - startedAt);
-        if (isRetryable && err.code === 'ECONNREFUSED' && canWrite(res) && remainingMs > 0 && !isLastAttempt) {
+        if (isAskedAgain && isConnectionFailure(err) && remainingMs > 0 && !isLastAttempt && canWait()) {
           const waitMs = Math.min(retryDelayMs(attempt), remainingMs);
           isLastAttempt = waitMs === remainingMs;
           retryTimer = setTimeout(() => sendAgain(false), waitMs);
@@ -135,9 +196,11 @@ export class BackendForwardService {
           isRetry = true;
           return;
         }
+        endWait();
         const detail = `reused=${sent.reusedSocket} retry=${isRetry} after=${Date.now() - startedAt}ms`;
         if (!isClientGone) console.error('proxy error', req.method, route, detail, err.message);
-        if (!canWrite(res)) return;
+        // Nothing is written to a client that went away.
+        if (isClientGone || !canWrite(res)) return;
         answerBackendUnavailable(res);
       });
       return p;
@@ -161,6 +224,7 @@ export class BackendForwardService {
       // A response closed before it ended: the client went away.
       if (!res.writableEnded) isClientGone = true;
       clearTimeout(retryTimer);
+      endWait();
       p.destroy();
     });
     // An aborted request also closes its response; the flag is set here too so
@@ -168,6 +232,7 @@ export class BackendForwardService {
     req.on('aborted', () => {
       isClientGone = true;
       clearTimeout(retryTimer);
+      endWait();
       p.destroy();
     });
     req.pipe(first);
