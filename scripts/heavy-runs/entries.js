@@ -286,6 +286,25 @@ function readList(form, file) {
   return mergedText(form, text, files);
 }
 
+// The names of all lines of a CSV text, also of those nobody can read.
+const namesIn = (text) =>
+  new Set(
+    text
+      .split('\n')
+      .slice(1)
+      .filter(Boolean)
+      .map((line) => line.split(',')[0]),
+  );
+
+// The names whose row the CSV file `file` holds twice or not readable, unless an entry took it away. An entry of such a
+// name replaces these lines whatever they say, also a newer red run, so a verdict refuses the list.
+function brokenIn(form, file) {
+  const { text, files } = held(form, file);
+  const readable = rowsIn(form, text);
+  const kept = namesIn(mergedText(form, text, files));
+  return [...namesIn(text)].filter((name) => !readable.has(name) && kept.has(name));
+}
+
 function isEntry(form, file, text) {
   try {
     enteredAt(file);
@@ -429,6 +448,7 @@ module.exports = {
   TESTS,
   TIDIED,
   TIMES,
+  brokenIn,
   csvLineOf,
   folderOf,
   isPartOf,

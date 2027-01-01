@@ -1,6 +1,6 @@
 # Review
 
-**Waiting endpoints:** An API endpoint whose purpose is to wait for an event or status change (including long polling) is an endpoint with a row of its own in [docs/response-times.csv](docs/response-times.csv): its maximum response time covers its documented wait (its timeout), and the reason in that row names this nature. Its HTTP request may remain open for that wait and is not cut before its maximum. No endpoint is exempt from a maximum. Every individual wait request must be logged with its actual waiting duration. All other quality requirements remain applicable, and a known endpoint is not forwarded because it waits. Implementing such endpoints is separate work.
+**Waiting endpoints:** An API endpoint whose purpose is to wait for an event or status change (including long polling) is an endpoint with a row of its own in [docs/response-times.csv](docs/response-times.csv): its maximum response time covers its documented wait (its timeout), and the reason in that row names this nature. Its HTTP request may remain open for that wait and is not cut before its maximum. The event itself has to release the request at once; an endpoint built this way is no polling loop in the sense of point 3 of the [hard rule on events](CONTRIBUTING.md#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based), while one that asks its source at an interval is. No endpoint is exempt from a maximum. Every individual wait request must be logged with its actual waiting duration. All other quality requirements remain applicable, and a known endpoint is not forwarded because it waits. Implementing such endpoints is separate work.
 
 This is the contract for a standard pull-request review in this repository. It
 is not a second copy of [CONTRIBUTING.md](CONTRIBUTING.md). Each item is pass
@@ -139,10 +139,11 @@ order of a person that the pull request names.
 If cache, 503 body, `x-front-api`, or self-answered paths change:
 it is said in the PR body, a pin is present, and the swagger allowlist matches.
 
-## 11. Usage catalog and frontend E2E
+## 11. Usage catalog, frontend E2E and live test
 
 [offered-routes.json](offered-routes.json) lists every path this process
-answers itself. Each row has `usedIn` and `e2e`. A pointer is either a
+answers itself. Each row has `usedIn`, `e2e` and `liveTest` (below). A pointer
+of `usedIn` or `e2e` is either a
 public repo + file (`repo` + `path` on the default branch, `repo` +
 `branch` + `path`, or `repo` + `pullRequest` + `path` for the head of that
 pull request, also from a fork; never both `branch` and `pullRequest`), or
@@ -171,6 +172,32 @@ enough to merge.
 - Unchanged catalog rows this pull request does not touch: a weak or
   unidentified E2E is still reported; deferring it needs a written grant
   on the pull request.
+
+**Live test.** The rule is
+[Live test before an endpoint moves here](CONTRIBUTING.md#live-test-before-an-endpoint-moves-here)
+in CONTRIBUTING.md. Decide first whether the diff is a switch in its sense;
+the CI does not see a match widened by a query string or `Authorization`, nor
+a line of `config/features/*.json` that turns such an answer on. For a switch
+a missing, red or too young live test is a merge blocker, and the grants above
+do not cover it. The reviewer
+
+- opens the spec file `liveTest` names on the default branch of DFXswiss/app
+  and finds the test by its title: it walks a flow of the app that uses this
+  endpoint in the way the switch takes over, and asserts the status and the
+  content of the endpoint's answer; fail if it only opens a page or ends at
+  the login;
+- opens `e2e-stack/test-environments.json` there: the file is `true` for `dev`,
+  and for a release into `main` or a new `prd` time also for `prd`;
+- reads the proof in the pull request (first and last green run, number of
+  runs, none red) and compares it with `greenSince`; fail without a proof, or
+  when its last run is not a recent one;
+- opens, for a release into `main`, the `Release source branch` run of its head:
+  it passed, and its log has the line on the live tests with `DEV and PRD`; a
+  green `test` does not judge PRD;
+- checks for an environment where the switch already runs that the test asserts
+  `x-front-api`;
+- fails a switch whose row stays a gap, a row added to `GAP_ROWS` or
+  `FIRST_GAP_ROWS`, a raised `GAP_COUNT`, and a gap whose note is not true.
 
 Any fail on this item keeps the pull request as a draft or on changes
 requested. There is no "follow-up E2E" for a new or changed offered
@@ -229,19 +256,18 @@ time.
 
 The [hard rule](CONTRIBUTING.md#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based)
 of CONTRIBUTING.md. Ask of every diff: does it add or change a path by which
-an event that the user sees (a transaction, a status, a balance, a message, an
-approval, a changed answer of a listed route) reaches the system or the user,
-and is that path a cron job, a timer, a polling loop or the end of a time to
-live instead of an event? If yes, it is a blocking defect, also when the
-interval is short and when existing code does the same.
+news for the user (for example a payment, a balance or a changed answer of a
+listed route) gets into the system or to the app, and does a schedule, repeated
+asking or the end of a time to live drive that path where an event should? If
+yes, the diff fails and is not merged. A short interval does not help, and
+neither does older code that works the same way.
 
 Fail as well if the diff
 
 - holds back, buffers or cuts an event stream between the app and a service
   behind this process, or hides from the client that it broke;
-- answers a reload only with what was stored last, without starting a real
-  comparison with the source;
-- adds a periodic comparison that is the only way to a change, or that does
-  not log what it finds as a defect of the event path;
-- relies on a source without events, and the pull request does not name the
-  source, the evidence, the fastest possible way and the owner's decision.
+- lets a reload return stored data without asking the source anew (point 4);
+- adds a periodic comparison without an event path beside it, or one whose
+  finds are not logged as defects of that path (point 6);
+- builds on a source that sends no events while the pull request lacks
+  anything point 7 asks for, the owner's decision included.

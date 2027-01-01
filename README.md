@@ -1,8 +1,8 @@
 # front-api
 
-> **Hard rule: every event reaches the user in under one second, event-based.** Whatever happens that concerns what the user sees is visible in the open app in less than 1 second after our systems can know of it, passed on by events from end to end and never by a cron job, a timer or a polling loop. The binding text is in [CONTRIBUTING.md](CONTRIBUTING.md#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based); a path that breaks it is a defect.
+> **Hard rule: every event reaches the user in under one second, event-based.** Anything that alters what the user sees appears in the open app within one second of the moment our systems are able to know of it. Events carry it the whole way; no scheduled job, no timer and no repeated asking does. The binding text is in [CONTRIBUTING.md](CONTRIBUTING.md#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based); a path that breaks it is a defect.
 
-**Waiting endpoints:** An API endpoint whose purpose is to wait for an event or status change (including long polling) is an endpoint with a row of its own in [docs/response-times.csv](docs/response-times.csv): its maximum response time covers its documented wait (its timeout), and the reason in that row names this nature. Its HTTP request may remain open for that wait and is not cut before its maximum. No endpoint is exempt from a maximum. Every individual wait request must be logged with its actual waiting duration. All other quality requirements remain applicable, and a known endpoint is not forwarded because it waits. Implementing such endpoints is separate work.
+**Waiting endpoints:** An API endpoint whose purpose is to wait for an event or status change (including long polling) is an endpoint with a row of its own in [docs/response-times.csv](docs/response-times.csv): its maximum response time covers its documented wait (its timeout), and the reason in that row names this nature. Its HTTP request may remain open for that wait and is not cut before its maximum. The event itself has to release the request at once; an endpoint built this way is no polling loop in the sense of point 3 of the [hard rule on events](CONTRIBUTING.md#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based), while one that asks its source at an interval is. No endpoint is exempt from a maximum. Every individual wait request must be logged with its actual waiting duration. All other quality requirements remain applicable, and a known endpoint is not forwarded because it waits. Implementing such endpoints is separate work.
 
 Public HTTP layer in front of the DFX backend. Listed routes (`GET`/`HEAD /` 302 to swagger, `/version`, GET/HEAD cache, optional database routes for country/language) are completed locally within the maximum response time of their endpoint (500 ms by default), never forwarded, and never wait on `BACKEND_URL` for that client request. Background cache and swagger refresh may ping the upstream HTTP backend. Unlisted traffic is forwarded to the upstream HTTP backend and is **not** an endpoint of this process.
 
@@ -51,7 +51,7 @@ Optional: `PORT` (3000), `BIND` (`0.0.0.0`), `CACHE_TTL_MS` (default 300000), `C
 ## Local answers
 
 - `GET`/`HEAD /` — answered locally with 302 `Location: swagger`; HEAD has an empty body
-- `GET`/`HEAD /version` — answered locally (JSON, or HTML when `Accept` includes `text/html`); HEAD has an empty body. Its `upstreams` object has one entry per upstream (today `backend`, the upstream HTTP backend) with `status`, `commit`, `startedAt` and `seenAt` from a background probe of that upstream's `GET /version` every `UPSTREAM_CHECK_INTERVAL_MS`. `status` is `up` while the last successful probe is at most `UPSTREAM_STALE_MS` old, otherwise `down`; the `/version` response itself stays `200` and never waits on an upstream.
+- `GET`/`HEAD /version` — answered locally (JSON, or HTML when `Accept` includes `text/html`); HEAD has an empty body. Its `upstreams` object has one entry per upstream (today `backend`, the upstream HTTP backend) with `status`, `commit`, `startedAt` and `seenAt` from a background probe of that upstream's `GET /version` every `UPSTREAM_CHECK_INTERVAL_MS`. `status` is `up` while the last successful probe is at most `UPSTREAM_STALE_MS` old, otherwise `down`; the `/version` response itself stays `200` and never waits on an upstream. A timer starts this probe. The status is operating information: the app does not show it, and [offered-routes.json](offered-routes.json) names only a test as its reader. The [hard rule on events](CONTRIBUTING.md#hard-rule-every-event-reaches-the-user-in-under-one-second-event-based) concerns what the user sees in the app, so it does not cover this timer; it would as soon as the app showed the status.
 - GET/HEAD cache (default 5 minutes) for the public prefixes `/v1/asset`, `/v1/fiat`, `/v1/country`, `/v1/language`, `/v1/statistic`, `/v1/coin`, `/v1/setting`, `/v1/bank` (only without a non-empty `Authorization` and without a query string). A nested path under these prefixes is listed only if it is known from the swagger snapshot (a `get` operation in a successfully loaded `/swagger-json`); otherwise forwarded to `BACKEND_URL`. Without a loaded swagger snapshot every nested path is forwarded. Nested `GET`/`HEAD /v1/statistic/status` is always listed and is answered from the cached list-root `status` object. HEAD follows the same local rules as GET and has an empty body.
 - A `200` with an empty upstream body is cached and served as an empty `200`.
 - `GET`/`HEAD /v1/country` and `GET`/`HEAD /v1/language` from the database while they are database routes (Database routes, below); otherwise from the cache like every other prefix
@@ -124,10 +124,11 @@ database instead of the upstream cache. The rows are read with read-only
 TypeORM entities on the base classes of `@dfx.swiss/api-core` (`src/db-read/`)
 and mapped with its mappers, so the body is the JSON the upstream backend
 returns for the same rows: the same keys in the same order (country with
-`symbol3`, `realunit` and the TIN settings `tinIndividual`, `tinEntity`,
-`tinFormat`, `tinFormatDescription`), the same row order, compact as the
-upstream sends it. The country read selects the four TIN columns of the
-upstream's schema: against a `country` table that lacks them the read fails,
+`symbol3`, `realunit`, the TIN settings `tinIndividual`, `tinEntity`,
+`tinFormat`, `tinFormatDescription` and the CARF settings `carfEnable`,
+`carfReciprocal`), the same row order, compact as the
+upstream sends it. The country read selects the four TIN columns and the two
+CARF columns of the upstream's schema: against a `country` table that lacks them the read fails,
 is logged (`db read /v1/country ...`) and `/v1/country` answers `503` `not
 served` (no fallback to the cache); removing `/v1/country` from
 `FRONT_API_DB_ROUTES` switches it back to the cache. A path is a database
@@ -232,3 +233,5 @@ Every path this process answers itself is listed in [offered-routes.json](offere
 with a public usage pointer and a frontend E2E pointer, or `unidentified: true`
 plus a note when none is named. A pointer names `repo` and `path`, and at most
 one of `branch` or `pullRequest` when the file is not on the default branch.
+Each row also names its live test, without which no endpoint moves to this process:
+[Live test before an endpoint moves here](CONTRIBUTING.md#live-test-before-an-endpoint-moves-here).
