@@ -67,6 +67,7 @@ export class BackendOutageService {
   answers = 0;
   // The backend is known to be away: bodyless reads are held.
   isAway = false;
+  private isAwayLogged = false;
   private startedAt: number | null = null;
   private readonly held: HeldRead[] = [];
   private isProbing = false;
@@ -120,6 +121,7 @@ export class BackendOutageService {
   hold(send: HeldRead['send']): HeldRead {
     const read = { send };
     this.held.push(read);
+    this.logAway();
     this.probeLater();
     return read;
   }
@@ -147,15 +149,24 @@ export class BackendOutageService {
   private away(): void {
     this.isAway = true;
     clearTimeout(this.releaseTimer);
-    console.warn('proxy warn: the backend is away, bodyless reads are held');
+    this.logAway();
     this.probeLater();
+  }
+
+  // One line for each time the backend is away, written once a read is held:
+  // a state that holds nobody leaves no line.
+  private logAway(): void {
+    if (this.isAwayLogged || this.held.length === 0) return;
+    this.isAwayLogged = true;
+    console.warn('proxy warn: the backend is away, bodyless reads are held');
   }
 
   private back(): void {
     this.isAway = false;
+    this.isAwayLogged = false;
     clearTimeout(this.probeTimer);
     this.probeTimer = undefined;
-    console.warn('proxy warn: the backend answers again, held reads are sent', this.held.length);
+    if (this.held.length > 0) console.warn('proxy warn: the backend answers again, held reads are sent', this.held.length);
     this.release(true);
   }
 

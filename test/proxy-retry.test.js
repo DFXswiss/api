@@ -3084,7 +3084,7 @@ support.loadFrontApi().then(async (s)=>{
     attemptOptions.length = 0;
     if (!(await waitFor(() => outage.isAway))) fail(label + ': after the failed probe that follows the start of an outage the backend must be known to be away');
     if (probes.length !== 1) fail(label + ': the start of an outage is followed by one probe, made ' + probes.length);
-    if (JSON.stringify(warnLines) !== JSON.stringify([AWAY_LINE])) fail(label + ': one line says that the backend is away: ' + JSON.stringify(warnLines));
+    if (warnLines.length !== 0) fail(label + ': a backend that is away leaves no line while nobody is held: ' + JSON.stringify(warnLines));
     // The record of that request follows at once; the pause lets it show before the lines go.
     await sleep(20);
     clearLines();
@@ -3169,8 +3169,10 @@ support.loadFrontApi().then(async (s)=>{
       if (!windowEnd.isCleared) fail(label + ': a read that is sent leaves no timer of its hold');
       if (timers.pending('probeAgain').length !== 0) fail(label + ': no probe is pending once the backend answers again');
       if (errorLines.length !== 0) fail(label + ': must not log an error: ' + JSON.stringify(errorLines));
-      const lines = warnLines.map((line) => BACK_LINE.exec(line) ?? HELD_WAITED_LINE.exec(line));
-      if (lines.length !== 2 || lines[0]?.[1] !== '1' || lines[1]?.[2] !== '300') fail(label + ': one line for the backend that answers again and one for the wait of 300 ms: ' + JSON.stringify(warnLines));
+      const lines = warnLines.slice(1).map((line) => BACK_LINE.exec(line) ?? HELD_WAITED_LINE.exec(line));
+      if (warnLines[0] !== AWAY_LINE || lines.length !== 2 || lines[0]?.[1] !== '1' || lines[1]?.[2] !== '300') {
+        fail(label + ': one line for the backend that is away, one for the backend that answers again and one for the wait of 300 ms: ' + JSON.stringify(warnLines));
+      }
       const record = await takeRecord(label);
       if (record.row !== '200 WAITED /*') fail(label + ': a held read waited, its record names ' + record.row);
     }),
@@ -3214,7 +3216,9 @@ support.loadFrontApi().then(async (s)=>{
       failProbe();
       if (!(await waitFor(() => timers.pending('probeAgain').length === 1))) fail(label + ': the late probe must be followed by the next one');
       assertAttempts(attemptTimes, 0, label);
-      if (errorLines.length !== 0 || warnLines.length !== 0) fail(label + ': a failed probe logs nothing while the backend stays away: ' + JSON.stringify([...warnLines, ...errorLines]));
+      if (errorLines.length !== 0 || JSON.stringify(warnLines) !== JSON.stringify([AWAY_LINE])) {
+        fail(label + ': one line for the backend that is away, whatever the number of held reads and failed probes: ' + JSON.stringify([...warnLines, ...errorLines]));
+      }
       for (const { res } of reads) res.emit('close');
     }),
   );
@@ -3626,7 +3630,7 @@ support.loadFrontApi().then(async (s)=>{
       assertUnavailable(got, label);
       assertAttempts(attemptTimes, 0, label);
       if (outage.holding !== max || forward.waiting !== max) fail(`${label}: the read beyond the bound is not held, held ${outage.holding}`);
-      if (warnLines.length !== 1 || !warnLines[0].includes('too many requests wait for the backend, not sent again GET /v1/other')) fail(label + ': one line for the read beyond the bound: ' + JSON.stringify(warnLines));
+      if (warnLines.length !== 2 || warnLines[0] !== AWAY_LINE || !warnLines[1].includes('too many requests wait for the backend, not sent again GET /v1/other')) fail(label + ': one line for the read beyond the bound: ' + JSON.stringify(warnLines));
       assertOneErrorLine(label, NOT_SENT_LINE('GET', '/v1/other', 0));
       const record = await takeRecord(label);
       if (record.row !== '503 ANY /*') fail(label + ': it did not wait, its record names ' + record.row);
@@ -3703,7 +3707,9 @@ support.loadFrontApi().then(async (s)=>{
       if (timers.pending('releaseNext').length !== 0) fail(label + ': nothing more is sent while the backend is away again');
       if (JSON.stringify(attemptOptions.map((options) => options.path)) !== JSON.stringify(Array.from({ length: 10 }, (unused, i) => pathOf(i)))) fail(label + ': the first ten in their order');
       const lines = warnLines.filter((line) => line === AWAY_LINE || BACK_LINE.test(line));
-      if (lines.length !== 2 || BACK_LINE.exec(lines[0])?.[1] !== String(COUNT) || lines[1] !== AWAY_LINE) fail(label + ': one line for the backend that answers again, one for the backend that is away again: ' + JSON.stringify(warnLines));
+      if (lines.length !== 3 || lines[0] !== AWAY_LINE || BACK_LINE.exec(lines[1])?.[1] !== String(COUNT) || lines[2] !== AWAY_LINE) {
+        fail(label + ': one line for the backend that is away, one for the backend that answers again, one for the backend that is away again: ' + JSON.stringify(warnLines));
+      }
 
       // The backend is there: the next probe sends the five that were held,
       // and the ten that were sent before are answered by their own retries.

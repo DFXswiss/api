@@ -137,8 +137,9 @@ during an outage asks the backend again by itself. Instead this process asks onc
   that leaves while its read is held gives the place back, and nothing is sent for it.
 - The check of the upstream status in `/version` (Local answers) reads the same path with the same client on its own
   schedule; it starts no hold and ends none. The probe stops when nobody is held and when the shutdown begins.
-- No switch and no environment value. Lines: `proxy warn: the backend is away, bodyless reads are held` and
-  `proxy warn: the backend answers again, held reads are sent <n>`.
+- No switch and no environment value. Lines: `proxy warn: the backend is away, bodyless reads are held`, once each
+  time the backend is away and only when a read is held, and
+  `proxy warn: the backend answers again, held reads are sent <n>` when held reads are sent.
 
 **Reads that may be repeated** (rule of 2027-01-02). Two failures are told apart by whether the connection of the
 attempt was made:

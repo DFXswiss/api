@@ -276,6 +276,7 @@ grep -Fq "console.error('proxy error', req.method, route, \`reused=false retry=f
 if grep -rEq 'process\.env\.[A-Z_]*(PROBE|HOLD|HELD|AWAY|RELEASE|CANARY)' "$src"; then
   fail "proxy_cancel_retry: the hold of the reads has no switch and no environment value"
 fi
+grep -Fq 'if (this.isAwayLogged || this.held.length === 0) return;' "$outage_ts" || fail "proxy_cancel_retry: a backend that is away leaves one line, and none while nobody is held"
 grep -Fxq '    this.backendOutage.stop();' "$src/shutdown/shutdown.service.ts" || fail "proxy_cancel_retry: the shutdown must stop the probe of a backend that is away"
 grep -Fq 'BACKEND_PROBE_INTERVAL_MS' "$repo_root/README.md" || fail "proxy_cancel_retry: README must describe the hold of the reads while the backend is away"
 for pinned in \
