@@ -31,7 +31,8 @@ function handlerOf(endpoint, endpoints) {
   if (endpoint === 'GET /') return [LISTED, 'redirectToSwagger'];
   if (endpoint === 'GET /version') return ['src/version/version.controller.ts', 'answerVersion'];
   if (endpoint === 'ANY /v1/wallet/*') return ['src/wallet/wallet-forward.service.ts', 'proxyWallet'];
-  if (endpoint === 'ANY /*') return ['src/forward/backend-forward.service.ts', 'proxy'];
+  // One handler answers both rows: what it passes on, and what waited for the backend first.
+  if (endpoint === 'ANY /*' || endpoint === 'WAITED /*') return ['src/forward/backend-forward.service.ts', 'proxy'];
   if (endpoint.startsWith('POST ')) return [LOGIN, 'answerRecord'];
   // The preflight of the login records stands beside their POST; every other one is that of a listed GET.
   if (endpoint.startsWith('OPTIONS ')) {

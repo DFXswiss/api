@@ -73,7 +73,7 @@ test('is red for every endpoint when the file has another header or is cut', () 
 // What the report says about the maxima of the rows `rows` below the header, beside a right row of every other endpoint
 // of the code. The change touches none of them.
 const wrongOf = (rows, maxima = maximaOf()) => {
-  const all = ['GET /a', 'GET /b', 'ANY /*'];
+  const all = ['GET /a', 'GET /b', 'ANY /*', 'WAITED /*'];
   const others = all
     .filter((name) => !rows.some((row) => row.startsWith(`${name},`)))
     .map((name) => `${name},18.0,${ago(0)},,${maxima.endpoints.get(name) ?? MAX},why`);
@@ -152,7 +152,8 @@ test('is red when the process keeps to another maximum than the row names', () =
 
   // What this process forwards has no deadline here, so its row alone holds the maximum.
   assert.deepEqual(wrongOf([row('ANY /*', '800,waits')]), []);
-  for (const name of ['ANY /*', 'GET /gone', 'HEAD /a']) {
+  assert.deepEqual(wrongOf([row('WAITED /*', '800,waits')]), []);
+  for (const name of ['ANY /*', 'WAITED /*', 'GET /gone', 'HEAD /a']) {
     assert.deepEqual(wrongOf([], maximaOf([name, 800])), [`${name}: ${SOURCE} names it, but this process answers no such endpoint itself`]);
   }
 });
@@ -331,10 +332,11 @@ test('reads the file and the routes below --root, and says so when it cannot', (
     write(SOURCE, sourceOf());
     const missing = run('--root', root);
     assert.equal(missing.code, 1);
-    // Three listed paths with a preflight each, the exact path, the two of the login records and the two forwarded groups.
-    assert.match(missing.text, /^11 of 11 endpoints due \(11 without a row\); 0 over maximum; 0 ignored\n/);
+    // Three listed paths with a preflight each, the exact path, the two of the login records, the two forwarded groups
+    // and the wait.
+    assert.match(missing.text, /^12 of 12 endpoints due \(12 without a row\); 0 over maximum; 0 ignored\n/);
     const names = run('--root', root, '--due').text.split('\n');
-    assert.equal(names.length, 11);
+    assert.equal(names.length, 12);
 
     const value = `18.0,${ago(0)}`;
     write('docs/response-times.csv', csv(...names.map((name) => `${name},${value}`)));
@@ -346,7 +348,7 @@ test('reads the file and the routes below --root, and says so when it cannot', (
     write('docs/response-times.csv', csv(...names.map((name) => `${name},${value}`)).replace(`,,${MAX},`, ',,,'));
     const wrong = run('--root', root);
     assert.equal(wrong.code, 1);
-    assert.match(wrong.text, /^0 of 11 endpoints due; 0 over maximum; 1 with a wrong maximum; 0 ignored\n/);
+    assert.match(wrong.text, /^0 of 12 endpoints due; 0 over maximum; 1 with a wrong maximum; 0 ignored\n/);
 
     // A higher maximum passes with its reason while the table of the code has the same one, and only then.
     const higher = csv(...names.map((name) => `${name},${value}`)).replace(
@@ -372,6 +374,42 @@ test('reads the file and the routes below --root, and says so when it cannot', (
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+// The list of this repository with `records` entered as update.js enters them, judged as a release judges it: what is
+// over the maximum of its row, and how many of the records that were not taken were.
+function overWith(...records) {
+  const { FILE, formatCsv, parseRecords, readRows, renew } = require('./update');
+  const { listEndpoints } = require('./routes');
+  const now = Date.now();
+  const lines = records.map((record, index) => `response-time ${new Date(now - 1000 + index).toISOString()} ${record}`);
+  const endpoints = listEndpoints(ROOT);
+  // Each row with its maximum and without its last value, so that a record replaces it whenever that was measured.
+  const list = new Map([...readRows(FILE)].map(([name, row]) => [name, { ...row, duration: '', measuredAt: '' }]));
+  const { rows, skipped } = renew(list, endpoints, parseRecords(lines.join('\n')), now);
+  const result = check.judge(formatCsv(rows), endpoints, now, undefined, { maxima: readMaxima(ROOT) });
+  assert.deepEqual(result.maximum, []);
+  return { over: result.over.map(({ endpoint, duration, max }) => `${endpoint} ${duration} of ${max}`), slow: skipped.slow };
+}
+
+test('judges a forwarded request that waited for the backend under its own row, and every other one under the default', () => {
+  const { FILE, readRows } = require('./update');
+  const rows = readRows(FILE);
+  const [forwarded, waited] = ['ANY /*', 'WAITED /*'].map((name) => rows.get(name));
+  // What is forwarded keeps the default; the wait alone has a maximum of its own, with its reason.
+  assert.deepEqual([forwarded.max, forwarded.reason], [String(MAX), '']);
+  const wait = Number(waited.max);
+  assert.ok(wait > MAX && waited.reason.trim(), `${waited.max},${waited.reason}`);
+
+  // A request that waited may take up to the maximum of its row.
+  assert.deepEqual(overWith(`${wait}.000ms 200 WAITED /*`, `${MAX}.000ms 200 ANY /*`), { over: [], slow: 0 });
+  assert.deepEqual(overWith(`${wait}.001ms 200 WAITED /*`).over, [`WAITED /* ${wait}.1 of ${wait}`]);
+  // One that did not wait is named from the default on, however long a waiting one may take.
+  assert.deepEqual(overWith(`${MAX}.001ms 200 ANY /*`).over, [`ANY /* ${MAX}.1 of ${MAX}`]);
+  assert.deepEqual(overWith(`${wait}.000ms 200 ANY /*`, `${wait}.000ms 200 WAITED /*`).over, [`ANY /* ${wait}.0 of ${MAX}`]);
+  // Also one the list does not take: a failed one counts by the row its record names.
+  assert.equal(overWith(`${MAX + 100}.000ms 503 ANY /*`, `${wait}.000ms 503 WAITED /*`).slow, 1);
+  assert.equal(overWith(`${wait + 1}.000ms 503 WAITED /*`).slow, 1);
 });
 
 test('judges a release without an installed package, as the job Release source branch runs it', () => {
