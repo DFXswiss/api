@@ -547,10 +547,22 @@ async function main() {
 
   // A backend whose kept connection is closed: it answers the first request of
   // a connection and keeps it, and closes the connection at the next request on
-  // it, before any answer byte. `run` starts with one such kept connection in
-  // the pool of the forward, left by a first request that is answered.
+  // it, before any answer byte. `seen.leaveKept` leaves one such kept connection
+  // in the pool of the forward, with a first request that is answered.
   async function withClosedKeptConnection(label, run) {
-    const seen = { requests: 0, connections: () => stale.sockets.length };
+    const idle = () => Object.values(http.globalAgent.freeSockets).flat();
+    const seen = {
+      requests: 0,
+      connections: () => stale.sockets.length,
+      leaveKept: async (why) => {
+        http.globalAgent.destroy();
+        const first = await send(port, 'OPTIONS');
+        if (first.status !== 200) fail(why + ': the request that leaves a kept connection, status ' + first.status);
+        if (!(await waitFor(() => idle().length === 1))) fail(why + ': one connection must be kept in the pool, kept ' + idle().length);
+        // Its record follows its answer at once.
+        await sleep(20);
+      },
+    };
     const stale = rawBackend((c, index) => {
       seen.requests += 1;
       if (index > 0) c.destroy();
@@ -558,9 +570,6 @@ async function main() {
     });
     await listen(stale, backendPort);
     try {
-      http.globalAgent.destroy();
-      const first = await send(port, 'OPTIONS');
-      if (first.status !== 200) fail(label + ': the request that leaves a kept connection, status ' + first.status);
       await run(seen);
     } finally {
       await closeRaw(stale);
@@ -570,10 +579,10 @@ async function main() {
 
   // A read that finds the kept connection closed: it goes out on the kept
   // connection, which is closed before an answer byte, and is sent once more,
-  // at once, on a new connection, which answers it and is kept in turn.
+  // at once, on a new connection, which answers it. The new connection is the
+  // read's own and is not kept.
   async function assertSentOnceMore(label, seen, method, path) {
-    // The record of the request before follows its answer at once.
-    await sleep(20);
+    await seen.leaveKept(label);
     clearErrors();
     attemptTimes.length = 0;
     attemptOptions.length = 0;
@@ -1798,6 +1807,7 @@ support.loadFrontApi().then(async (s)=>{
       requests = 0;
       const first = await send(port, 'OPTIONS');
       if (first.status !== 200) fail(label + ': the request that leaves a kept connection, status ' + first.status);
+      if (!(await waitFor(() => Object.values(http.globalAgent.freeSockets).flat().length === 1))) fail(label + ': one connection must be kept in the pool');
       // Its record follows its answer at once.
       await sleep(20);
       clearErrors();
@@ -2417,6 +2427,8 @@ support.loadFrontApi().then(async (s)=>{
       let closeAfterMs = BACKEND_CONNECT_BOUND_MS + 100;
       await listen(closing, backendPort);
       label = 'an unlisted GET, connection made and closed after the bound';
+      // No kept connection: the attempt makes its own connect.
+      http.globalAgent.destroy();
       clearErrors();
       attemptTimes.length = 0;
       requests = 0;
@@ -2433,6 +2445,7 @@ support.loadFrontApi().then(async (s)=>{
       // closed: sent again once after the connect that was not made, never
       // after the connection that was.
       label = 'an unlisted GET, first connect not made, second connection made and closed';
+      http.globalAgent.destroy();
       clearErrors();
       attemptTimes.length = 0;
       requests = 0;
