@@ -85,7 +85,8 @@ test('takes an empty list as one without a path', () => {
 
   assert.deepEqual(
     endpointsOf(empty, `@Controller('v1/records')`),
-    endpointsOf(ALLOWLIST, `@Controller('v1/records')`).filter((name) => !/asset(\/\*)?$/.test(name)),
+    // Without the prefix also the derived path below it has no preflight.
+    endpointsOf(ALLOWLIST, `@Controller('v1/records')`).filter((name) => !/asset(\/\*)?$/.test(name) && !name.startsWith('OPTIONS /v1/asset')),
   );
 });
 
