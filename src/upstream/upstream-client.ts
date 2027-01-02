@@ -29,7 +29,9 @@ export class UpstreamClient {
     return this.getUpstreamJson(this.config.backendUrl, urlPath);
   }
 
-  getUpstreamJson(baseUrl: string, urlPath: string): Promise<UpstreamJson> {
+  // isNewConnection: the request takes a connection of its own and never one
+  // that was kept from an earlier request.
+  getUpstreamJson(baseUrl: string, urlPath: string, isNewConnection = false): Promise<UpstreamJson> {
     return new Promise((resolve, reject) => {
       const target = new URL(baseUrl);
       const req = http.request(
@@ -38,6 +40,7 @@ export class UpstreamClient {
           port: backendPortFor(target),
           path: urlPath,
           method: 'GET',
+          ...(isNewConnection ? { agent: false } : {}),
         },
         (resp) => {
           const chunks: Buffer[] = [];

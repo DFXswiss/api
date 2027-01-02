@@ -217,10 +217,24 @@ export function answerBackendUnavailable(res: http.ServerResponse): void {
 // second attempt could be sent only if no byte of the body had been taken from
 // the client yet, which the pipe does not show. It is never sent a second time,
 // as before.
-// A request waits once it has a retry pending. Only such a request is judged
-// under the row of the wait (WAITED_BACKEND of src/request-time/request-time.ts);
-// the resend at once on a new connection, after a kept connection that closed
-// or a connect that was given up, is no wait.
+// A request waits once it has a retry pending or is held. Only such a request
+// is judged under the row of the wait (WAITED_BACKEND of
+// src/request-time/request-time.ts); the resend at once on a new connection,
+// after a kept connection that closed or a connect that was given up, is no
+// wait.
+// While the backend is known to be away (src/forward/backend-outage.service.ts)
+// a GET, HEAD or OPTIONS without a body is held before its first attempt,
+// listed or not, instead of asking the backend again by itself: it takes a
+// place among the waiting requests (BACKEND_RETRY_MAX_WAITING; without a free
+// place it gets the 503 at once and is not sent) and is sent once, in the order
+// of arrival, when the backend answers again. What happens to it then is
+// decided as for every other attempt, by maySendAgain; it is never held a
+// second time. It is held for what is left of the window at most: when the
+// window ends first it gets the 503 and was never sent (`not-sent` in its
+// line), and a client that leaves gives its place back and leaves no timer.
+// A read that arrives after the window is not held and makes its one attempt,
+// as before. A request with a body is never held; whether a request has one is
+// read from its headers.
 @Injectable()
 export class BackendForwardService {
   // The requests that wait for the backend now (BACKEND_RETRY_MAX_WAITING).
@@ -274,7 +288,12 @@ export class BackendForwardService {
     // Set before p.destroy() cuts the upstream request for a client that went
     // away, so the "socket hang up" it then reports is not logged as an error.
     let isClientGone = false;
-    let p: http.ClientRequest;
+    // The attempt on its way or, for a read that is held, its place among the
+    // held ones: destroying it ends the one or the other.
+    let p: http.ClientRequest | { destroy(): void };
+    // The next attempt is the first one of a read that was held and sent among
+    // the first ones after the backend answered again.
+    let isCanary = false;
     // A request waits from its first pending retry until it is answered, fails
     // for good or its client goes away.
     let isWaiting = false;
@@ -317,9 +336,12 @@ export class BackendForwardService {
       // The answers the backend had given when this attempt was sent: its
       // failure starts an outage only if none came since.
       const answersWhenSent = this.outage.answers;
+      const isCanaryAttempt = isCanary;
+      isCanary = false;
       p = http.request(isNewSocket ? { ...opts, agent: false } : opts, (up) => {
-        // Any answer of the backend ends an outage.
-        this.outage.answered();
+        // Any answer of the backend ends an outage; while the backend is known
+        // to be away, only an answer below 500 does.
+        this.outage.answered(up.statusCode as number);
         endWait();
         const chunks: Buffer[] = [];
         up.on('data', (c: Buffer) => chunks.push(c));
@@ -373,7 +395,7 @@ export class BackendForwardService {
         // not a kept connection that closed while it was idle, which a backend
         // that is up does too.
         const isBackendAway = !isClientGone && !sent.reusedSocket && answerBytes() === 0 && isConnectionFailure(err);
-        if (isBackendAway) this.outage.failed(answersWhenSent);
+        if (isBackendAway) this.outage.failed(answersWhenSent, isCanaryAttempt);
         // Whether the request may be sent a second time at all: the one rule
         // every resend below asks (maySendAgain).
         const isAskedAgain = maySendAgain({
@@ -444,13 +466,61 @@ export class BackendForwardService {
         failed(err);
       }
     };
-    let first: http.ClientRequest;
-    try {
-      first = forward(false);
-    } catch (err) {
-      failed(err);
-      return;
-    }
+    // The first attempt: at once, or for a read that was held when its turn
+    // comes. False when it could not be sent; the request is answered then.
+    const sendFirst = (): boolean => {
+      let first: http.ClientRequest;
+      try {
+        first = forward(false);
+      } catch (err) {
+        failed(err);
+        return false;
+      }
+      req.pipe(first);
+      return true;
+    };
+    // A read that is not sent: the 503 of a backend that is away, and a line
+    // that says so.
+    const notSent = (): void => {
+      endWait();
+      console.error('proxy error', req.method, route, `reused=false retry=false after=${Math.round(now() - startedAt)}ms not-sent`, 'backend away');
+      answerBackendUnavailable(res);
+    };
+    // While the backend is known to be away, a bodyless read is held instead
+    // of sent, for what is left of the window; every other request is sent at
+    // once. False when the request was answered and nothing is on its way.
+    const start = (): boolean => {
+      const remainingMs = this.outage.remainingMs(startedAt, this.config.backendRetryWindowMs);
+      // A request with a body is never held, and after the window a read makes
+      // its one attempt, as before.
+      if (!isRetryable || !this.outage.isAway || remainingMs <= 0) return sendFirst();
+      // No place to wait: the 503 at once, and the read is not sent.
+      if (!canWait()) {
+        notSent();
+        return false;
+      }
+      let holdTimer: NodeJS.Timeout | undefined = undefined;
+      const place = this.outage.hold((isFirstSent) => {
+        clearTimeout(holdTimer);
+        isCanary = isFirstSent;
+        sendFirst();
+      });
+      // The window ends while the read is held: it is never sent.
+      const endHold = (): void => {
+        this.outage.leave(place);
+        notSent();
+      };
+      holdTimer = setTimeout(endHold, remainingMs);
+      holdTimer.unref();
+      p = {
+        destroy: () => {
+          clearTimeout(holdTimer);
+          this.outage.leave(place);
+        },
+      };
+      return true;
+    };
+    if (!start()) return;
     res.on('finish', () => p.destroy());
     res.on('close', () => {
       // A response closed before it ended: the client went away.
@@ -469,7 +539,6 @@ export class BackendForwardService {
       endWait();
       p.destroy();
     });
-    req.pipe(first);
   }
 
   // WebSocket and other upgrades of unlisted paths are tunnelled to
