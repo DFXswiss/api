@@ -43,6 +43,8 @@ const REASONS = {
 const DURATION = /^\d+\.\d$/;
 // The numbers of columns of a row: all of them, or those of a list from before the maximum, as an earlier commit has it.
 const COLUMNS = [3, 4, 6];
+// The rows of what this process forwards (routes.js): it answers none of them itself, so none has a deadline in the code.
+const isForwarded = (endpoint) => /^(?:ANY|WAITED) /.test(endpoint);
 
 // The time in milliseconds, or NaN also for a day that does not exist (30 February), which Date would move.
 function timeOf(text) {
@@ -68,9 +70,9 @@ const isMeasured = (line) => !reasonOf([line.split(',')], Infinity, -Infinity);
 
 // What is wrong with the maximum of every row of the list, also one of an endpoint the code (`all`) does not have, and of
 // the table the process reads (`endpoints` of readMaxima). Only a route this process answers itself has a deadline there;
-// what it forwards (`ANY`) has none.
+// what it forwards (`ANY`, and `WAITED` for a request that waited for the backend) has none.
 function wrongMaxima(rows, all, { defaultMs, endpoints }) {
-  const isKnown = (endpoint) => all.includes(endpoint) && !endpoint.startsWith('ANY ');
+  const isKnown = (endpoint) => all.includes(endpoint) && !isForwarded(endpoint);
   const problemIn = (endpoint, cells) => {
     if (!COLUMNS.includes(cells.length)) return `not the columns ${HEADER} (a reason holds no comma)`;
     const [max, reason] = cells.slice(4);
