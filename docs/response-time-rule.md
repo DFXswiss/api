@@ -50,7 +50,9 @@ Until 2026-12-30 the bound was 100 ms for every call and statement; the owner's 
    and, for the answer of the last attempt, the default maximum; a deployment that sets a longer window lets a request
    wait beyond that maximum, and the row then names it. `ANY /*` keeps the default maximum: a forwarded request that did
    not wait this way, also one sent again at once on a new connection or refused for want of a place to wait, is judged
-   under `ANY /*` and named there when it is over the default.
+   under `ANY /*` and named there when it is over the default. So is a request that must not run twice
+   (`src/forward/never-repeated.ts`) and gets its `503` at once because its connection was made and closed without an
+   answer byte: it did not wait.
 4. No endpoint is exempt. One that waits on purpose for an event has a row of its own whose maximum covers its
    documented wait (its timeout) and whose reason names that nature; every single wait is logged with its duration. This
    process answers no such endpoint itself today; the one wait of a forwarded request is the row `WAITED /*` of item 3.
