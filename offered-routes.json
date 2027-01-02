@@ -309,8 +309,11 @@
       ],
       "e2e": [
         {
-          "unidentified": true,
-          "note": "No frontend E2E named that asserts the answer to the preflight of GET /v1/fiat. This process's own tests cover it (test/preflight.test.js, test/routing-matrix.test.js)."
+          "repo": "DFXswiss/app",
+          "pullRequest": 2834,
+          "path": "e2e-stack/specs/master-data-browser-preflight.spec.ts",
+          "test": "currencies: the browser's own preflight reaches the API when a visitor opens Buy",
+          "note": "Full-stack E2E in the test stack, on a page without any route: a visitor opens Buy, and a CDP session that intercepts nothing sees the browser's own preflight of GET /v1/fiat (OPTIONS asking for GET with authorization,content-type) leave the browser from the app's origin and be answered over a connection to the API, the GET answered 200 after it, and the page show the currencies. Not merged yet (DFXswiss/app pull request 2834, head 9f896574)."
         }
       ],
       "liveTest": {
@@ -333,8 +336,11 @@
       ],
       "e2e": [
         {
-          "unidentified": true,
-          "note": "No frontend E2E named that asserts the answer to the preflight of GET /v1/country. This process's own tests cover it (test/preflight.test.js, test/routing-matrix.test.js)."
+          "repo": "DFXswiss/app",
+          "pullRequest": 2834,
+          "path": "e2e-stack/specs/master-data-browser-preflight.spec.ts",
+          "test": "countries: the browser's own preflight reaches the API, and a ticket about an order checks the country of an IBAN",
+          "note": "Full-stack E2E in the test stack, on a page without any route: a ticket about an order checks the country of an IBAN, and a CDP session that intercepts nothing sees the browser's own preflight of GET /v1/country (OPTIONS asking for GET with authorization,content-type) leave the browser from the app's origin and be answered over a connection to the API, the GET answered 200 after it, and the page use the countries. Not merged yet (DFXswiss/app pull request 2834, head 9f896574)."
         }
       ],
       "liveTest": {
@@ -357,8 +363,11 @@
       ],
       "e2e": [
         {
-          "unidentified": true,
-          "note": "No frontend E2E named that asserts the answer to the preflight of GET /v1/language. This process's own tests cover it (test/preflight.test.js, test/routing-matrix.test.js)."
+          "repo": "DFXswiss/app",
+          "pullRequest": 2834,
+          "path": "e2e-stack/specs/master-data-browser-preflight.spec.ts",
+          "test": "languages: the browser's own preflight reaches the API, and a link opens the login in German",
+          "note": "Full-stack E2E in the test stack, on a page without any route: a link opens the login in German, and a CDP session that intercepts nothing sees the browser's own preflight of GET /v1/language (OPTIONS asking for GET with authorization,content-type) leave the browser from the app's origin and be answered over a connection to the API, the GET answered 200 after it, and the page show German. Not merged yet (DFXswiss/app pull request 2834, head 9f896574)."
         }
       ],
       "liveTest": {
@@ -381,8 +390,11 @@
       ],
       "e2e": [
         {
-          "unidentified": true,
-          "note": "No frontend E2E named that asserts the answer to the preflight of GET /v1/setting. This process's own tests cover it (test/preflight.test.js, test/routing-matrix.test.js)."
+          "repo": "DFXswiss/app",
+          "pullRequest": 2834,
+          "path": "e2e-stack/specs/master-data-browser-preflight.spec.ts",
+          "test": "info banner: the browser's own preflight reaches the API, and a support page shows the banner exactly when there is one",
+          "note": "Full-stack E2E in the test stack, on a page without any route, for GET /v1/setting/infoBanner, the one path below /v1/setting the app asks for: a support page opens, and a CDP session that intercepts nothing sees the browser's own preflight of that GET (OPTIONS asking for GET with authorization,content-type) leave the browser from the app's origin and be answered over a connection to the API, the GET answered 200 after it, and the page show the banner exactly when there is one. Not merged yet (DFXswiss/app pull request 2834, head 9f896574)."
         }
       ],
       "liveTest": {
