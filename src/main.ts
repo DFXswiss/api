@@ -3,7 +3,7 @@ import type { DataSource } from 'typeorm';
 import { createFrontApi } from './app';
 import { openDataSource } from './db-read/data-source';
 import { FeatureSelection, selectFeatureConfig } from './feature/features';
-import { describeNoRepeatPaths, NO_REPEAT_PATHS_ENV, parseNoRepeatPaths } from './forward/no-repeat-paths';
+import { describeRepeatablePaths, parseRepeatablePaths, REPEATABLE_PATHS_ENV } from './forward/repeatable-paths';
 import { FrontServerService } from './front-server/front-server.service';
 import { ShutdownService } from './shutdown/shutdown.service';
 
@@ -24,13 +24,13 @@ export async function bootstrap(): Promise<INestApplication> {
   }
   console.log(featureSelection.env === null ? 'feature config: FEATURE_ENV unset, every feature off' : 'feature config: ' + featureSelection.env);
 
-  // The forwarded reads that must not run twice come from the deployment
-  // configuration. A malformed entry stops the boot; without the value every
-  // GET and HEAD counts as listed, and one line says so.
+  // The forwarded reads that may be sent again after their connection was made
+  // come from the deployment configuration. A malformed entry stops the boot;
+  // without the value no such read is sent again, and one line says so.
   try {
-    console.log(describeNoRepeatPaths(parseNoRepeatPaths(process.env.BACKEND_NO_REPEAT_PATHS)));
+    console.log(describeRepeatablePaths(parseRepeatablePaths(process.env.BACKEND_REPEATABLE_READ_PATHS)));
   } catch (err) {
-    console.error(NO_REPEAT_PATHS_ENV + ':', (err as Error).message);
+    console.error(REPEATABLE_PATHS_ENV + ':', (err as Error).message);
     process.exit(1);
   }
 

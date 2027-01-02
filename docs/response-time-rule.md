@@ -47,8 +47,9 @@ Until 2026-12-30 the bound was 100 ms for every call and statement; the owner's 
    an outage of the backend"). The window is counted from the start of the outage, the first failed connection since
    the backend last answered anything, and not from the arrival of each request (rule of 2027-01-02): a request that
    arrives later waits only for what is left of it, so no request waits longer than the window, and one that arrives
-   after it does not wait at all and stays under `ANY /*`. A GET or HEAD of the list `BACKEND_NO_REPEAT_PATHS` whose
-   connection was made and closed is not asked again and does not wait either. What the request did gives it that row, never its path: the forward names it when the
+   after it does not wait at all and stays under `ANY /*`. A read whose connection was made and
+   closed is asked again only when its path is on the list `BACKEND_REPEATABLE_READ_PATHS`; every other one is not
+   asked again and does not wait either. What the request did gives it that row, never its path: the forward names it when the
    request gets its first pending retry, and logs every such wait with the time it took
    (`proxy warn: waited for the backend <method> <area> <ms>ms`). The maximum of `WAITED /*` is the default of the window
    and, for the answer of the last attempt, the default maximum; a deployment that sets a longer window lets a request

@@ -9,9 +9,11 @@
 // wait, and at most BACKEND_RETRY_MAX_WAITING requests wait at the same time.
 // The window is counted from the start of the outage, the first failed
 // connection since the backend last answered anything, not from the arrival of
-// each request. A read of the list BACKEND_NO_REPEAT_PATHS is never sent a
-// second time once its connection was made, and without the list no GET or
-// HEAD is. Such a read takes a connection of its own, never a kept one. An
+// each request. Once its connection was made, a read is sent a second time
+// only when its path is on the list BACKEND_REPEATABLE_READ_PATHS, and without
+// the list none is. Every read takes a kept connection when there is one; one
+// that the backend closed while it was idle is answered by one resend on a new
+// connection, listed or not. An
 // attempt of a bodyless read whose connection is not made within
 // BACKEND_CONNECT_BOUND_MS is given up and sent at once on another new
 // connection; a connection that was made is never cut by that bound. Every
@@ -34,15 +36,17 @@ const { loadFrontApi, dist, mainJs } = require('./support/front-api');
 const forwardJs = dist('forward/backend-forward.service.js');
 const { retryDelayMs } = forwardJs;
 const { BackendOutageService } = dist('forward/backend-outage.service.js');
-const noRepeat = dist('forward/no-repeat-paths.js');
+const repeatable = dist('forward/repeatable-paths.js');
 
 const supportJs = require.resolve('./support/front-api');
 const RETRY_WINDOW_MS = 1200;
-// The list of the reads that must not run twice, as a deployment writes it:
-// commas, white space and line breaks, `*` for one segment, `/**` for what is
-// below, and `!` for an exception. Every path is made up.
-const ONCE = '/v9/made-up/once';
-const NO_REPEAT_PATHS = ` ${ONCE} ,\n  /x/one/*/two,\r\n/v9/made-up/below/**, !/v9/made-up/below/open\n`;
+// The list of the reads that may be sent again, as a deployment writes it:
+// commas, white space and line breaks, `*` for one segment and `/**` for what
+// is below. Every path is made up. LISTED is the path most cases ask for;
+// UNLISTED is on no entry.
+const LISTED = '/v1/other';
+const UNLISTED = '/v9/made-up/unlisted';
+const REPEATABLE_PATHS = ` ${LISTED} ,\n  /x/one/*/two,\r\n/v9/made-up/below/**\n`;
 const UNAVAILABLE_BODY = JSON.stringify({ statusCode: 503, message: 'backend-api unavailable', retryAfter: 30 });
 
 // The child processes of the cases (stalledListener): none outlives the test.
@@ -345,7 +349,7 @@ async function main() {
   const backendPort = await freePort();
   process.env.BACKEND_URL = 'http://127.0.0.1:' + backendPort;
   process.env.BACKEND_RETRY_WINDOW_MS = String(RETRY_WINDOW_MS);
-  process.env.BACKEND_NO_REPEAT_PATHS = NO_REPEAT_PATHS;
+  process.env.BACKEND_REPEATABLE_READ_PATHS = REPEATABLE_PATHS;
   delete process.env.SQL_HOST;
   delete process.env.WALLET_API_URL;
   const attemptTimes = [];
@@ -544,7 +548,7 @@ async function main() {
   // A backend whose kept connection is closed: it answers the first request of
   // a connection and keeps it, and closes the connection at the next request on
   // it, before any answer byte. `run` starts with one such kept connection in
-  // the pool of the forward; an OPTIONS is never listed, so it leaves one.
+  // the pool of the forward, left by a first request that is answered.
   async function withClosedKeptConnection(label, run) {
     const seen = { requests: 0, connections: () => stale.sockets.length };
     const stale = rawBackend((c, index) => {
@@ -554,28 +558,43 @@ async function main() {
     });
     await listen(stale, backendPort);
     try {
+      http.globalAgent.destroy();
       const first = await send(port, 'OPTIONS');
       if (first.status !== 200) fail(label + ': the request that leaves a kept connection, status ' + first.status);
       await run(seen);
     } finally {
       await closeRaw(stale);
+      http.globalAgent.destroy();
     }
   }
 
-  // A read that counts as listed is answered on a new connection, and the
-  // backend gets it exactly once.
-  async function assertOwnConnection(label, seen, path) {
+  // A read that finds the kept connection closed: it goes out on the kept
+  // connection, which is closed before an answer byte, and is sent once more,
+  // at once, on a new connection, which answers it and is kept in turn.
+  async function assertSentOnceMore(label, seen, method, path) {
+    // The record of the request before follows its answer at once.
+    await sleep(20);
     clearErrors();
     attemptTimes.length = 0;
+    attemptOptions.length = 0;
     const before = { requests: seen.requests, connections: seen.connections() };
     onRetryTimer = failOnRetry(label);
-    const got = await sendTo(port, path, 'GET');
+    const got = await sendTo(port, path, method);
     onRetryTimer = waitForReal;
-    if (got.status !== 200 || got.body !== '"ok"') fail(label + ': must be answered, status ' + got.status + ' ' + got.body);
-    assertAttempts(attemptTimes, 1, label);
-    if (seen.requests !== before.requests + 1) fail(label + ': the backend must get it exactly once, got ' + (seen.requests - before.requests));
-    if (seen.connections() !== before.connections + 1) fail(label + ': it must take a new connection, the backend saw ' + (seen.connections() - before.connections));
-    if (warnLines.length !== 0 || errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify([...warnLines, ...errorLines]));
+    if (got.status !== 200) fail(label + ': must be answered, status ' + got.status + ' ' + got.body);
+    if (method !== 'HEAD' && got.body !== '"ok"') fail(label + ': body ' + got.body);
+    // The kept connection, which is closed, and the new one sent at once.
+    assertAttempts(attemptTimes, 2, label);
+    if (attemptOptions[0].agent !== undefined) fail(label + ': the first attempt must take the kept connection of the pool');
+    if (attemptOptions[1].agent !== false) fail(label + ': the resend must take a new connection');
+    if (seen.requests !== before.requests + 2) fail(label + ': it must go out on the kept connection first, the backend got ' + (seen.requests - before.requests));
+    if (seen.connections() !== before.connections + 1) fail(label + ': one new connection for the resend, the backend saw ' + (seen.connections() - before.connections));
+    if (warnLines.length !== 1 || !warnLines[0].includes('reused connection closed, sent again ' + method + ' ')) {
+      fail(label + ': one line for the resend: ' + JSON.stringify(warnLines));
+    }
+    if (errorLines.length !== 0) fail(label + ': must not log an error: ' + JSON.stringify(errorLines));
+    const record = await takeRecord(label);
+    if (record.row !== '200 ANY /*') fail(label + ': it did not wait, its record names ' + record.row);
     assertNoneWaiting(label);
   }
 
@@ -1402,101 +1421,136 @@ support.loadFrontApi().then(async (s)=>{
     if (unrefRun.attempts < 3) fail('unref run: the forward must have been retried, made ' + unrefRun.attempts);
   });
 
-  // The value of BACKEND_NO_REPEAT_PATHS: its form, what a malformed entry
-  // says, and how a path is matched the way a backend routes it. No spelling
-  // of a listed path gets a request past the list.
-  add('the list of the requests that must not run twice', async () => {
+  // The value of BACKEND_REPEATABLE_READ_PATHS: its form, what a malformed
+  // entry says, and how a path is compared. The list allows something, so only
+  // a path that is plainly the listed one is on it.
+  add('the list of the reads that may be sent again', async () => {
     const label = 'the list';
-    const { parseNoRepeatPaths, isNotRepeated, describeNoRepeatPaths, NO_REPEAT_PATHS_ENV } = noRepeat;
-    if (NO_REPEAT_PATHS_ENV !== 'BACKEND_NO_REPEAT_PATHS') fail(label + ': the value is BACKEND_NO_REPEAT_PATHS, not ' + NO_REPEAT_PATHS_ENV);
-    const list = parseNoRepeatPaths(NO_REPEAT_PATHS);
-    if (list.isEveryRead || list.listed.length !== 3 || list.excepted.length !== 1) fail(label + ': three entries and one exception: ' + JSON.stringify(list));
+    const { parseRepeatablePaths, isRepeatableRead, describeRepeatablePaths, REPEATABLE_PATHS_ENV } = repeatable;
+    if (REPEATABLE_PATHS_ENV !== 'BACKEND_REPEATABLE_READ_PATHS') fail(label + ': the value is BACKEND_REPEATABLE_READ_PATHS, not ' + REPEATABLE_PATHS_ENV);
+    const list = parseRepeatablePaths(REPEATABLE_PATHS);
+    if (JSON.stringify(Object.keys(list)) !== '["entries"]' || list.entries.length !== 3) fail(label + ': three entries and nothing else: ' + JSON.stringify(list));
     const expect = (of, method, target, isListed, why) => {
-      if (isNotRepeated(of, method, target) !== isListed) fail(`${label}: ${method} ${target} must ${isListed ? '' : 'not '}be listed (${why})`);
+      if (isRepeatableRead(of, method, target) !== isListed) fail(`${label}: ${method} ${target} must ${isListed ? '' : 'not '}be listed (${why})`);
     };
 
-    expect(list, 'GET', ONCE, true, 'the entry itself');
-    expect(list, 'HEAD', ONCE, true, 'a HEAD counts as a GET');
-    expect(list, 'OPTIONS', ONCE, false, 'an OPTIONS runs no handler');
-    expect(list, 'POST', ONCE, false, 'only a read is ever sent again');
-    expect(list, undefined, ONCE, false, 'no method');
+    expect(list, 'GET', LISTED, true, 'the entry itself');
+    expect(list, 'HEAD', LISTED, true, 'a HEAD counts as the GET of its path');
+    expect(list, 'OPTIONS', LISTED, true, 'the list decides for an OPTIONS too');
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'get', undefined]) {
+      expect(list, method, LISTED, false, 'only a GET, HEAD or OPTIONS is ever sent again');
+    }
+    // The query string is no part of the path.
     for (const [target, why] of [
-      ['/V9/Made-Up/ONCE', 'upper and lower case'],
-      [ONCE + '/', 'one slash at the end'],
-      ['//v9///made-up//once', 'repeated slashes'],
-      ['//v9///made-up//once//', 'repeated slashes at the end'],
-      [ONCE + '?x=1', 'a query string'],
-      [ONCE + '/?next=/v1/other', 'a query string that holds a path'],
-      [ONCE + '?', 'an empty query string'],
-      [ONCE + '#part', 'a fragment'],
-      ['/v9/made%2Dup/%6fnce', 'percent-encoding'],
-      ['/v9/made-up/%4FNCE', 'percent-encoding of an upper-case letter'],
-      ['/%76%39/made-up/once/?a=%2F', 'percent-encoding, a slash at the end and a query'],
-      ['/v9/made-up/%zz', 'an escape that cannot be decoded'],
-      ['/elsewhere/%E0%A4%A', 'an escape that is no character'],
-      ['/v9/made-up/./once', 'a dot segment'],
-      ['/elsewhere/../thing', 'a dot segment'],
-      ['/elsewhere/%2e%2e/thing', 'an escaped dot segment'],
-      ['/elsewhere/%2E', 'an escaped dot segment at the end'],
+      [LISTED + '?x=1', 'a query string'],
+      [LISTED + '?next=/v9/made-up/unlisted&a=%2F', 'a query string that holds a path'],
+      [LISTED + '?', 'an empty query string'],
+      [LISTED + '#part', 'a fragment'],
     ]) {
       expect(list, 'GET', target, true, why);
       expect(list, 'HEAD', target, true, why);
-      expect(list, 'OPTIONS', target, false, 'an OPTIONS, ' + why);
+      expect(list, 'OPTIONS', target, true, why);
     }
-    for (const target of ['/v9/made-up', ONCE + '/more', '/v9/made-up/onc', '/v9/made-up/once2', '/v1/other', '/once', '/']) {
-      expect(list, 'GET', target, false, 'another path');
+    // No other spelling of a listed path is on the list: the comparison is
+    // exact, also in upper and lower case, and nothing is decoded or folded.
+    for (const [target, why] of [
+      ['/V1/Other', 'upper case'],
+      ['/v1/OTHER', 'upper case in one segment'],
+      ['/v1/Other?x=1', 'upper case before a query string'],
+      [LISTED + '/', 'a slash at the end'],
+      ['//v1/other', 'a repeated slash at the start'],
+      ['/v1//other', 'a repeated slash'],
+      ['/v1/%6fther', 'percent-encoding'],
+      ['/v1/%4Fther', 'percent-encoding of an upper-case letter'],
+      ['/%76%31/other', 'percent-encoding of a whole segment'],
+      ['/v1/other%2F', 'an escaped slash'],
+      ['/v1/%zz', 'an escape that cannot be decoded'],
+      ['/v1/./other', 'a dot segment'],
+      ['/v1/x/../other', 'a dot segment'],
+      ['/v1/other/..', 'a dot segment at the end'],
+      ['/v1/other;x=1', 'a path parameter'],
+      ['/v1/other x', 'a space'],
+      ['/v1/other\\', 'a backslash'],
+      ['v1/other', 'no slash at the start'],
+      ['http://elsewhere.test/v1/other', 'an absolute target'],
+      ['*', 'the target of an OPTIONS for the whole server'],
+      ['', 'an empty target'],
+      ['/', 'the root'],
+      ['/v1', 'the path above'],
+      [LISTED + '/more', 'a path below'],
+      ['/v1/othe', 'a shorter segment'],
+      ['/v1/other2', 'a longer segment'],
+      ['/other', 'the last segment alone'],
+      [UNLISTED, 'another path'],
+      [UNLISTED + '?next=' + LISTED, 'another path whose query holds a listed one'],
+    ]) {
+      expect(list, 'GET', target, false, why);
+      expect(list, 'HEAD', target, false, why);
+      expect(list, 'OPTIONS', target, false, why);
     }
 
-    // `*` is exactly one segment, whatever it holds.
+    // `*` is exactly one plain segment, in upper or lower case.
     expect(list, 'GET', '/x/one/a/two', true, '* is one segment');
-    expect(list, 'GET', '/X/ONE/A/TWO/', true, '* is one segment, in any case');
-    expect(list, 'GET', '/x/one/a%2Fb/two', true, 'an escaped slash stays inside its segment');
+    expect(list, 'GET', '/x/one/A-b_c.9~/two?q=1', true, '* is one segment of letters, digits, . _ ~ -');
     expect(list, 'GET', '/x/one/two', false, '* is not no segment');
+    expect(list, 'GET', '/x/one//two', false, '* is not an empty segment');
     expect(list, 'GET', '/x/one/a/b/two', false, '* is not two segments');
+    expect(list, 'GET', '/x/one/a%2Fb/two', false, '* is no segment with an escape');
+    expect(list, 'GET', '/x/one/../two', false, '* is no dot segment');
     expect(list, 'GET', '/x/one/a/two/more', false, 'nothing below the entry');
+    expect(list, 'GET', '/X/one/a/two', false, 'the fixed segments of an entry with * are compared exactly');
+    expect(list, 'GET', '/x/one/a/Two', false, 'the fixed segments of an entry with * are compared exactly');
 
-    // `/**` at the end is one or more segments below, and an exception takes a
-    // path off the list again.
+    // `/**` at the end is one or more plain segments below.
     expect(list, 'GET', '/v9/made-up/below/a', true, '/** is one segment below');
-    expect(list, 'GET', '/v9/made-up/below/a/b/c', true, '/** is several segments below');
+    expect(list, 'GET', '/v9/made-up/below/a/B/c', true, '/** is several segments below');
     expect(list, 'GET', '/v9/made-up/below', false, '/** is not the path itself');
-    expect(list, 'GET', '/v9/made-up/below/open', false, 'the exception');
-    expect(list, 'HEAD', '/V9/made-up/below/OPEN/?q=1', false, 'the exception, in another spelling');
-    expect(list, 'GET', '/v9/made-up/below/open/more', true, 'the exception is one path only');
-    const everything = parseNoRepeatPaths('/**');
-    expect(everything, 'GET', '/a', true, '/** alone is every path with a segment');
-    expect(everything, 'GET', '/a/b/c', true, '/** alone is every path with a segment');
+    expect(list, 'GET', '/v9/made-up/below/', false, '/** is not an empty segment below');
+    expect(list, 'GET', '/v9/made-up/below/a/', false, '/** is no path with a slash at the end');
+    expect(list, 'GET', '/v9/made-up/below/a/../b', false, '/** is no path with a dot segment');
+    expect(list, 'GET', '/v9/made-up/below/a%2e', false, '/** is no path with an escape');
+    expect(list, 'GET', '/v9/Made-Up/below/a', false, 'the fixed segments of an entry with /** are compared exactly');
+    const everything = parseRepeatablePaths('/**');
+    expect(everything, 'GET', '/a', true, '/** alone is every plain path with a segment');
+    expect(everything, 'OPTIONS', '/a/B/c', true, '/** alone is every plain path with a segment');
     expect(everything, 'GET', '/', false, '/** alone is not the root');
-    const patterned = parseNoRepeatPaths('/a/**,!/a/*/keep,!/a/open/**');
-    expect(patterned, 'GET', '/a/x/keep', false, 'an exception with *');
-    expect(patterned, 'GET', '/a/x/other', true, 'beside an exception with *');
-    expect(patterned, 'GET', '/a/open/x/y', false, 'an exception with /**');
-    expect(patterned, 'GET', '/a/open', true, 'an exception with /** is not the path itself');
+    expect(everything, 'GET', '/a//b', false, '/** alone is no path with an empty segment');
+    expect(everything, 'POST', '/a', false, '/** alone is no request with another method');
+    const mixed = parseRepeatablePaths('/a/*/c/**,/*');
+    expect(mixed, 'GET', '/a/b/c/d', true, '* and /** in one entry');
+    expect(mixed, 'GET', '/a/b/c', false, '* and /** in one entry, nothing below');
+    expect(mixed, 'GET', '/anything', true, '/* is every path of one segment');
+    expect(mixed, 'GET', '/a/b', false, '/* is not two segments');
 
-    // Without a value the safe side holds: every GET and HEAD is listed.
+    // Without a value nothing is on the list.
     for (const missing of [undefined, '', '  \n\t ']) {
-      const all = parseNoRepeatPaths(missing);
-      if (!all.isEveryRead) fail(label + ': a missing value lists every read: ' + JSON.stringify(missing));
-      expect(all, 'GET', '/v1/other', true, 'no value');
-      expect(all, 'HEAD', '/', true, 'no value');
-      expect(all, 'OPTIONS', '/v1/other', false, 'no value, an OPTIONS');
-      expect(all, 'POST', '/v1/other', false, 'no value, no read');
+      const none = parseRepeatablePaths(missing);
+      if (none.entries.length !== 0) fail(label + ': a missing value lists nothing: ' + JSON.stringify(missing));
+      for (const method of ['GET', 'HEAD', 'OPTIONS', 'POST']) {
+        expect(none, method, LISTED, false, 'no value');
+        expect(none, method, '/', false, 'no value');
+      }
     }
-    const unset = describeNoRepeatPaths(parseNoRepeatPaths(undefined));
-    if (unset !== 'BACKEND_NO_REPEAT_PATHS: not set, no GET or HEAD is sent again once its connection to the backend was made') {
+    const unset = describeRepeatablePaths(parseRepeatablePaths(undefined));
+    if (unset !== 'BACKEND_REPEATABLE_READ_PATHS: not set, no read is sent again once its connection to the backend was made') {
       fail(label + ': the line without a value: ' + unset);
     }
-    if (describeNoRepeatPaths(list) !== 'BACKEND_NO_REPEAT_PATHS: 4 entries, 1 of them exceptions') {
-      fail(label + ': the line with a value: ' + describeNoRepeatPaths(list));
+    if (describeRepeatablePaths(list) !== 'BACKEND_REPEATABLE_READ_PATHS: 3 entries') {
+      fail(label + ': the line with a value: ' + describeRepeatablePaths(list));
     }
 
-    // A malformed entry is named by its position and its reason.
+    // A malformed entry is named by its position and its reason. The list has
+    // no exception: an entry with `!` is malformed.
     for (const [value, position, entry, reason] of [
       ['/a,,/b', 2, '', 'is empty'],
       ['/a,', 2, '', 'is empty'],
-      ['/a, !', 2, '!', 'is empty'],
+      [',', 1, '', 'is empty'],
+      ['/a, !/a/b', 2, '!/a/b', 'is an exception, which this list does not have'],
+      ['!/a', 1, '!/a', 'is an exception, which this list does not have'],
+      ['/a/**, !', 2, '!', 'is an exception, which this list does not have'],
+      ['!!/a', 1, '!!/a', 'is an exception, which this list does not have'],
       ['a/b', 1, 'a/b', 'does not start with /'],
-      ['!!/a', 1, '!!/a', 'does not start with /'],
+      ['*', 1, '*', 'does not start with /'],
       ['/a?x=1', 1, '/a?x=1', 'holds a query, ?, # or %'],
       ['/a#b', 1, '/a#b', 'holds a query, ?, # or %'],
       ['/a/%62', 1, '/a/%62', 'holds a query, ?, # or %'],
@@ -1510,11 +1564,12 @@ support.loadFrontApi().then(async (s)=>{
       ['/a/b*', 1, '/a/b*', 'has a segment that is not *, ** at the end, or of a-z 0-9 . _ ~ -'],
       ['/a/***', 1, '/a/***', 'has a segment that is not *, ** at the end, or of a-z 0-9 . _ ~ -'],
       ['/a b', 1, '/a b', 'has a segment that is not *, ** at the end, or of a-z 0-9 . _ ~ -'],
-      ['/a/b, !/c/d;e', 2, '!/c/d;e', 'has a segment that is not *, ** at the end, or of a-z 0-9 . _ ~ -'],
+      ['/a/b!', 1, '/a/b!', 'has a segment that is not *, ** at the end, or of a-z 0-9 . _ ~ -'],
+      ['/a/b, /c/d;e', 2, '/c/d;e', 'has a segment that is not *, ** at the end, or of a-z 0-9 . _ ~ -'],
     ]) {
       let message = null;
       try {
-        parseNoRepeatPaths(value);
+        parseRepeatablePaths(value);
       } catch (err) {
         message = err.message;
       }
@@ -1523,7 +1578,7 @@ support.loadFrontApi().then(async (s)=>{
     }
     // Nothing of the value but the entry itself.
     try {
-      parseNoRepeatPaths('/first/kept, /Second, /third/kept');
+      parseRepeatablePaths('/first/kept, /Second, /third/kept');
       fail(label + ': a malformed entry must be refused');
     } catch (err) {
       if (/first|third|kept/.test(err.message)) fail(label + ': the message must name the malformed entry only: ' + err.message);
@@ -1536,48 +1591,112 @@ support.loadFrontApi().then(async (s)=>{
     const label = 'the start';
     const boot = (value) => {
       const env = { ...process.env, BACKEND_URL: 'http://127.0.0.1:9', SQL_HOST: '', PORT: '0', BIND: '127.0.0.1' };
-      delete env.BACKEND_NO_REPEAT_PATHS;
+      delete env.BACKEND_REPEATABLE_READ_PATHS;
       delete env.FRONT_API_EXIT_AFTER_BOOT;
-      if (value !== undefined) env.BACKEND_NO_REPEAT_PATHS = value;
+      if (value !== undefined) env.BACKEND_REPEATABLE_READ_PATHS = value;
       const script = `require(${JSON.stringify(mainJs)}).bootstrap().then((app) => {
   const { FRONT_API_CONFIG } = require(${JSON.stringify(require.resolve(mainJs.replace(/main\.js$/, 'config/boot.module.js')))});
-  process.stdout.write('\\nEVERY_READ=' + app.get(FRONT_API_CONFIG).noRepeatPaths.isEveryRead + '\\n');
+  process.stdout.write('\\nENTRIES=' + app.get(FRONT_API_CONFIG).repeatablePaths.entries.length + '\\n');
   process.exit(0);
 });`;
       return spawnSync(process.execPath, ['-e', script], { env, encoding: 'utf8', timeout: 30000 });
     };
-    const lineOf = (run) => run.stdout.split('\n').filter((line) => line.startsWith('BACKEND_NO_REPEAT_PATHS'));
+    const lineOf = (run) => run.stdout.split('\n').filter((line) => line.startsWith('BACKEND_REPEATABLE_READ_PATHS'));
 
     for (const missing of [undefined, '', ' \n ']) {
       const run = boot(missing);
       if (run.status !== 0) fail(label + ': must start without the value: ' + (run.stderr || run.status));
       const lines = lineOf(run);
-      if (lines.length !== 1 || lines[0] !== 'BACKEND_NO_REPEAT_PATHS: not set, no GET or HEAD is sent again once its connection to the backend was made') {
-        fail(label + ': one line must say that the safe side holds: ' + JSON.stringify(lines));
+      if (lines.length !== 1 || lines[0] !== 'BACKEND_REPEATABLE_READ_PATHS: not set, no read is sent again once its connection to the backend was made') {
+        fail(label + ': one line must say that no read is sent again: ' + JSON.stringify(lines));
       }
-      if (!run.stdout.includes('EVERY_READ=true')) fail(label + ': without the value every read is listed');
+      if (!run.stdout.includes('ENTRIES=0\n')) fail(label + ': without the value nothing is listed');
     }
 
-    const set = boot(NO_REPEAT_PATHS);
+    const set = boot(REPEATABLE_PATHS);
     if (set.status !== 0) fail(label + ': must start with the value: ' + (set.stderr || set.status));
-    if (JSON.stringify(lineOf(set)) !== JSON.stringify(['BACKEND_NO_REPEAT_PATHS: 4 entries, 1 of them exceptions'])) {
+    if (JSON.stringify(lineOf(set)) !== JSON.stringify(['BACKEND_REPEATABLE_READ_PATHS: 3 entries'])) {
       fail(label + ': one line must name the number of entries: ' + JSON.stringify(lineOf(set)));
     }
-    if (!set.stdout.includes('EVERY_READ=false')) fail(label + ': with the value only its entries are listed');
+    if (!set.stdout.includes('ENTRIES=3\n')) fail(label + ': with the value its entries are listed');
 
-    const bad = boot('/first/kept, /Second, /third/kept');
-    if (bad.status !== 1) fail(label + ': a malformed entry must end the start, ended with ' + bad.status);
-    if (!bad.stderr.includes('BACKEND_NO_REPEAT_PATHS: entry 2 "/Second" is not written in lower case\n')) {
-      fail(label + ': the start must say which entry is malformed and why: ' + bad.stderr);
+    for (const [value, message] of [
+      ['/first/kept, /Second, /third/kept', 'BACKEND_REPEATABLE_READ_PATHS: entry 2 "/Second" is not written in lower case\n'],
+      ['/first/kept, !/first/kept/not, /third/kept', 'BACKEND_REPEATABLE_READ_PATHS: entry 2 "!/first/kept/not" is an exception, which this list does not have\n'],
+      ['/first/kept,,/third/kept', 'BACKEND_REPEATABLE_READ_PATHS: entry 2 "" is empty\n'],
+    ]) {
+      const bad = boot(value);
+      if (bad.status !== 1) fail(label + ': a malformed entry must end the start, ended with ' + bad.status + ': ' + JSON.stringify(value));
+      if (!bad.stderr.includes(message)) fail(label + ': the start must say which entry is malformed and why: ' + bad.stderr);
+      if (/first|third/.test((bad.stderr + bad.stdout).replace(message, ''))) fail(label + ': the message must name the malformed entry only: ' + bad.stderr);
+      if (bad.stdout.includes('listening')) fail(label + ': nothing may listen after a malformed entry');
     }
-    if (/first|third|kept/.test(bad.stderr + bad.stdout)) fail(label + ': the message must name the malformed entry only: ' + bad.stderr);
-    if (bad.stdout.includes('listening')) fail(label + ': nothing may listen after a malformed entry');
   });
 
   // A listed read whose connection was made and closed without an answer byte
-  // may have run: it gets the 503 at once and is never sent a second time. An
-  // OPTIONS of the same path runs no handler and is asked again.
-  add('a request that must not run twice is sent once: connection made and closed', async () => {
+  // is sent again: it is answered as soon as the backend answers, and asked
+  // again to the end of the window while it does not.
+  add('a listed read is sent again after its connection was made and closed', async () => {
+    let requests = 0;
+    let closed = 0;
+    const back = http.createServer((req, res) => {
+      requests += 1;
+      if (requests <= closed) {
+        req.socket.destroy();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json', 'x-backend': 'again' });
+      res.end(req.method === 'HEAD' ? undefined : '{"again":true}');
+    });
+    await listen(back, backendPort);
+    for (const [method, path] of [
+      ['GET', LISTED],
+      ['HEAD', LISTED],
+      ['OPTIONS', LISTED],
+      ['GET', LISTED + '?x=1'],
+      ['GET', '/x/one/Any/two'],
+      ['GET', '/v9/made-up/below/a/b'],
+    ]) {
+      const label = method + ' ' + path + ' closed once before an answer byte';
+      clearErrors();
+      attemptTimes.length = 0;
+      attemptOptions.length = 0;
+      requests = 0;
+      closed = 1;
+      onRetryTimer = retryAtOnce;
+      const got = await sendTo(port, path, method);
+      onRetryTimer = waitForReal;
+      if (got.status !== 200 || got.headers['x-backend'] !== 'again') fail(label + ': must be answered by the second attempt, status ' + got.status);
+      if (method !== 'HEAD' && got.body !== '{"again":true}') fail(label + ': body ' + got.body);
+      assertAttempts(attemptTimes, 2, label);
+      if (requests !== 2) fail(label + ': the backend must get it twice, got ' + requests);
+      // No read takes a connection of its own: both attempts go to the pool.
+      if (attemptOptions.some((options) => options.agent !== undefined)) fail(label + ': no attempt may leave the pool of the kept connections');
+      if (errorLines.length !== 0) fail(label + ': must not log an error: ' + JSON.stringify(errorLines));
+      const record = await takeRecord(label);
+      if (record.row !== '200 WAITED /*') fail(label + ': it waited, its record names ' + record.row);
+      assertNoneWaiting(label);
+      http.globalAgent.destroy();
+    }
+
+    const label = 'a listed GET whose every connection is closed before an answer byte';
+    clearErrors();
+    attemptTimes.length = 0;
+    requests = 0;
+    closed = Infinity;
+    const { got, waitedFor, requested } = await sendThroughOutage(label, 'GET', LISTED);
+    assertUnavailable(got, label);
+    if (waitedFor !== RETRY_WINDOW_MS) fail(label + ': must be asked again to the end of the window, waited ' + waitedFor);
+    if (requests !== requested.length + 1) fail(label + ': every attempt reaches the backend, got ' + requests + ' of ' + (requested.length + 1));
+    assertOneErrorLine(label, /^proxy error GET \/v1\/other reused=false retry=true after=1200ms (socket hang up|read ECONNRESET)$/);
+    assertNoneWaiting(label);
+    await close(back);
+  });
+
+  // A read that is not on the list and whose connection was made and closed
+  // without an answer byte may have run: it gets the 503 at once and reaches
+  // the backend exactly once. So does every other spelling of a listed path.
+  add('an unlisted read is not sent again once its connection was made', async () => {
     let requests = 0;
     const breaking = http.createServer((req) => {
       requests += 1;
@@ -1585,11 +1704,15 @@ support.loadFrontApi().then(async (s)=>{
     });
     await listen(breaking, backendPort);
     for (const [method, path] of [
-      ['GET', ONCE],
-      ['HEAD', ONCE],
-      ['GET', '/V9/Made-Up/Once/?x=1'],
-      ['GET', '/x/one/any/two'],
-      ['GET', '/v9/made-up/below/shut'],
+      ['GET', UNLISTED],
+      ['HEAD', UNLISTED],
+      ['OPTIONS', UNLISTED],
+      ['GET', UNLISTED + '?next=' + LISTED],
+      ['GET', '/V1/Other'],
+      ['GET', LISTED + '/'],
+      ['GET', LISTED + '/more'],
+      ['GET', '/x/one/two'],
+      ['GET', '/v9/made-up/below'],
     ]) {
       const label = method + ' ' + path + ' closed before an answer byte';
       clearErrors();
@@ -1602,100 +1725,130 @@ support.loadFrontApi().then(async (s)=>{
       if (method !== 'HEAD') assertUnavailable(got, label);
       else if (got.status !== 503 || got.headers['retry-after'] !== '30') fail(label + ': status ' + got.status);
       assertAttempts(attemptTimes, 1, label);
-      if (requests !== 1) fail(label + ': the backend must get one request, got ' + requests);
-      assertOneErrorLine(label, /^proxy error (GET|HEAD) \/[a-zA-Z0-9]+\/[a-zA-Z-]+ reused=false retry=false after=0ms not-repeated (socket hang up|read ECONNRESET)$/);
+      if (requests !== 1) fail(label + ': the backend must get it exactly once, got ' + requests);
+      assertOneErrorLine(label, /^proxy error (GET|HEAD|OPTIONS) \/[a-zA-Z0-9]+\/[a-zA-Z-]+ reused=false retry=false after=0ms not-repeated (socket hang up|read ECONNRESET)$/);
       if (warnLines.length !== 0) fail(label + ': must not warn: ' + JSON.stringify(warnLines));
       // It did not wait, so it is judged like every other forwarded request.
       const record = await takeRecord(label);
       if (record.row !== '503 ANY /*') fail(label + ': its record names ' + record.row);
       assertNoneWaiting(label);
     }
-
-    // An OPTIONS of the listed path and a GET of the exception are asked again
-    // to the end of the window.
-    for (const [method, path] of [
-      ['OPTIONS', ONCE],
-      ['GET', '/v9/made-up/below/open'],
-    ]) {
-      const label = method + ' ' + path + ' closed before an answer byte';
-      clearErrors();
-      attemptTimes.length = 0;
-      const { got, waitedFor } = await sendThroughOutage(label, method, path);
-      assertUnavailable(got, label);
-      if (waitedFor !== RETRY_WINDOW_MS) fail(label + ': must be asked again to the end of the window, waited ' + waitedFor);
-      assertOneErrorLine(label, /^proxy error (GET|OPTIONS) \/v9\/made-up reused=false retry=true after=1200ms (socket hang up|read ECONNRESET)$/);
-    }
     await close(breaking);
   });
 
   // While the connect itself fails no connection was made and the backend got
-  // nothing: also a listed read is asked again, to the end of the window or
+  // nothing: also an unlisted read is asked again, to the end of the window or
   // until the backend answers.
-  add('a request that must not run twice is asked again while its connect fails', async () => {
-    for (const method of ['GET', 'HEAD']) {
-      const label = method + ' of a listed path, connection refused';
+  add('an unlisted read is asked again while its connect fails', async () => {
+    for (const method of ['GET', 'HEAD', 'OPTIONS']) {
+      const label = method + ' of an unlisted path, connection refused';
       clearErrors();
       attemptTimes.length = 0;
-      const { got, waitedFor, requested } = await sendThroughOutage(label, method, ONCE);
+      const { got, waitedFor, requested } = await sendThroughOutage(label, method, UNLISTED);
       if (got.status !== 503) fail(label + ': status ' + got.status);
       if (waitedFor !== RETRY_WINDOW_MS) fail(label + ': must be asked again to the end of the window, waited ' + waitedFor);
       assertAttempts(attemptTimes, requested.length + 1, label);
-      assertOneErrorLine(label, /^proxy error (GET|HEAD) \/v9\/made-up reused=false retry=true after=1200ms connect ECONNREFUSED /);
+      assertOneErrorLine(label, /^proxy error (GET|HEAD|OPTIONS) \/v9\/made-up reused=false retry=true after=1200ms connect ECONNREFUSED /);
     }
+    let requests = 0;
     const back = http.createServer((req, res) => {
+      requests += 1;
       res.writeHead(200, { 'content-type': 'application/json', 'x-backend': 'back' });
       res.end('{"back":true}');
     });
     await listen(back, backendPort);
-    const label = 'GET of a listed path, two failed connects, then answered';
+    const label = 'GET of an unlisted path, two failed connects, then answered';
     clearErrors();
     attemptTimes.length = 0;
     failures.push({ code: 'ECONNREFUSED' }, { code: 'ETIMEDOUT' });
     onRetryTimer = retryAtOnce;
-    const got = await sendTo(port, ONCE, 'GET');
+    const got = await sendTo(port, UNLISTED, 'GET');
     onRetryTimer = waitForReal;
     await close(back);
     if (got.status !== 200 || got.body !== '{"back":true}') fail(label + ': status ' + got.status + ' ' + got.body);
     assertAttempts(attemptTimes, 3, label);
+    if (requests !== 1) fail(label + ': the backend must get it exactly once, got ' + requests);
     if (errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify(errorLines));
     assertNoneWaiting(label);
   });
 
   // A kept connection the backend closed while it was idle fails the next
-  // request on it, without any outage. A listed read could not be sent again
-  // after that, so it never goes out on a kept connection: it takes one of its
-  // own, is answered, and reaches the backend exactly once. Every other read
-  // still uses the kept connection and is sent again at once when it is closed.
-  add('a request that must not run twice takes a connection of its own, never a kept one', async () => {
+  // request on it, without any outage. Every bodyless read takes the kept
+  // connection, listed or not, and is then sent once more, at once, on a new
+  // connection. After that one resend the list decides again: an unlisted read
+  // whose new connection is made and closed gets the 503, a listed one waits.
+  add('a kept connection closed while idle: the read is sent once more, listed or not', async () => {
     await withClosedKeptConnection('with the list', async (seen) => {
-      await assertOwnConnection('a listed GET after the kept connection closed', seen, ONCE);
-      await assertOwnConnection('a second listed GET', seen, '/x/one/any/two');
+      await assertSentOnceMore('a listed GET after the kept connection closed', seen, 'GET', LISTED);
+      await assertSentOnceMore('an unlisted GET after the kept connection closed', seen, 'GET', UNLISTED);
+      await assertSentOnceMore('an unlisted OPTIONS after the kept connection closed', seen, 'OPTIONS', UNLISTED);
+      await assertSentOnceMore('a second listed GET', seen, 'GET', '/x/one/any/two');
+    });
 
-      const label = 'an unlisted GET after the kept connection closed';
+    // The backend answers one request and closes every connection after it
+    // before an answer byte, the kept one and each new one.
+    let requests = 0;
+    const closing = rawBackend((c) => {
+      requests += 1;
+      if (requests === 1) c.write(KEPT_ANSWER);
+      else c.destroy();
+    });
+    const leaveKeptConnection = async (label) => {
+      http.globalAgent.destroy();
+      requests = 0;
+      const first = await send(port, 'OPTIONS');
+      if (first.status !== 200) fail(label + ': the request that leaves a kept connection, status ' + first.status);
+      // Its record follows its answer at once.
+      await sleep(20);
       clearErrors();
       attemptTimes.length = 0;
-      const before = seen.requests;
+      attemptOptions.length = 0;
+    };
+    await listen(closing, backendPort);
+    try {
+      let label = 'an unlisted GET, kept connection closed, new connection made and closed';
+      await leaveKeptConnection(label);
       onRetryTimer = failOnRetry(label);
-      const got = await send(port, 'GET');
+      const got = await sendTo(port, UNLISTED, 'GET');
       onRetryTimer = waitForReal;
-      if (got.status !== 200 || got.body !== '"ok"') fail(label + ': status ' + got.status + ' ' + got.body);
-      // The kept connection, which is closed, and the new one sent at once.
+      assertUnavailable(got, label);
+      // The kept connection and the one resend; nothing after a made connection.
       assertAttempts(attemptTimes, 2, label);
-      if (seen.requests !== before + 2) fail(label + ': it must go out on the kept connection first, the backend got ' + (seen.requests - before));
-      if (warnLines.length !== 1 || !warnLines[0].includes('reused connection closed, sent again GET /v1/other')) {
-        fail(label + ': it must still use the kept connection and be sent again at once: ' + JSON.stringify(warnLines));
+      if (attemptOptions[0].agent !== undefined || attemptOptions[1].agent !== false) fail(label + ': the kept connection first, then a new one');
+      if (requests !== 3) fail(label + ': the backend must get it on the kept and on the new connection and no more, got ' + (requests - 1));
+      if (warnLines.length !== 1 || !warnLines[0].includes('reused connection closed, sent again GET /v9/made-up')) {
+        fail(label + ': one line for the resend: ' + JSON.stringify(warnLines));
       }
-      if (errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify(errorLines));
-    });
+      assertOneErrorLine(label, /^proxy error GET \/v9\/made-up reused=false retry=true after=0ms not-repeated (socket hang up|read ECONNRESET)$/);
+      const record = await takeRecord(label);
+      if (record.row !== '503 ANY /*') fail(label + ': it did not wait, its record names ' + record.row);
+      assertNoneWaiting(label);
+
+      label = 'a listed GET, kept connection closed, every new connection made and closed';
+      await leaveKeptConnection(label);
+      const through = await sendThroughOutage(label, 'GET', LISTED);
+      assertUnavailable(through.got, label);
+      if (through.waitedFor !== RETRY_WINDOW_MS) fail(label + ': must be asked again to the end of the window, waited ' + through.waitedFor);
+      // The kept connection, the resend at once, and the attempts of the wait.
+      assertAttempts(attemptTimes, through.requested.length + 2, label);
+      if (attemptOptions[0].agent !== undefined || attemptOptions[1].agent !== false) fail(label + ': the kept connection first, then a new one');
+      if (!warnLines.some((line) => line.includes('reused connection closed, sent again GET /v1/other'))) fail(label + ': one line for the resend: ' + JSON.stringify(warnLines));
+      assertOneErrorLine(label, /^proxy error GET \/v1\/other reused=false retry=true after=1200ms (socket hang up|read ECONNRESET)$/);
+      assertNoneWaiting(label);
+    } finally {
+      onRetryTimer = waitForReal;
+      await closeRaw(closing);
+      http.globalAgent.destroy();
+      endOutage();
+    }
   });
 
-  // Without the list the safe side holds: no GET and no HEAD is sent again once
-  // its connection was made. A failed connect is still asked again, and so is
-  // an OPTIONS. Every GET takes a connection of its own then, so a kept
-  // connection the backend closed fails none.
+  // Without the list no read is sent again once its connection was made, not a
+  // GET, not a HEAD and not an OPTIONS. A failed connect is still asked again,
+  // and a kept connection that closed while idle still gets its one resend.
   add('without the list no read is sent again once its connection was made', async () => {
-    const listed = config.noRepeatPaths;
-    config.noRepeatPaths = noRepeat.parseNoRepeatPaths(undefined);
+    const listed = config.repeatablePaths;
+    config.repeatablePaths = repeatable.parseRepeatablePaths(undefined);
     try {
       let requests = 0;
       const breaking = http.createServer((req) => {
@@ -1703,7 +1856,7 @@ support.loadFrontApi().then(async (s)=>{
         req.socket.destroy();
       });
       await listen(breaking, backendPort);
-      for (const method of ['GET', 'HEAD']) {
+      for (const method of ['GET', 'HEAD', 'OPTIONS']) {
         const label = method + ' without the list, closed before an answer byte';
         clearErrors();
         attemptTimes.length = 0;
@@ -1713,31 +1866,27 @@ support.loadFrontApi().then(async (s)=>{
         onRetryTimer = waitForReal;
         if (got.status !== 503) fail(label + ': status ' + got.status);
         assertAttempts(attemptTimes, 1, label);
-        if (requests !== 1) fail(label + ': the backend must get one request, got ' + requests);
-        assertOneErrorLine(label, /^proxy error (GET|HEAD) \/v1\/other reused=false retry=false after=0ms not-repeated /);
+        if (requests !== 1) fail(label + ': the backend must get it exactly once, got ' + requests);
+        assertOneErrorLine(label, /^proxy error (GET|HEAD|OPTIONS) \/v1\/other reused=false retry=false after=0ms not-repeated /);
+        if (warnLines.length !== 0) fail(label + ': must not warn: ' + JSON.stringify(warnLines));
+        assertNoneWaiting(label);
       }
-      let label = 'OPTIONS without the list, closed before an answer byte';
-      clearErrors();
-      let through = await sendThroughOutage(label, 'OPTIONS');
-      assertUnavailable(through.got, label);
-      if (through.waitedFor !== RETRY_WINDOW_MS) fail(label + ': an OPTIONS must be asked again to the end of the window, waited ' + through.waitedFor);
       await close(breaking);
 
-      label = 'GET without the list, connection refused';
+      const label = 'GET without the list, connection refused';
       clearErrors();
-      through = await sendThroughOutage(label, 'GET');
+      const through = await sendThroughOutage(label, 'GET');
       assertUnavailable(through.got, label);
       if (through.waitedFor !== RETRY_WINDOW_MS) fail(label + ': a failed connect must be asked again to the end of the window, waited ' + through.waitedFor);
       assertOneRefusedLine(label);
+      endOutage();
 
-      // Without the list every GET is listed, so every GET takes a connection
-      // of its own: a kept connection the backend closed fails none of them.
       await withClosedKeptConnection('without the list', async (seen) => {
-        await assertOwnConnection('a GET without the list after the kept connection closed', seen, '/v1/other');
-        await assertOwnConnection('a second GET without the list', seen, '/v1/other');
+        await assertSentOnceMore('a GET without the list after the kept connection closed', seen, 'GET', LISTED);
+        await assertSentOnceMore('a second GET without the list', seen, 'GET', LISTED);
       });
     } finally {
-      config.noRepeatPaths = listed;
+      config.repeatablePaths = listed;
     }
   });
 
@@ -1814,12 +1963,12 @@ support.loadFrontApi().then(async (s)=>{
       if (!(await waitFor(() => !hasListener(made[0])))) fail(label + ': its socket must keep no listener of the forward for the connect');
       await sleep(20);
 
-      label = 'a listed GET on a new connection that is made and closed';
+      label = 'an unlisted GET on a new connection that is made and closed';
       clearErrors();
       attemptTimes.length = 0;
       await listen(breaking, backendPort);
       onRetryTimer = failOnRetry(label);
-      const held = await sendTo(port, ONCE, 'GET');
+      const held = await sendTo(port, UNLISTED, 'GET');
       assertUnavailable(held, label);
       assertAttempts(attemptTimes, 1, label);
       assertOneErrorLine(label, /^proxy error GET \/v9\/made-up reused=false retry=false after=0ms not-repeated /);
@@ -2057,7 +2206,7 @@ support.loadFrontApi().then(async (s)=>{
   // The first packet of a new connection is lost: the attempt is given up
   // after the bound and the read is sent at once on a second new connection,
   // which answers it. The backend gets the read exactly once, also one that
-  // must not run twice, and nothing waits: the record keeps the row ANY /*.
+  // is not on the list, and nothing waits: the record keeps the row ANY /*.
   add('connect bound: a connect that is not made is given up and the read sent again at once', () =>
     withStall(async (stall) => {
       let requests = 0;
@@ -2071,8 +2220,8 @@ support.loadFrontApi().then(async (s)=>{
         ['GET', '/v1/other'],
         ['HEAD', '/v1/other'],
         ['OPTIONS', '/v1/other'],
-        ['GET', ONCE],
-        ['HEAD', ONCE],
+        ['GET', UNLISTED],
+        ['HEAD', UNLISTED],
       ]) {
         const label = method + ' ' + path + ', first connect not made';
         clearErrors();
@@ -2206,7 +2355,7 @@ support.loadFrontApi().then(async (s)=>{
         }, 3 * BACKEND_CONNECT_BOUND_MS);
       });
       await listen(slow, backendPort);
-      for (const path of ['/v1/other', ONCE]) {
+      for (const path of ['/v1/other', UNLISTED]) {
         const label = 'GET ' + path + ', an answer after three bounds';
         clearErrors();
         attemptTimes.length = 0;
@@ -2229,17 +2378,17 @@ support.loadFrontApi().then(async (s)=>{
     }),
   );
 
-  // A read that must not run twice reaches the backend exactly once: when its
+  // A read that is not on the list reaches the backend exactly once: when its
   // first connect is given up (nothing was sent), when its connection is made
   // and closed long after the bound, and when both happen one after the other.
-  add('connect bound: a request that must not run twice reaches the backend exactly once', () =>
+  add('connect bound: an unlisted read reaches the backend exactly once', () =>
     withStall(async (stall) => {
-      const listed = config.noRepeatPaths;
+      const listed = config.repeatablePaths;
       let requests = 0;
 
-      // Without the list every GET counts as listed.
+      // Without the list no GET is listed.
       let label = 'GET without the list, first connect not made';
-      config.noRepeatPaths = noRepeat.parseNoRepeatPaths(undefined);
+      config.repeatablePaths = repeatable.parseRepeatablePaths(undefined);
       const back = http.createServer((req, res) => {
         requests += 1;
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -2254,7 +2403,7 @@ support.loadFrontApi().then(async (s)=>{
         assertAttempts(attemptTimes, 2, label);
         if (requests !== 1) fail(label + ': the backend must get it exactly once, got ' + requests);
       } finally {
-        config.noRepeatPaths = listed;
+        config.repeatablePaths = listed;
       }
       await close(back);
 
@@ -2267,12 +2416,12 @@ support.loadFrontApi().then(async (s)=>{
       });
       let closeAfterMs = BACKEND_CONNECT_BOUND_MS + 100;
       await listen(closing, backendPort);
-      label = 'a listed GET, connection made and closed after the bound';
+      label = 'an unlisted GET, connection made and closed after the bound';
       clearErrors();
       attemptTimes.length = 0;
       requests = 0;
       onRetryTimer = failOnRetry(label);
-      let got = await answered(sendTo(port, ONCE, 'GET'), label);
+      let got = await answered(sendTo(port, UNLISTED, 'GET'), label);
       assertUnavailable(got, label);
       assertAttempts(attemptTimes, 1, label);
       if (requests !== 1) fail(label + ': the backend must get it exactly once, got ' + requests);
@@ -2283,13 +2432,13 @@ support.loadFrontApi().then(async (s)=>{
       // The first connect is given up, the second connection is made and
       // closed: sent again once after the connect that was not made, never
       // after the connection that was.
-      label = 'a listed GET, first connect not made, second connection made and closed';
+      label = 'an unlisted GET, first connect not made, second connection made and closed';
       clearErrors();
       attemptTimes.length = 0;
       requests = 0;
       closeAfterMs = 0;
       stall.next = 1;
-      got = await answered(sendTo(port, ONCE, 'GET'), label);
+      got = await answered(sendTo(port, UNLISTED, 'GET'), label);
       onRetryTimer = waitForReal;
       assertUnavailable(got, label);
       assertAttempts(attemptTimes, 2, label);
@@ -2451,7 +2600,7 @@ support.loadFrontApi().then(async (s)=>{
         const bounds = watchBounds();
         try {
           onRetryTimer = failOnRetry(label);
-          const got = await answered(sendTo(port, ONCE, 'GET'), label);
+          const got = await answered(sendTo(port, UNLISTED, 'GET'), label);
           if (got.status !== 200 || got.body !== '{"second":true}') fail(label + ': must be answered by the second address, status ' + got.status + ' ' + got.body);
           assertAttempts(attemptTimes, 1, label);
           if (requests !== 1) fail(label + ': the backend must get it exactly once, got ' + requests);
