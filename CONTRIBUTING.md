@@ -1111,6 +1111,11 @@ Missing any applicable item = changes requested.
   (version, fresh GET/HEAD cache, optional Postgres). It is
   **forbidden** to document a route here and then forward that request to
   `BACKEND_URL`.
+- Live tests of the app check the use of endpoints this process answers on the
+  development and the production system. The app repository describes what such
+  a test checks to count as coverage of an endpoint, the table of the endpoints
+  with their tests per environment, and the rules for tests on production:
+  [What counts as live coverage of an endpoint](https://github.com/DFXswiss/app/blob/develop/docs/test-environments.md#what-counts-as-live-coverage-of-an-endpoint).
 - A listed client request must **never wait** on `BACKEND_URL`. A cache miss
   or missing database row is `503` `not served`
   immediately. Background refresh may ping `BACKEND_URL` off the request path
