@@ -48,7 +48,7 @@ Until 2026-12-30 the bound was 100 ms for every call and statement; the owner's 
    the backend last answered anything, and not from the arrival of each request (rule of 2027-01-02): a request that
    arrives later waits only for what is left of it, so no request waits longer than the window, and one that arrives
    after it does not wait at all and stays under `ANY /*`. A read whose connection was made and
-   closed, also a kept one, is asked again only when it is a GET or HEAD whose path is on the list
+   closed, also a kept one, is asked again only when it is an OPTIONS or a GET or HEAD whose path is on the list
    `BACKEND_REPEATABLE_READS`; every other one is not asked again and does not wait either. What the request did gives it that row, never its path: the forward names it when the
    request gets its first pending retry, and logs every such wait with the time it took
    (`proxy warn: waited for the backend <method> <area> <ms>ms`). The maximum of `WAITED /*` is the default of the window

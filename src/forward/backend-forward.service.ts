@@ -10,7 +10,7 @@ import { containSend, discardRestAfterAnswer } from '../http/forward-send';
 import { forwardHeaders } from '../http/request-target';
 import { answerHeaders, canWrite, endFailedForward, onUpstreamBreak } from '../http/response';
 import { BackendOutageService } from './backend-outage.service';
-import { isRepeatableRead } from './repeatable-paths';
+import { isSentLikeListed } from './repeatable-paths';
 
 const BACKEND_RETRY_FIRST_DELAY_MS = 100;
 const BACKEND_RETRY_MAX_DELAY_MS = 1000;
@@ -122,7 +122,9 @@ export interface FailedAttempt {
   // The connection of the attempt was made: its socket connected, or it was a
   // kept connection that is used again.
   isConnectionMade: boolean;
-  // The path is on the list of the reads that may be repeated (isRepeatableRead).
+  // The request is sent again like a listed read: a GET or HEAD whose path is
+  // on the list of the reads that may be repeated, or an OPTIONS
+  // (isSentLikeListed).
   isRepeatable: boolean;
   // A byte of an answer came back on the attempt.
   hasAnswerByte: boolean;
@@ -137,8 +139,9 @@ export interface FailedAttempt {
 // A connection that was never made gave the backend nothing: the request may
 // be sent again, whatever its path.
 // A connection that was made may have carried the request to the backend: it
-// is sent again only when its path is on the list, also when the connection
-// was a kept one that is used again.
+// is sent again only when it is sent like a listed read (a GET or HEAD whose
+// path is on the list, or an OPTIONS), also when the connection was a kept one
+// that is used again.
 export function maySendAgain(attempt: FailedAttempt): boolean {
   if (!attempt.isBodylessRead || attempt.hasAnswerByte || !attempt.isClientWaiting) return false;
   return !attempt.isConnectionMade || attempt.isRepeatable;
@@ -184,16 +187,17 @@ export function answerBackendUnavailable(res: http.ServerResponse): void {
 // - The connection was made and closed without an answer byte: the request may
 //   have run. A GET or HEAD is asked again only when its path is on the list of
 //   the reads that may be repeated (src/forward/repeatable-paths.ts, the list
-//   of the deployment configuration). Every other read gets the 503 at once
-//   and is not sent again. Without the list no such read is sent again, and an
-//   OPTIONS never is.
+//   of the deployment configuration). Every other GET or HEAD gets the 503 at
+//   once and is not sent again; without the list none is sent again. An
+//   OPTIONS without a body is sent again like a listed read, whatever the list
+//   holds; an OPTIONS with a body is a request with a body.
 // One function decides every resend, maySendAgain.
 // Every read takes a kept connection when there is one, listed or not. A kept
 // connection the backend closed while it was idle fails the next request on it
 // before any answer. That connection was made, and this process cannot tell
-// whether it closed before or after it took the request: a read of the list is
-// sent once more, at once, on a new connection, and every other read gets the
-// 503. So that no client meets that case while the backend is up, this process
+// whether it closed before or after it took the request: a read of the list
+// and an OPTIONS are sent once more, at once, on a new connection, and every
+// other read gets the 503. So that no client meets that case while the backend is up, this process
 // drops an idle kept connection itself after BACKEND_KEPT_IDLE_MS, before a
 // server closes it. What is left is a request on its way at the moment the
 // backend stops.
@@ -255,7 +259,7 @@ export class BackendForwardService {
       ...(isRetryable ? { autoSelectFamilyAttemptTimeout: BACKEND_CONNECT_ADDRESS_MS } : {}),
     };
     // Whether the read may be sent again after its connection was made.
-    const isRepeatable = isRepeatableRead(this.config.repeatablePaths, req.method, opts.path);
+    const isRepeatable = isSentLikeListed(this.config.repeatablePaths, req.method, opts.path);
     const route = logRoute(opts.path);
     const now = (): number => this.outage.now();
     const startedAt = now();

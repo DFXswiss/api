@@ -21,8 +21,10 @@
 // - no empty entry (so no comma at the end) and no entry twice.
 //
 // A malformed entry ends the start. While the value is missing or empty the
-// list is empty: no read is sent again once its connection was made. The list
-// allows a GET and a HEAD; an OPTIONS is never on it (LISTABLE_METHODS).
+// list is empty: no GET or HEAD is sent again once its connection was made. The list
+// allows a GET and a HEAD (LISTABLE_METHODS). An OPTIONS without a body is not
+// on it: it is sent again like a listed read, whatever the list holds
+// (SENT_LIKE_LISTED_METHODS).
 //
 // A request is compared as it was sent, and only a path that is plainly the
 // listed one is on the list: the list allows something, so a spelling that
@@ -38,9 +40,13 @@ const SEGMENT = /^[a-z0-9._~-]+$/;
 // What a segment of a request may hold to stand for `*` or below `/**`.
 const SENT_SEGMENT = /^[A-Za-z0-9._~-]+$/;
 // The methods whose path the list can allow. This is the one place that says
-// so. An OPTIONS is not among them: it is never sent again once its connection
-// was made, whatever the list holds.
+// so.
 export const LISTABLE_METHODS = ['GET', 'HEAD'];
+// The methods that are sent again like a listed read whatever the list holds,
+// also while the value is missing. This is the one place that says so. It
+// holds for a request without a body only: the forward never sends a request
+// with a body again.
+export const SENT_LIKE_LISTED_METHODS = ['OPTIONS'];
 
 // What is wrong with one entry, or null.
 function problemOf(entry: string): string | null {
@@ -116,4 +122,11 @@ export function isRepeatableRead(list: RepeatablePaths, method: string | undefin
   const segments = sentSegments(target);
   if (segments === null) return false;
   return list.entries.some((entry) => matchesEntry(entry, segments));
+}
+
+// Whether a forwarded request without a body is sent again like a listed read
+// after its connection was made: a GET or HEAD whose path is on the list, and
+// every OPTIONS.
+export function isSentLikeListed(list: RepeatablePaths, method: string | undefined, target: string): boolean {
+  return SENT_LIKE_LISTED_METHODS.includes(method as string) || isRepeatableRead(list, method, target);
 }

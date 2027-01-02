@@ -110,20 +110,21 @@ attempt was made:
 
 - The connect failed (no connection was made, the backend got nothing): every GET, HEAD and OPTIONS without a body is
   sent again, whatever its path.
-- The connection was made and closed without an answer byte: the request may have run. It is sent again **only when
-  its path is on the list `BACKEND_REPEATABLE_READS`**, the paths that were checked as reading only. Every other
-  read gets the `503` at once and is not sent again; its `proxy error` line carries `not-repeated`. The list names
+- The connection was made and closed without an answer byte: the request may have run. A GET or HEAD is sent again
+  **only when its path is on the list `BACKEND_REPEATABLE_READS`**, the paths that were checked as reading only.
+  Every other GET or HEAD gets the `503` at once and is not sent again; its `proxy error` line carries `not-repeated`. The list names
   what may be repeated, so a path that was forgotten and a path that is new are never repeated. The list decides for
   a GET and a HEAD; a HEAD counts as the GET of its path.
-- **An OPTIONS without a body has a rule of its own:** it is never on the list. Once its connection was made it is
-  not sent again, whatever the list holds; while its connect fails it is sent again like every bodyless read.
-- **An unlisted read is never sent a second time once its connection was made, also not on a kept connection.**
+- **An OPTIONS without a body has a rule of its own:** it is not on the list and is sent again like a listed read,
+  whatever its path and whatever the list holds, also while the value is missing. An OPTIONS with a body is a
+  request with a body and is never sent again.
+- **An unlisted GET or HEAD is never sent a second time once its connection was made, also not on a kept connection.**
   Every read takes a kept connection to the backend when there is one, listed or not; none opens a connection of its
   own. A kept connection that the backend closed while it was idle fails the next request on it before any answer,
   without any outage. A kept connection was made, and this process cannot tell a connection that closed while idle
-  from one that closed just after it took the request. So here too the list decides first: a listed GET or HEAD is
-  sent once more, at once, on a new connection (`proxy warn: reused connection closed, sent again`); an unlisted read
-  and an OPTIONS get the `503` and reach the backend at most once.
+  from one that closed just after it took the request. So here too the list decides first: a listed GET or HEAD, and
+  an OPTIONS without a body, is sent once more, at once, on a new connection (`proxy warn: reused connection closed,
+  sent again`); an unlisted GET or HEAD gets the `503` and reaches the backend at most once.
 - So that no client meets such a closed connection, this process leaves an idle kept connection before the backend
   closes it: the forward keeps its connections to the backend in a pool of its own and drops an idle one itself
   after `BACKEND_KEPT_IDLE_MS` (2.5 s, a constant of `src/forward/backend-forward.service.ts`; no environment value,
@@ -132,8 +133,8 @@ attempt was made:
   close at the same moment. With half of that default this process stops writing on a kept connection 2.5 s before
   such a server closes it. Where an answer names a time (`Keep-Alive: timeout=N`), Node.js drops the connection one
   second before it when that is earlier. The idle time is no deadline: on a connection in use it ends nothing.
-- What is left: a request that is on its way on a made connection in the moment the backend stops. Listed, it is
-  sent again and waits; unlisted, or an OPTIONS, it gets the `503`. The same holds for a backend that closes an idle
+- What is left: a request that is on its way on a made connection in the moment the backend stops. Listed, or an
+  OPTIONS without a body, it is sent again and waits; an unlisted GET or HEAD gets the `503`. The same holds for a backend that closes an idle
   connection earlier than a Node.js server does by default.
 - A read that is sent again reaches the backend a second time. Whatever counts requests in memory there counts such
   a read twice. That is an explicit, accepted exception (decided 2027-01-02).
@@ -180,7 +181,8 @@ The list is deployment configuration, not code: this repository names no route o
 - Each of these ends the start: an empty entry (two commas in a row, or a comma at the start), a comma at the end,
   an upper-case letter, the same entry twice.
 - Two different entries that cover the same path are both accepted.
-- The value lists paths only, never a method: a listed path is repeated for GET and HEAD, never for OPTIONS.
+- The value lists paths only, never a method: a listed path is repeated for GET and HEAD. An OPTIONS without a body needs no
+  entry: it is sent again like a listed read.
 
 Example: `BACKEND_REPEATABLE_READS=/x/one/*/two, /x/three/**`.
 
@@ -207,7 +209,7 @@ before the process listens:
 
 `<n>` is the number of entries that were accepted, `0` while the value is missing or empty. A rollout is checked
 against this line: the number must be the number of entries of the value that was rolled out. **While the value is
-missing or empty the list is empty:** no read is sent again once its connection was made (a failed connect still
+missing or empty the list is empty:** no GET and no HEAD is sent again once its connection was made (a failed connect still
 is). There is no feature switch.
 
 **The value is set before this code runs.** A version of this process that does not know the value does not read it,

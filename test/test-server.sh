@@ -144,7 +144,12 @@ grep -Fq 'if (sent.reusedSocket && !isRetry && isAskedAgain) {' "$forward_ts" ||
 if grep -Fq 'isUnanswered' "$forward_ts"; then
   fail "proxy_cancel_retry: no second rule beside maySendAgain"
 fi
-# An OPTIONS is never on the list: the methods of the list are named at one place.
+# An OPTIONS is not on the list and is sent again like a listed read: the
+# methods of the list and the methods sent like a listed read are each named
+# at one place.
+grep -Fxq "export const SENT_LIKE_LISTED_METHODS = ['OPTIONS'];" "$src/forward/repeatable-paths.ts" || fail "proxy_cancel_retry: an OPTIONS is sent again like a listed read, at the one place SENT_LIKE_LISTED_METHODS"
+grep -Fxq '  return SENT_LIKE_LISTED_METHODS.includes(method as string) || isRepeatableRead(list, method, target);' "$src/forward/repeatable-paths.ts" || fail "proxy_cancel_retry: a request is sent like a listed read when its method says so or its path is on the list"
+[ "$(grep -Fc 'SENT_LIKE_LISTED_METHODS.includes(' "$src/forward/repeatable-paths.ts")" = "1" ] && ! grep -Fq 'SENT_LIKE_LISTED_METHODS' "$forward_ts" || fail "proxy_cancel_retry: the methods sent like a listed read are asked at one place"
 grep -Fxq "export const LISTABLE_METHODS = ['GET', 'HEAD'];" "$src/forward/repeatable-paths.ts" || fail "proxy_cancel_retry: the list allows a GET and a HEAD, at the one place LISTABLE_METHODS"
 grep -Fxq '  if (!LISTABLE_METHODS.includes(method as string)) return false;' "$src/forward/repeatable-paths.ts" || fail "proxy_cancel_retry: a method that is not listable is never on the list"
 # The line of the start names the value and how many entries were accepted.
@@ -159,7 +164,7 @@ grep -Fq "'one rule decides whether a request is sent again'" "$retry_test_js" |
 # own: the first attempt and the attempts of the wait go to the pool.
 repeatable_ts="$src/forward/repeatable-paths.ts"
 [ -f "$repeatable_ts" ] || fail "proxy_cancel_retry: missing $repeatable_ts"
-grep -Fq 'const isRepeatable = isRepeatableRead(this.config.repeatablePaths, req.method, opts.path);' "$forward_ts" || fail "proxy_cancel_retry: the forward must ask the list with the method and the target it sends"
+grep -Fq 'const isRepeatable = isSentLikeListed(this.config.repeatablePaths, req.method, opts.path);' "$forward_ts" || fail "proxy_cancel_retry: the forward must ask the list with the method and the target it sends"
 grep -Fq 'const isHeldBack = isRetryable && isConnected && !isRepeatable;' "$forward_ts" || fail "proxy_cancel_retry: the error line must name a read that was not repeated because its connection was made"
 grep -Fq 'first = forward(false);' "$forward_ts" || fail "proxy_cancel_retry: the first attempt of every request takes a kept connection when there is one"
 grep -Fq 'retryTimer = setTimeout(() => sendAgain(false), waitMs);' "$forward_ts" || fail "proxy_cancel_retry: the attempts of the wait take the pool of the kept connections"

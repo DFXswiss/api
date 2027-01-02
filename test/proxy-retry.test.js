@@ -1558,6 +1558,23 @@ support.loadFrontApi().then(async (s)=>{
     for (const method of ['OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE', 'get', undefined]) {
       expect(list, method, LISTED, false, 'only a GET or HEAD is ever on the list');
     }
+    // An OPTIONS is not on the list and is sent again like a listed read,
+    // whatever its path and whatever the list holds. The one place that names
+    // such a method.
+    const { isSentLikeListed, SENT_LIKE_LISTED_METHODS } = repeatable;
+    if (JSON.stringify(SENT_LIKE_LISTED_METHODS) !== '["OPTIONS"]') fail(label + ': an OPTIONS is sent again like a listed read: ' + JSON.stringify(SENT_LIKE_LISTED_METHODS));
+    const nothing = parseRepeatablePaths(undefined);
+    for (const of of [list, nothing]) {
+      for (const target of [LISTED, UNLISTED, UNLISTED + '?x=1', '/V9/Made-Up', '*', '/']) {
+        if (!isSentLikeListed(of, 'OPTIONS', target)) fail(label + ': OPTIONS ' + target + ' must be sent again like a listed read');
+      }
+      for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'options', undefined]) {
+        if (isSentLikeListed(of, method, LISTED)) fail(label + ': ' + method + ' must not be sent again like a listed read');
+      }
+      if (isSentLikeListed(of, 'GET', UNLISTED) || isSentLikeListed(of, 'HEAD', UNLISTED)) fail(label + ': an unlisted GET or HEAD is not sent again like a listed read');
+    }
+    if (!isSentLikeListed(list, 'GET', LISTED) || !isSentLikeListed(list, 'HEAD', LISTED + '?x=1')) fail(label + ': a listed GET or HEAD is sent again');
+    if (isSentLikeListed(nothing, 'GET', LISTED)) fail(label + ': without the list no GET is sent again like a listed read');
     // The query string is no part of the path.
     for (const [target, why] of [
       [LISTED + '?x=1', 'a query string'],
@@ -1791,6 +1808,11 @@ support.loadFrontApi().then(async (s)=>{
       ['GET', LISTED + '?x=1'],
       ['GET', '/x/one/Any/two'],
       ['GET', '/v9/made-up/below/a/b'],
+      // An OPTIONS without a body is sent again like a listed read, whatever
+      // its path.
+      ['OPTIONS', UNLISTED],
+      ['OPTIONS', LISTED],
+      ['OPTIONS', '/V9/Made-Up/other?x=1'],
     ]) {
       const label = method + ' ' + path + ' closed once before an answer byte';
       clearErrors();
@@ -1831,8 +1853,7 @@ support.loadFrontApi().then(async (s)=>{
   // A read that is not on the list and whose connection was made and closed
   // without an answer byte may have run: it gets the 503 at once and reaches
   // the backend exactly once. So does every other spelling of a listed path,
-  // and so does an OPTIONS without a body, also of a listed path: the list
-  // allows no OPTIONS.
+  // and so does an OPTIONS with a body, which is a request with a body.
   add('an unlisted read is not sent again once its connection was made', async () => {
     let requests = 0;
     const breaking = http.createServer((req) => {
@@ -1843,9 +1864,6 @@ support.loadFrontApi().then(async (s)=>{
     for (const [method, path] of [
       ['GET', UNLISTED],
       ['HEAD', UNLISTED],
-      ['OPTIONS', UNLISTED],
-      ['OPTIONS', LISTED],
-      ['OPTIONS', '/x/one/any/two'],
       ['GET', UNLISTED + '?next=' + LISTED],
       ['GET', '/V1/Other'],
       ['GET', LISTED + '/'],
@@ -1868,6 +1886,25 @@ support.loadFrontApi().then(async (s)=>{
       assertOneErrorLine(label, /^proxy error (GET|HEAD|OPTIONS) \/[a-zA-Z0-9]+\/[a-zA-Z-]+ reused=false retry=false after=0ms not-repeated (socket hang up|read ECONNRESET)$/);
       if (warnLines.length !== 0) fail(label + ': must not warn: ' + JSON.stringify(warnLines));
       // It did not wait, so it is judged like every other forwarded request.
+      const record = await takeRecord(label);
+      if (record.row !== '503 ANY /*') fail(label + ': its record names ' + record.row);
+      assertNoneWaiting(label);
+    }
+    // An OPTIONS with a body is a request with a body: never sent again, on a
+    // listed path or another one.
+    for (const path of [UNLISTED, LISTED]) {
+      const label = 'OPTIONS with a body ' + path + ' closed before an answer byte';
+      clearErrors();
+      attemptTimes.length = 0;
+      requests = 0;
+      onRetryTimer = failOnRetry(label);
+      const got = await sendTo(port, path, 'OPTIONS', { 'content-type': 'application/json', 'content-length': '7' }, '{"a":1}');
+      onRetryTimer = waitForReal;
+      assertUnavailable(got, label);
+      assertAttempts(attemptTimes, 1, label);
+      if (requests !== 1) fail(label + ': the backend must get it exactly once, got ' + requests);
+      assertOneErrorLine(label, /^proxy error OPTIONS \/v[0-9]\/[a-z-]+ reused=false retry=false after=\d+ms (?!not-repeated)\S/);
+      if (warnLines.length !== 0) fail(label + ': must not warn: ' + JSON.stringify(warnLines));
       const record = await takeRecord(label);
       if (record.row !== '503 ANY /*') fail(label + ': its record names ' + record.row);
       assertNoneWaiting(label);
@@ -1914,16 +1951,16 @@ support.loadFrontApi().then(async (s)=>{
   // A kept connection the backend closed while it was idle fails the next
   // request on it, without any outage. Every bodyless read takes the kept
   // connection, listed or not. A kept connection was made, so the list decides
-  // here too: a listed GET or HEAD is sent once more, at once, on a new
-  // connection; an unlisted read and every OPTIONS reach the backend at most
-  // once and get the 503.
+  // here too: a listed GET or HEAD and an OPTIONS without a body are sent once
+  // more, at once, on a new connection; an unlisted GET or HEAD reaches the
+  // backend at most once and gets the 503.
   add('a kept connection closed while idle: only a listed read is sent once more', async () => {
     await withClosedKeptConnection('with the list', async (seen) => {
       await assertSentOnceMore('a listed GET after the kept connection closed', seen, 'GET', LISTED);
       await assertNotSentAgain('an unlisted HEAD after the kept connection closed', seen, 'HEAD', UNLISTED);
       await assertNotSentAgain('an unlisted GET after the kept connection closed', seen, 'GET', UNLISTED);
-      await assertNotSentAgain('an unlisted OPTIONS after the kept connection closed', seen, 'OPTIONS', UNLISTED);
-      await assertNotSentAgain('an OPTIONS of a listed path after the kept connection closed', seen, 'OPTIONS', LISTED);
+      await assertSentOnceMore('an OPTIONS of an unlisted path after the kept connection closed', seen, 'OPTIONS', UNLISTED);
+      await assertSentOnceMore('an OPTIONS of a listed path after the kept connection closed', seen, 'OPTIONS', LISTED);
       await assertNotSentAgain('a GET of another spelling of a listed path', seen, 'GET', LISTED.toUpperCase());
       await assertSentOnceMore('a second listed GET', seen, 'GET', '/x/one/any/two');
     });
@@ -1985,9 +2022,10 @@ support.loadFrontApi().then(async (s)=>{
     }
   });
 
-  // Without the list no read is sent again once its connection was made, not a
-  // GET, not a HEAD and not an OPTIONS, and none after a kept connection that
-  // closed while idle. A failed connect is still asked again.
+  // Without the list no GET and no HEAD is sent again once its connection was
+  // made, and none after a kept connection that closed while idle. A failed
+  // connect is still asked again, and an OPTIONS without a body is sent again
+  // like a listed read, with the list or without it.
   add('without the list no read is sent again once its connection was made', async () => {
     const listed = config.repeatablePaths;
     config.repeatablePaths = repeatable.parseRepeatablePaths(undefined);
@@ -1998,7 +2036,7 @@ support.loadFrontApi().then(async (s)=>{
         req.socket.destroy();
       });
       await listen(breaking, backendPort);
-      for (const method of ['GET', 'HEAD', 'OPTIONS']) {
+      for (const method of ['GET', 'HEAD']) {
         const label = method + ' without the list, closed before an answer byte';
         clearErrors();
         attemptTimes.length = 0;
@@ -2026,7 +2064,7 @@ support.loadFrontApi().then(async (s)=>{
       await withClosedKeptConnection('without the list', async (seen) => {
         await assertNotSentAgain('a GET without the list after the kept connection closed', seen, 'GET', LISTED);
         await assertNotSentAgain('a HEAD without the list after the kept connection closed', seen, 'HEAD', LISTED);
-        await assertNotSentAgain('an OPTIONS without the list after the kept connection closed', seen, 'OPTIONS', LISTED);
+        await assertSentOnceMore('an OPTIONS without the list after the kept connection closed', seen, 'OPTIONS', UNLISTED);
       });
     } finally {
       config.repeatablePaths = listed;
