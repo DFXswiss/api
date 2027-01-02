@@ -41,9 +41,20 @@ Until 2026-12-30 the bound was 100 ms for every call and statement; the owner's 
    work together. This is a measure, not a deadline: this process does not cut a forwarded request and attaches no
    deadline to the forward path (CONTRIBUTING.md, "This process"). A forwarded request over the maximum is a defect of
    the call, repaired where its time is spent; a change that makes forwarding slower is a defect of this process.
+   One kind of forwarded request waits on purpose and has a row of its own, `WAITED /*`, as item 4 asks: a GET, HEAD or
+   OPTIONS without a body whose connection to `BACKEND_URL` failed before a first answer byte and that was asked again,
+   for at most `BACKEND_RETRY_WINDOW_MS`, the gap a rollout of the upstream HTTP backend leaves (README,
+   `BACKEND_RETRY_WINDOW_MS`). What the request did gives it that row, never its path: the forward names it when the
+   request gets its first pending retry, and logs every such wait with the time it took
+   (`proxy warn: waited for the backend <method> <area> <ms>ms`). The maximum of `WAITED /*` is the default of the window
+   and, for the answer of the last attempt, the default maximum; a deployment that sets a longer window lets a request
+   wait beyond that maximum, and the row then names it. `ANY /*` keeps the default maximum: a forwarded request that did
+   not wait this way, also one sent again at once on a new connection or refused for want of a place to wait, is judged
+   under `ANY /*` and named there when it is over the default.
 4. No endpoint is exempt. One that waits on purpose for an event has a row of its own whose maximum covers its
    documented wait (its timeout) and whose reason names that nature; every single wait is logged with its duration. This
-   process answers no such endpoint today. An event stream of `WALLET_API_URL` is judged by its opening, until its head
+   process answers no such endpoint itself today; the one wait of a forwarded request is the row `WAITED /*` of item 3.
+   An event stream of `WALLET_API_URL` is judged by its opening, until its head
    is sent, against the maximum of `ANY /v1/wallet/*`. How long it stays open afterwards is no answer time and is judged
    against no row: the client, the upstream or a shutdown ends it, and no documented limit exists that a maximum could
    name. That time is logged with each stream.
@@ -85,7 +96,8 @@ response-time 2026-01-31T08:58:08.537Z 3.377ms 200 GET /v1/asset
 It holds the time of day the response closed, the duration as item 1 measures it, the status and the endpoint, and
 nothing the client sent but the method: the method and path of a listed route, `<prefix>/*` for a nested path below a
 listed prefix, `ANY /v1/wallet/*` (`/v1/wallet` itself and any spelling of it included) and `ANY /*` for what this
-process forwards, and `<method> unmatched` for a refused target. A connection that closed before the last byte ends the
+process forwards, `WAITED /*` for a request forwarded to `BACKEND_URL` that waited for the backend (item 3), and
+`<method> unmatched` for a refused target. A connection that closed before the last byte ends the
 line with `aborted`; its status is 200 when no head was sent yet. An event stream of `WALLET_API_URL` ends the line with
 `stream`, whoever closed it: the time it stayed open is no answer time.
 The time starts when this process handles the request: a wait before that, while its event loop is busy, is not in it.

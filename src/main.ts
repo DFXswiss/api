@@ -3,6 +3,7 @@ import type { DataSource } from 'typeorm';
 import { createFrontApi } from './app';
 import { openDataSource } from './db-read/data-source';
 import { FeatureSelection, selectFeatureConfig } from './feature/features';
+import { describeNoRepeatPaths, NO_REPEAT_PATHS_ENV, parseNoRepeatPaths } from './forward/no-repeat-paths';
 import { FrontServerService } from './front-server/front-server.service';
 import { ShutdownService } from './shutdown/shutdown.service';
 
@@ -22,6 +23,16 @@ export async function bootstrap(): Promise<INestApplication> {
     process.exit(1);
   }
   console.log(featureSelection.env === null ? 'feature config: FEATURE_ENV unset, every feature off' : 'feature config: ' + featureSelection.env);
+
+  // The forwarded reads that must not run twice come from the deployment
+  // configuration. A malformed entry stops the boot; without the value every
+  // GET and HEAD counts as listed, and one line says so.
+  try {
+    console.log(describeNoRepeatPaths(parseNoRepeatPaths(process.env.BACKEND_NO_REPEAT_PATHS)));
+  } catch (err) {
+    console.error(NO_REPEAT_PATHS_ENV + ':', (err as Error).message);
+    process.exit(1);
+  }
 
   // Creating the database connection opens no connection; it connects in the
   // background only while a database route is switched on (DbReadService).
