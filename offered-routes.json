@@ -1,6 +1,6 @@
 {
   "title": "Offered routes: usage and frontend E2E",
-  "rules": "Every path this process answers itself has a row. Exact rows list only their names and aliases; prefix rows cover the prefix itself and the nested paths this process can fill (known from a successfully loaded swagger snapshot, plus /v1/statistic/status); a nested path it cannot fill is otherwise forwarded to the upstream HTTP backend. A request without a non-empty Authorization and without a query string on a listed GET/HEAD path is answered locally (an empty or whitespace-only Authorization counts as absent); a miss is 503 not served, never forwarded. A request with a non-empty Authorization or a query string is not listed and goes to the upstream HTTP backend. usedIn is a public consumer repo+file, or unidentified:true with a note when no public call site is named. e2e is a frontend-inclusive E2E in a public repo, or unidentified:true when none is named. A pointer is repo+path on the repo's default branch, repo+branch+path on a branch of that repo, or repo+pullRequest+path at the head of that pull request (its head branch may live in a fork); branch and pullRequest exclude each other. liveTest is the live test that checks the use of the endpoint around the clock, with the time since when it has been green on DEV and PRD, or a gap; the rule and the form: CONTRIBUTING.md#live-test-before-an-endpoint-moves-here. This repo's CI checks fields only and does not run foreign suites. Private repositories are not named. Backend routes this process does not serve are not listed.",
+  "rules": "Every path this process answers itself has a row. Exact rows list only their names and aliases; prefix rows cover the prefix itself and the nested paths this process can fill (known from a successfully loaded swagger snapshot, plus /v1/statistic/status); a nested path it cannot fill is otherwise forwarded to the upstream HTTP backend. A request without a non-empty Authorization and without a query string on a listed GET/HEAD path is answered locally (an empty or whitespace-only Authorization counts as absent); a miss is 503 not served, never forwarded. A request with a non-empty Authorization or a query string is not listed and goes to the upstream HTTP backend. An OPTIONS row is the CORS preflight of the GET row of the same prefix: an OPTIONS with Access-Control-Request-Method: GET and without a query string, on the prefix itself or on a nested path this process can fill, is answered locally with 204 and the CORS headers of the upstream HTTP backend, whatever its Authorization. Only the prefixes the app asks for with a GET without a query have such a row (/v1/fiat, /v1/country, /v1/language, /v1/setting), because only their preflight can have a live test; every other OPTIONS goes to the upstream HTTP backend, also that of /v1/asset, /v1/statistic, /v1/coin and /v1/bank. usedIn is a public consumer repo+file, or unidentified:true with a note when no public call site is named. e2e is a frontend-inclusive E2E in a public repo, or unidentified:true when none is named. A pointer is repo+path on the repo's default branch, repo+branch+path on a branch of that repo, or repo+pullRequest+path at the head of that pull request (its head branch may live in a fork); branch and pullRequest exclude each other. liveTest is the live test that checks the use of the endpoint around the clock, with the time since when it has been green on DEV and PRD, or a gap; the rule and the form: CONTRIBUTING.md#live-test-before-an-endpoint-moves-here. This repo's CI checks fields only and does not run foreign suites. Private repositories are not named. Backend routes this process does not serve are not listed.",
   "routes": [
     {
       "method": "GET",
@@ -264,6 +264,114 @@
       "liveTest": {
         "gap": true,
         "note": "No shared test of DFXswiss/app requests it, on DEV or on PRD."
+      }
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/v1/fiat",
+      "match": "prefix",
+      "usedIn": [
+        {
+          "repo": "DFXswiss/packages",
+          "path": "packages/react/src/hooks/fiat.hook.ts",
+          "note": "The GET of this hook carries Authorization and Content-Type, so a browser sends this preflight before it, with or without a session. Answered locally with 204 and the CORS headers of the upstream HTTP backend; the GET that follows is judged by the row GET /v1/fiat."
+        }
+      ],
+      "e2e": [
+        {
+          "repo": "DFXswiss/app",
+          "pullRequest": 2834,
+          "path": "e2e-stack/specs/master-data-browser-preflight.spec.ts",
+          "test": "currencies: the browser's own preflight reaches the API when a visitor opens Buy",
+          "note": "Full-stack E2E in the test stack, on a page without any route: a visitor opens Buy, and a CDP session that intercepts nothing sees the browser's own preflight of GET /v1/fiat (OPTIONS asking for GET with authorization,content-type) leave the browser from the app's origin and be answered over a connection to the API, the GET answered 200 after it, and the page show the currencies. Not merged yet (DFXswiss/app pull request 2834, head 9f896574)."
+        }
+      ],
+      "liveTest": {
+        "repo": "DFXswiss/app",
+        "path": "e2e-stack/specs/shared/preflight.spec.ts",
+        "test": "the API allows origin, method and headers of the app before it asks for the currencies",
+        "note": "Merged into develop of DFXswiss/app with pull request 2815: greenSince.dev is entered with the proof, after 24 green hours on DEV; until then this row fails the check."
+      }
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/v1/country",
+      "match": "prefix",
+      "usedIn": [
+        {
+          "repo": "DFXswiss/packages",
+          "path": "packages/react/src/hooks/country.hook.ts",
+          "note": "The GET of this hook carries Authorization and Content-Type, so a browser sends this preflight before it, with or without a session. Answered locally with 204 and the CORS headers of the upstream HTTP backend; the GET that follows is judged by the row GET /v1/country."
+        }
+      ],
+      "e2e": [
+        {
+          "repo": "DFXswiss/app",
+          "pullRequest": 2834,
+          "path": "e2e-stack/specs/master-data-browser-preflight.spec.ts",
+          "test": "countries: the browser's own preflight reaches the API, and a ticket about an order checks the country of an IBAN",
+          "note": "Full-stack E2E in the test stack, on a page without any route: a ticket about an order checks the country of an IBAN, and a CDP session that intercepts nothing sees the browser's own preflight of GET /v1/country (OPTIONS asking for GET with authorization,content-type) leave the browser from the app's origin and be answered over a connection to the API, the GET answered 200 after it, and the page use the countries. Not merged yet (DFXswiss/app pull request 2834, head 9f896574)."
+        }
+      ],
+      "liveTest": {
+        "repo": "DFXswiss/app",
+        "path": "e2e-stack/specs/shared/preflight.spec.ts",
+        "test": "the API allows origin, method and headers of the app before it asks for the countries",
+        "note": "Merged into develop of DFXswiss/app with pull request 2815: greenSince.dev is entered with the proof, after 24 green hours on DEV; until then this row fails the check."
+      }
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/v1/language",
+      "match": "prefix",
+      "usedIn": [
+        {
+          "repo": "DFXswiss/packages",
+          "path": "packages/react/src/hooks/language.hook.ts",
+          "note": "The GET of this hook carries Authorization and Content-Type, so a browser sends this preflight before it, with or without a session. Answered locally with 204 and the CORS headers of the upstream HTTP backend; the GET that follows is judged by the row GET /v1/language."
+        }
+      ],
+      "e2e": [
+        {
+          "repo": "DFXswiss/app",
+          "pullRequest": 2834,
+          "path": "e2e-stack/specs/master-data-browser-preflight.spec.ts",
+          "test": "languages: the browser's own preflight reaches the API, and a link opens the login in German",
+          "note": "Full-stack E2E in the test stack, on a page without any route: a link opens the login in German, and a CDP session that intercepts nothing sees the browser's own preflight of GET /v1/language (OPTIONS asking for GET with authorization,content-type) leave the browser from the app's origin and be answered over a connection to the API, the GET answered 200 after it, and the page show German. Not merged yet (DFXswiss/app pull request 2834, head 9f896574)."
+        }
+      ],
+      "liveTest": {
+        "repo": "DFXswiss/app",
+        "path": "e2e-stack/specs/shared/preflight.spec.ts",
+        "test": "the API allows origin, method and headers of the app before it asks for the languages",
+        "note": "Merged into develop of DFXswiss/app with pull request 2815: greenSince.dev is entered with the proof, after 24 green hours on DEV; until then this row fails the check."
+      }
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/v1/setting",
+      "match": "prefix",
+      "usedIn": [
+        {
+          "repo": "DFXswiss/packages",
+          "path": "packages/react/src/hooks/settings.hook.ts",
+          "note": "The GET of this hook carries Authorization and Content-Type, so a browser sends this preflight before it, with or without a session. Answered locally with 204 and the CORS headers of the upstream HTTP backend; the GET that follows is judged by the row GET /v1/setting."
+        }
+      ],
+      "e2e": [
+        {
+          "repo": "DFXswiss/app",
+          "pullRequest": 2834,
+          "path": "e2e-stack/specs/master-data-browser-preflight.spec.ts",
+          "test": "info banner: the browser's own preflight reaches the API, and a support page shows the banner exactly when there is one",
+          "note": "Full-stack E2E in the test stack, on a page without any route, for GET /v1/setting/infoBanner, the one path below /v1/setting the app asks for: a support page opens, and a CDP session that intercepts nothing sees the browser's own preflight of that GET (OPTIONS asking for GET with authorization,content-type) leave the browser from the app's origin and be answered over a connection to the API, the GET answered 200 after it, and the page show the banner exactly when there is one. Not merged yet (DFXswiss/app pull request 2834, head 9f896574)."
+        }
+      ],
+      "liveTest": {
+        "repo": "DFXswiss/app",
+        "path": "e2e-stack/specs/shared/preflight.spec.ts",
+        "test": "the API allows origin, method and headers of the app before it asks for the info banner",
+        "note": "The test sends the preflight of GET /v1/setting/infoBanner, the one path below /v1/setting the app asks for. Merged into develop of DFXswiss/app with pull request 2815: greenSince.dev is entered with the proof, after 24 green hours on DEV; until then this row fails the check."
       }
     },
     {

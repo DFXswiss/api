@@ -38,6 +38,18 @@ export const DERIVED_GET_PATHS = [
   '/v1/statistic/status',
 ];
 
+// The CACHE_PREFIXES whose CORS preflight this process answers itself
+// (src/listed-route/preflight.ts): those the app asks for with a GET without a
+// query, so that a live test of the app can cover the preflight. The app asks
+// for /v1/asset with a query only, which is forwarded, and never for
+// /v1/statistic, /v1/coin or /v1/bank: their OPTIONS stays forwarded.
+export const PREFLIGHT_PREFIXES = [
+  '/v1/fiat',
+  '/v1/country',
+  '/v1/language',
+  '/v1/setting',
+];
+
 // Scope of the swagger allowlist: exact paths and everything under a listed
 // prefix. Being in scope does not make a nested path answered here; see
 // isLocallyFilledPath.

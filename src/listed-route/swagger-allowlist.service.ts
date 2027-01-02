@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { UpstreamClient } from '../upstream/upstream-client';
 import { WalletLoginMetricsService } from '../wallet-login-metrics/wallet-login-metrics.service';
 import { CACHE_PREFIXES, DERIVED_GET_PATHS, EXACT_GET_PATHS, isServedPath, RequestLine, requestPath } from './allowlist';
+import { isGetPreflight, isPreflightPath } from './preflight';
 
 export interface SwaggerSpec {
   paths?: Record<string, Record<string, unknown>>;
@@ -40,10 +41,25 @@ export class SwaggerAllowlistService {
     return this.swaggerListsGet(p);
   }
 
+  // The preflight of a GET this process fills: the same path rule as the GET
+  // that follows it, on and below the prefixes of PREFLIGHT_PREFIXES alone
+  // (isPreflightPath). A browser sends no Authorization
+  // with a preflight, so the header is not read: the answer is the same for a
+  // visitor and for a session.
+  isLocalPreflight(req: RequestLine): boolean {
+    if (!isGetPreflight(req)) return false;
+    // The target checked by applyCanonicalTarget.
+    const url = req.url as string;
+    if (url.includes('?')) return false;
+    return isPreflightPath(url) && this.isLocallyFilledPath(url);
+  }
+
   // The one predicate that decides local versus forwarded: the wallet login
-  // records (feature walletLoginMetrics) and the GET/HEAD paths this process fills.
+  // records (feature walletLoginMetrics), the GET/HEAD paths this process fills
+  // and the preflight of such a GET.
   isKnownLocalRequest(req: RequestLine): boolean {
     if (this.walletLoginMetrics.isWalletLoginMetricsRequest(req)) return true;
+    if (this.isLocalPreflight(req)) return true;
     if (req.method !== 'GET' && req.method !== 'HEAD') return false;
     // An empty or whitespace-only Authorization counts as absent (owner
     // decision: the app's SDK sends an empty header for visitors without a

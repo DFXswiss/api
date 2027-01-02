@@ -140,6 +140,12 @@ async function main() {
   for (const method of ['POST', 'OPTIONS']) {
     assert(listedEndpoint({ method, url: WALLET_LOGIN_METRICS_PATH }) === method + ' ' + WALLET_LOGIN_METRICS_PATH, 'name of the login records');
   }
+  // The preflight of a listed GET has the name of its path with its own method.
+  assert(front.PREFLIGHT_PREFIXES.length > 0, 'the list of the prefixes with a preflight is read');
+  for (const url of front.PREFLIGHT_PREFIXES) {
+    assert(listedEndpoint({ method: 'OPTIONS', url }) === 'OPTIONS ' + url, 'name of the preflight of ' + url);
+  }
+  assert(listedEndpoint({ method: 'OPTIONS', url: '/v1/setting/example' }) === 'OPTIONS /v1/setting/*', 'name of the preflight of a nested path');
 
   process.stdout.write('ok request-time\n');
   process.exit(0);

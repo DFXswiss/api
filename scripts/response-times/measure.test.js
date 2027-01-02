@@ -57,10 +57,16 @@ test('refuses a name this process does not have', async () => {
 
 test('gets one complete record of every kind of endpoint, in a run of its own', () => {
   const endpoints = listEndpoints(ROOT);
-  const [listed, nested] = [/^GET .*[^*]$/, /^GET .*\/\*$/].map((kind) => endpoints.find((name) => kind.test(name)));
+  const [listed, nested, preflight, nestedPreflight] = [/^GET .*[^*]$/, /^GET .*\/\*$/, /^OPTIONS .*[^*]$/, /^OPTIONS .*\/\*$/].map(
+    (kind) => endpoints.find((name) => kind.test(name)),
+  );
+  // The preflight of a listed GET, not that of the login records, which the POST stands for.
+  assert.ok(endpoints.includes(preflight.replace('OPTIONS ', 'GET ')), preflight);
   for (const endpoint of [
     listed,
     nested,
+    preflight,
+    nestedPreflight,
     'GET /version',
     endpoints.find((name) => name.startsWith('POST ')),
     ...endpoints.filter((name) => name.startsWith('ANY ')),

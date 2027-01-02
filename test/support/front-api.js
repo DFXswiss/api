@@ -70,6 +70,7 @@ async function loadFrontApi(options) {
     CACHE_PREFIXES: allowlist.CACHE_PREFIXES,
     EXACT_GET_PATHS: allowlist.EXACT_GET_PATHS,
     DERIVED_GET_PATHS: allowlist.DERIVED_GET_PATHS,
+    PREFLIGHT_PREFIXES: allowlist.PREFLIGHT_PREFIXES,
     cache: listedCache.cache,
     isServedPath: allowlist.isServedPath,
     isLocallyFilledPath: swagger.isLocallyFilledPath.bind(swagger),

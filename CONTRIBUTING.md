@@ -1151,6 +1151,19 @@ Missing any applicable item = changes requested.
   forwarding), and do not cite it as precedent for forwarding a listed route.
 - HEAD on a listed path is listed. It follows the same local body rules as GET
   and sends an empty response body.
+- The CORS preflight of a listed GET is listed: an `OPTIONS` with
+  `Access-Control-Request-Method: GET` and without a query string, on a
+  `PREFLIGHT_PREFIXES` entry (`/v1/fiat`, `/v1/country`, `/v1/language`,
+  `/v1/setting`) or on a nested path below one that is known from the swagger
+  snapshot (`isLocalPreflight`, part of `isKnownLocalRequest`). These are the
+  listed prefixes the app asks for with a GET without a query, so that a live
+  test can cover the preflight; a prefix joins the list only with such a test.
+  It is answered `204` with the CORS headers of the upstream HTTP backend and
+  `x-front-api: local`, from no state, and `Authorization` is not read. Every
+  other `OPTIONS` is unlisted: one that asks for another method or for none,
+  one with a query string, and that of every other listed path (`/`,
+  `/version`, `/v1/asset`, `/v1/statistic`, `/v1/coin`, `/v1/bank` and the
+  paths below them).
 - While the switch `walletLoginMetrics` is on, `POST` and `OPTIONS` of exactly
   `/v1/telemetry/wallet-login` (no query string, with or without
   `Authorization`) are listed: a record of
@@ -1354,7 +1367,8 @@ coverage. The coverage gate is the CI job, not a review courtesy.
 `test/routing-matrix.test.js` (arm `routing_matrix` of `test/test-server.sh`)
 crosses every `offered-routes.json` path, an unsupported nested path under every
 prefix row, the method, `Authorization` (absent, empty, whitespace, set), the query string
-and the swagger snapshot, once with every feature off and once with the switch
+and the swagger snapshot, and an `OPTIONS` also with what it asks for (nothing,
+a GET, a POST), once with every feature off and once with the switch
 `walletLoginMetrics` on through a test fixture (never through the position of an
 environment file). For each row it asserts `isKnownLocalRequest` and the
 real round-trip: a local answer without a backend call, exactly one forward,
