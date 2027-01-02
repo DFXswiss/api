@@ -290,7 +290,7 @@ export class BackendForwardService {
     let isClientGone = false;
     // The attempt on its way or, for a read that is held, its place among the
     // held ones: destroying it ends the one or the other.
-    let p: http.ClientRequest | { destroy(): void };
+    let p: http.ClientRequest | { isHeld: true; destroy(): void };
     // The next attempt is the first one of a read that was held and sent among
     // the first ones after the backend answered again.
     let isCanary = false;
@@ -513,6 +513,7 @@ export class BackendForwardService {
       holdTimer = setTimeout(endHold, remainingMs);
       holdTimer.unref();
       p = {
+        isHeld: true,
         destroy: () => {
           clearTimeout(holdTimer);
           this.outage.leave(place);
