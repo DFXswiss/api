@@ -347,7 +347,7 @@ if grep -Fq 'req.headers.authorization !== undefined' "$swagger_allowlist"; then
 fi
 grep -Fq "url.includes('?')" "$swagger_allowlist" || fail "listed_auth_query_forward: a query string must make a listed request unlisted"
 # local_preflight: only an OPTIONS that asks for a GET, without a query, on a
-# path whose GET is filled here and that is no exact path; answered with the
+# path whose GET is filled here, on or below a PREFLIGHT_PREFIXES entry; answered with the
 # CORS headers of the upstream, from no state, and Authorization is not read.
 preflight_ts="$src/listed-route/preflight.ts"
 preflight_test="$repo_root/test/preflight.test.js"
@@ -356,7 +356,14 @@ preflight_test="$repo_root/test/preflight.test.js"
 grep -Fq 'if (this.isLocalPreflight(req)) return true;' "$swagger_allowlist" || fail "local_preflight: the preflight of a listed GET must be part of isKnownLocalRequest (deadline, never forwarded)"
 grep -Fq "export const PREFLIGHT_REQUEST_METHOD = 'GET';" "$preflight_ts" || fail "local_preflight: only the preflight of a GET is answered here"
 grep -Fq "return req.method === 'OPTIONS' && req.headers['access-control-request-method'] === PREFLIGHT_REQUEST_METHOD;" "$preflight_ts" || fail "local_preflight: an OPTIONS that asks for no GET must stay forwarded"
-grep -Fq 'return !EXACT_GET_PATHS.includes(path);' "$preflight_ts" || fail "local_preflight: the OPTIONS of an exact path must stay forwarded"
+grep -Fq "return PREFLIGHT_PREFIXES.some((prefix) => path === prefix || path.startsWith(prefix + '/'));" "$preflight_ts" || fail "local_preflight: only on and below a PREFLIGHT_PREFIXES entry, with the / boundary"
+preflight_prefixes=$(awk '/^export const PREFLIGHT_PREFIXES = \[/,/^\];/' "$allowlist_ts" | grep -c "^  '/v1/")
+[ "$preflight_prefixes" = "4" ] || fail "local_preflight: PREFLIGHT_PREFIXES must be the four prefixes the app asks for without a query"
+for prefix in /v1/fiat /v1/country /v1/language /v1/setting; do
+  awk '/^export const PREFLIGHT_PREFIXES = \[/,/^\];/' "$allowlist_ts" | grep -Fq "  '$prefix'," || fail "local_preflight: PREFLIGHT_PREFIXES must name $prefix"
+done
+grep -Fq '`PREFLIGHT_PREFIXES`' "$repo_root/CONTRIBUTING.md" || fail "local_preflight: CONTRIBUTING must name the list of the prefixes with a preflight"
+grep -Fq '`PREFLIGHT_PREFIXES`' "$repo_root/REVIEW.md" || fail "local_preflight: REVIEW must name the list of the prefixes with a preflight"
 is_local_preflight=$(awk '/^  isLocalPreflight\(/,/^  }$/' "$swagger_allowlist")
 echo "$is_local_preflight" | grep -Fq "if (url.includes('?')) return false;" || fail "local_preflight: a preflight with a query must stay forwarded"
 echo "$is_local_preflight" | grep -Fq 'return isPreflightPath(url) && this.isLocallyFilledPath(url);' || fail "local_preflight: only the paths whose GET is filled here"

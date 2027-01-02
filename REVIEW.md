@@ -229,13 +229,15 @@ process cannot fill (not in the loaded swagger snapshot) is answered `503`
 `not served` instead of being forwarded.
 
 The CORS preflight of a listed GET is listed too: an `OPTIONS` with
-`Access-Control-Request-Method: GET` and without a query string, on a listed
-prefix, on `/v1/statistic/status` or on a nested path known from the loaded
+`Access-Control-Request-Method: GET` and without a query string, on a prefix
+of `PREFLIGHT_PREFIXES` (`/v1/fiat`, `/v1/country`, `/v1/language`,
+`/v1/setting`) or on a nested path below one that is known from the loaded
 swagger snapshot. Fail if it is forwarded, if its answer is not the `204` with
 the CORS headers the upstream HTTP backend gives the same preflight, if it
 reads `Authorization` or a cache entry, or if any other `OPTIONS` is answered
 here: one that asks for another method or for none, one with a query string,
-or that of `/` and `/version`.
+or that of any other listed path. Fail if a prefix joins `PREFLIGHT_PREFIXES`
+without a live test of its preflight.
 
 Unknown routes (everything this process does not list) **must**
 be forwarded to `BACKEND_URL`. They are not endpoints of this process; they belong to the upstream HTTP backend.

@@ -18,6 +18,9 @@ export const EXACT_GET_PATHS = [
 export const DERIVED_GET_PATHS = [
   '/v1/asset/status',
 ];
+export const PREFLIGHT_PREFIXES = [
+  '/v1/asset',
+];
 `;
 
 function endpointsOf(allowlist, controller, others = []) {
@@ -62,8 +65,23 @@ test('fails when a list, its entries or the path of the login records is not fou
   assert.throws(() => endpointsOf(ALLOWLIST, ''), /no controller path/);
 });
 
+test('names a preflight only on and below a prefix of PREFLIGHT_PREFIXES, which must be a listed prefix', () => {
+  const two = ALLOWLIST.replace(`  '/v1/asset',\n`, `  '/v1/asset',\n  '/v1/fiat',\n`);
+  const preflights = (names) => names.filter((name) => name.startsWith('OPTIONS '));
+
+  // Two listed prefixes, one with a preflight: the other has its GETs alone.
+  const names = endpointsOf(two, `@Controller('v1/records')`);
+  assert.ok(names.includes('GET /v1/fiat') && names.includes('GET /v1/fiat/*'));
+  assert.deepEqual(preflights(names), ['OPTIONS /v1/asset', 'OPTIONS /v1/asset/*', 'OPTIONS /v1/asset/status', 'OPTIONS /v1/records']);
+  // A derived path below a prefix without a preflight has none either.
+  const other = two.replace(`PREFLIGHT_PREFIXES = [\n  '/v1/asset',`, `PREFLIGHT_PREFIXES = [\n  '/v1/fiat',`);
+  assert.deepEqual(preflights(endpointsOf(other, `@Controller('v1/records')`)), ['OPTIONS /v1/fiat', 'OPTIONS /v1/fiat/*', 'OPTIONS /v1/records']);
+  const unlisted = ALLOWLIST.replace(`PREFLIGHT_PREFIXES = [\n  '/v1/asset',`, `PREFLIGHT_PREFIXES = [\n  '/v1/other',`);
+  assert.throws(() => endpointsOf(unlisted, `@Controller('v1/records')`), /PREFLIGHT_PREFIXES names \/v1\/other, which is no entry of CACHE_PREFIXES/);
+});
+
 test('takes an empty list as one without a path', () => {
-  const empty = ALLOWLIST.replace(`  '/v1/asset',\n`, '');
+  const empty = ALLOWLIST.replaceAll(`  '/v1/asset',\n`, '');
 
   assert.deepEqual(
     endpointsOf(empty, `@Controller('v1/records')`),

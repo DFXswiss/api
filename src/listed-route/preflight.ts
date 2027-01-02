@@ -1,7 +1,7 @@
 import { OutgoingHttpHeaders } from 'http';
-import { EXACT_GET_PATHS, RequestLine } from './allowlist';
+import { PREFLIGHT_PREFIXES, RequestLine } from './allowlist';
 
-// The CORS preflight of a GET this process fills itself. The app sends
+// The CORS preflight of a GET this process fills itself and the app sends. The app sends
 // `Authorization` (empty without a session) and `Content-Type` with every GET,
 // so a browser asks with OPTIONS before each of them. Answered here, the
 // preflight needs the upstream HTTP backend as little as the GET that follows.
@@ -10,10 +10,12 @@ import { EXACT_GET_PATHS, RequestLine } from './allowlist';
 // of a GET is answered here; every other OPTIONS is forwarded.
 export const PREFLIGHT_REQUEST_METHOD = 'GET';
 
-// The exact paths are opened by a navigation, which sends no preflight: their
-// OPTIONS stays forwarded.
+// Only a path on or below a PREFLIGHT_PREFIXES entry: a prefix the app asks
+// for without a query, whose preflight a live test of the app covers. The
+// OPTIONS of every other listed path stays forwarded, also that of the exact
+// paths, which a navigation opens without a preflight.
 export function isPreflightPath(path: string): boolean {
-  return !EXACT_GET_PATHS.includes(path);
+  return PREFLIGHT_PREFIXES.some((prefix) => path === prefix || path.startsWith(prefix + '/'));
 }
 
 export function isGetPreflight(req: RequestLine): boolean {

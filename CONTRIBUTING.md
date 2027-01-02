@@ -1148,12 +1148,17 @@ Missing any applicable item = changes requested.
   and sends an empty response body.
 - The CORS preflight of a listed GET is listed: an `OPTIONS` with
   `Access-Control-Request-Method: GET` and without a query string, on a
-  `CACHE_PREFIXES` entry, on `/v1/statistic/status` or on a nested path known
-  from the swagger snapshot (`isLocalPreflight`, part of `isKnownLocalRequest`).
+  `PREFLIGHT_PREFIXES` entry (`/v1/fiat`, `/v1/country`, `/v1/language`,
+  `/v1/setting`) or on a nested path below one that is known from the swagger
+  snapshot (`isLocalPreflight`, part of `isKnownLocalRequest`). These are the
+  listed prefixes the app asks for with a GET without a query, so that a live
+  test can cover the preflight; a prefix joins the list only with such a test.
   It is answered `204` with the CORS headers of the upstream HTTP backend and
   `x-front-api: local`, from no state, and `Authorization` is not read. Every
   other `OPTIONS` is unlisted: one that asks for another method or for none,
-  one with a query string, and that of `/` and `/version`.
+  one with a query string, and that of every other listed path (`/`,
+  `/version`, `/v1/asset`, `/v1/statistic`, `/v1/coin`, `/v1/bank` and the
+  paths below them).
 - While the switch `walletLoginMetrics` is on, `POST` and `OPTIONS` of exactly
   `/v1/telemetry/wallet-login` (no query string, with or without
   `Authorization`) are listed: a record of

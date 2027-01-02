@@ -42,7 +42,8 @@ export class SwaggerAllowlistService {
   }
 
   // The preflight of a GET this process fills: the same path rule as the GET
-  // that follows it, without the exact paths. A browser sends no Authorization
+  // that follows it, on and below the prefixes of PREFLIGHT_PREFIXES alone
+  // (isPreflightPath). A browser sends no Authorization
   // with a preflight, so the header is not read: the answer is the same for a
   // visitor and for a session.
   isLocalPreflight(req: RequestLine): boolean {

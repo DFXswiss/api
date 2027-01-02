@@ -321,7 +321,8 @@ test('reads the file and the routes below --root, and says so when it cannot', (
       'src/listed-route/allowlist.ts',
       `export const CACHE_PREFIXES = ['/v1/asset'];
        export const EXACT_GET_PATHS = ['/'];
-       export const DERIVED_GET_PATHS = ['/v1/asset/status'];`,
+       export const DERIVED_GET_PATHS = ['/v1/asset/status'];
+       export const PREFLIGHT_PREFIXES = ['/v1/asset'];`,
     );
     write('src/wallet-login-metrics/wallet-login-metrics.controller.ts', `@Controller('v1/records')`);
     const unread = run('--root', root);

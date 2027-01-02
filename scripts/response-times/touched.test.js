@@ -16,7 +16,7 @@ const HEADER = `${COLUMNS}\n`;
 const OWN = `,,${defaultMaximum()},`; // not ignored, the default maximum, no reason
 // The other endpoints of FILES, each with its row: an endpoint without one is red whatever the change touches.
 const ROOT_ROW = `GET /,0,0${OWN}\n`;
-const REST = ['GET /version', 'OPTIONS /v1/status', 'POST /v1/login', 'OPTIONS /v1/login', 'ANY /v1/wallet/*', 'ANY /*']
+const REST = ['GET /version', 'POST /v1/login', 'OPTIONS /v1/login', 'ANY /v1/wallet/*', 'ANY /*']
   .map((endpoint) => `${endpoint},0,0${OWN}\n`)
   .join('');
 const FILES = {
@@ -27,7 +27,8 @@ export const ENDPOINT_MAX_RESPONSE_MS: Record<string, number> = {};
   'src/listed-route/allowlist.ts': `
     export const CACHE_PREFIXES = [];
     export const EXACT_GET_PATHS = ['/', '/version'];
-    export const DERIVED_GET_PATHS = ['/v1/status'];`,
+    export const DERIVED_GET_PATHS = ['/v1/status'];
+    export const PREFLIGHT_PREFIXES = [];`,
   'src/listed-route/listed-route.controller.ts': `
     import { Cache } from './cache';
     import { headers } from './preflight';
@@ -55,6 +56,18 @@ export const ENDPOINT_MAX_RESPONSE_MS: Record<string, number> = {};
   'package-lock.json': '{}',
   [ROUTES]: fs.readFileSync(path.join(ROOT, ROUTES), 'utf8'),
   'docs/response-times.csv': `${HEADER}${ROOT_ROW}GET /v1/status,5.0,2026-01-01T00:00:00.000Z${OWN}\n${REST}`,
+};
+// The same tree with one listed prefix whose preflight is answered here, each of its endpoints with its row.
+const WITH_PREFLIGHT = {
+  ...FILES,
+  'src/listed-route/allowlist.ts': `
+    export const CACHE_PREFIXES = ['/v1/list'];
+    export const EXACT_GET_PATHS = ['/', '/version'];
+    export const DERIVED_GET_PATHS = ['/v1/status'];
+    export const PREFLIGHT_PREFIXES = ['/v1/list'];`,
+  'docs/response-times.csv':
+    FILES['docs/response-times.csv'] +
+    ['GET /v1/list', 'GET /v1/list/*', 'OPTIONS /v1/list', 'OPTIONS /v1/list/*'].map((endpoint) => `${endpoint},0,0${OWN}\n`).join(''),
 };
 
 // The endpoints that are due after `edits` (file -> [from, to]) on a branch from `files`, and the report.
@@ -106,8 +119,9 @@ test('a change of a handler, or of what it calls itself, touches its endpoint on
   );
   // The preflight of a listed GET has its handler in the controller of the listed routes, that of the login records in
   // theirs: a change of one touches the other no more than the GET.
-  assert.deepEqual(change({ 'src/listed-route/preflight.ts': ['return 4', 'return 5'] }).due, ['OPTIONS /v1/status']);
-  assert.deepEqual(change({ [listed]: ['return headers()', 'return headers() + 1'] }).due, ['OPTIONS /v1/status']);
+  const preflights = ['OPTIONS /v1/list', 'OPTIONS /v1/list/*'];
+  assert.deepEqual(change({ 'src/listed-route/preflight.ts': ['return 4', 'return 5'] }, true, WITH_PREFLIGHT).due, preflights);
+  assert.deepEqual(change({ [listed]: ['return headers()', 'return headers() + 1'] }, true, WITH_PREFLIGHT).due, preflights);
 });
 
 const HANDLER = 'src/listed-route/listed-route.controller.ts';

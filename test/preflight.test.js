@@ -78,10 +78,13 @@ async function main() {
   const front = await loadFrontApi();
   await new Promise((resolve) => front.server.listen(0, '127.0.0.1', resolve));
   const port = front.server.address().port;
-  const { CACHE_PREFIXES, DERIVED_GET_PATHS, EXACT_GET_PATHS } = front;
+  const { CACHE_PREFIXES, DERIVED_GET_PATHS, EXACT_GET_PATHS, PREFLIGHT_PREFIXES } = front;
 
   const NESTED = '/v1/setting/infoBanner';
-  front.setSwaggerSpec({ paths: { [NESTED]: { get: {} }, '/v1/asset/{id}': { get: {} }, '/v1/coin/write-only': { post: {} } } });
+  // A nested GET this process fills, below a prefix whose preflight it does not answer.
+  const NESTED_FORWARDED = '/v1/coin/listed';
+  const SWAGGER = { paths: { [NESTED]: { get: {} }, [NESTED_FORWARDED]: { get: {} }, '/v1/asset/{id}': { get: {} }, '/v1/coin/write-only': { post: {} } } };
+  front.setSwaggerSpec(SWAGGER);
   // The answer reads no state: no cache entry exists for any path.
   front.cache.clear();
 
@@ -110,11 +113,24 @@ async function main() {
     assert(got.headers['x-front-api'] === undefined, label + ' must not carry x-front-api');
   }
 
-  // Answered here: the preflight of every path whose GET this process fills,
-  // as a browser sends it.
-  const filled = [...CACHE_PREFIXES, ...DERIVED_GET_PATHS, NESTED];
-  assert(CACHE_PREFIXES.length > 0 && DERIVED_GET_PATHS.length > 0, 'the lists of the listed paths are read');
-  for (const urlPath of filled) await expectLocal(urlPath, BROWSER, BROWSER['access-control-request-headers'], 'browser');
+  // Answered here: the preflight of the listed prefixes the app asks for with
+  // a GET without a query, and of a filled path below one, as a browser sends
+  // it. The list is written out here and not only read from src/.
+  assert(
+    JSON.stringify(PREFLIGHT_PREFIXES) === JSON.stringify(['/v1/fiat', '/v1/country', '/v1/language', '/v1/setting']),
+    'the prefixes with a local preflight: ' + JSON.stringify(PREFLIGHT_PREFIXES),
+  );
+  assert(PREFLIGHT_PREFIXES.every((prefix) => CACHE_PREFIXES.includes(prefix)), 'a preflight is answered only for a listed prefix');
+  for (const urlPath of [...PREFLIGHT_PREFIXES, NESTED]) await expectLocal(urlPath, BROWSER, BROWSER['access-control-request-headers'], 'browser');
+  // Forwarded: the preflight of every other path whose GET this process fills.
+  // The app asks for /v1/asset with a query only and never for the others, so
+  // no live test can cover a local answer there.
+  const unasked = [...CACHE_PREFIXES.filter((prefix) => !PREFLIGHT_PREFIXES.includes(prefix)), ...DERIVED_GET_PATHS, NESTED_FORWARDED];
+  assert(JSON.stringify(unasked) === JSON.stringify(['/v1/asset', '/v1/statistic', '/v1/coin', '/v1/bank', '/v1/statistic/status', NESTED_FORWARDED]), 'the listed paths without a local preflight: ' + JSON.stringify(unasked));
+  for (const urlPath of unasked) {
+    assert(front.isKnownLocalRequest({ method: 'GET', url: urlPath, headers: {} }), 'the GET of ' + urlPath + ' is filled here');
+    await expectForwarded(urlPath, BROWSER, 'a listed path the app does not ask for without a query');
+  }
 
   // The local answer and the upstream's answer to the same preflight differ in
   // x-front-api alone: the same request once answered here and once forwarded
@@ -149,14 +165,14 @@ async function main() {
   for (const query of ['?', '?x=1']) await expectForwarded('/v1/fiat' + query, BROWSER, 'query');
   // An exact path is opened by a navigation, which sends no preflight.
   for (const urlPath of EXACT_GET_PATHS) await expectForwarded(urlPath, BROWSER, 'exact path');
-  for (const urlPath of ['/v1/other', '/v1/asset/1', '/v1/asset/%7Bid%7D', '/v1/coin/write-only', '/v1/assetfoo', '/v1/telemetry/wallet-login']) {
+  for (const urlPath of ['/v1/other', '/v1/asset/1', '/v1/asset/%7Bid%7D', '/v1/coin/write-only', '/v1/fiatfoo', '/v1/fiat/unlisted', '/v1/telemetry/wallet-login']) {
     await expectForwarded(urlPath, BROWSER, 'a path this process does not fill');
   }
   // A nested path is filled only while the swagger snapshot lists its GET.
   front.setSwaggerSpec(null);
   await expectForwarded(NESTED, BROWSER, 'no swagger snapshot');
-  for (const urlPath of [...CACHE_PREFIXES, ...DERIVED_GET_PATHS]) await expectLocal(urlPath, BROWSER, BROWSER['access-control-request-headers'], 'no swagger snapshot');
-  front.setSwaggerSpec({ paths: { [NESTED]: { get: {} } } });
+  for (const urlPath of PREFLIGHT_PREFIXES) await expectLocal(urlPath, BROWSER, BROWSER['access-control-request-headers'], 'no swagger snapshot');
+  front.setSwaggerSpec(SWAGGER);
   // The headers of a preflight change nothing for another method: the GET is
   // still the listed GET (no cache entry: not served), a POST is forwarded.
   const before = seen.length;
@@ -168,7 +184,8 @@ async function main() {
   const allowlist = front.app.get(dist('listed-route/swagger-allowlist.service.js').SwaggerAllowlistService);
   const line = (url, headers, requestMethod) => ({ method: requestMethod ?? 'OPTIONS', url, headers: headers ?? method });
   assert(allowlist.isLocalPreflight(line('/v1/fiat')) && front.isKnownLocalRequest(line('/v1/fiat')), 'the preflight of a listed prefix is known');
-  assert(allowlist.isLocalPreflight(line(NESTED)) && allowlist.isLocalPreflight(line('/v1/statistic/status')), 'nested and derived');
+  assert(allowlist.isLocalPreflight(line(NESTED)), 'a filled nested path below a prefix with a preflight');
+  for (const urlPath of unasked) assert(!allowlist.isLocalPreflight(line(urlPath)) && !front.isKnownLocalRequest(line(urlPath)), 'no local preflight of ' + urlPath);
   assert(!allowlist.isLocalPreflight(line('/v1/fiat', method, 'GET')), 'a GET is no preflight');
   assert(!allowlist.isLocalPreflight(line('/v1/fiat', {})) && !front.isKnownLocalRequest(line('/v1/fiat', {})), 'no requested method');
   assert(!allowlist.isLocalPreflight(line('/v1/fiat?x=1')) && !front.isKnownLocalRequest(line('/v1/fiat?')), 'a query');
@@ -192,7 +209,7 @@ async function main() {
   const records = () => lines.filter((text) => text.startsWith('response-time ')).map((text) => text.split(' ').slice(3).join(' '));
   while (records().length < 4 && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 5));
   assert(
-    JSON.stringify(records().sort()) === JSON.stringify(['204 ANY /*', '204 OPTIONS /v1/fiat', '204 OPTIONS /v1/setting/*', '204 OPTIONS /v1/statistic/status']),
+    JSON.stringify(records().sort()) === JSON.stringify(['204 ANY /*', '204 ANY /*', '204 OPTIONS /v1/fiat', '204 OPTIONS /v1/setting/*']),
     'the lines of the preflights: ' + JSON.stringify(records()),
   );
   assert(!lines.some((text) => text.includes('ERROR')), 'no error line: ' + JSON.stringify(lines.filter((text) => text.includes('ERROR'))));

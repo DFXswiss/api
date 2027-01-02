@@ -5,7 +5,8 @@
  *
  * - the paths of src/listed-route/allowlist.ts it answers itself, and `GET <prefix>/*` for the nested paths below a
  *   listed prefix, which only the swagger snapshot names at run time;
- * - the preflight of each of these GETs (`OPTIONS <path>`), but of no exact path, whose OPTIONS is forwarded;
+ * - the preflight of these GETs on and below a PREFLIGHT_PREFIXES entry (`OPTIONS <path>`); every other OPTIONS of a
+ *   listed path is forwarded;
  * - the wallet login records (POST and its preflight);
  * - what it forwards, as two groups, because this process neither knows nor names a forwarded route:
  *   `ANY /v1/wallet/*` and `ANY /*`.
@@ -51,16 +52,24 @@ function listEndpoints(root) {
   const read = (file) => fs.readFileSync(path.join(root, 'src', file), 'utf8');
   const allowlist = read('listed-route/allowlist.ts');
   const prefixes = listOf(allowlist, 'CACHE_PREFIXES');
+  const derived = listOf(allowlist, 'DERIVED_GET_PATHS');
+  const answered = [...listOf(allowlist, 'EXACT_GET_PATHS'), ...prefixes, ...prefixes.map((prefix) => `${prefix}/*`), ...derived];
   // The paths whose GET has a preflight that is answered here (src/listed-route/preflight.ts).
-  const filled = [...prefixes, ...prefixes.map((prefix) => `${prefix}/*`), ...listOf(allowlist, 'DERIVED_GET_PATHS')];
-  const answered = [...listOf(allowlist, 'EXACT_GET_PATHS'), ...filled];
+  const asked = listOf(allowlist, 'PREFLIGHT_PREFIXES');
+  const unlisted = asked.find((prefix) => !prefixes.includes(prefix));
+  if (unlisted) throw new Error(`PREFLIGHT_PREFIXES names ${unlisted}, which is no entry of CACHE_PREFIXES`);
+  const preflights = [
+    ...asked,
+    ...asked.map((prefix) => `${prefix}/*`),
+    ...derived.filter((route) => asked.some((prefix) => route.startsWith(`${prefix}/`))),
+  ];
 
   const records = /@Controller\('([^']+)'\)/.exec(read('wallet-login-metrics/wallet-login-metrics.controller.ts'));
   if (!records) throw new Error('the wallet login records have no controller path');
 
   return [
     ...answered.map((route) => `GET ${route}`),
-    ...filled.map((route) => `OPTIONS ${route}`),
+    ...preflights.map((route) => `OPTIONS ${route}`),
     `POST /${records[1]}`,
     `OPTIONS /${records[1]}`,
     'ANY /v1/wallet/*',

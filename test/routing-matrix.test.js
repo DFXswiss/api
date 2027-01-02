@@ -18,7 +18,8 @@
 //            or OPTIONS that asks for a GET (`Access-Control-Request-Method:
 //            GET`, the CORS preflight of a browser), no `?` in the URL, with or
 //            without Authorization, on a path that can be filled here and is
-//            no exact path (`/`, `/version`);
+//            an OPTIONS row of the catalog or below one (`/v1/fiat`,
+//            `/v1/country`, `/v1/language`, `/v1/setting`);
 //            or, while the feature walletLoginMetrics is on, POST or OPTIONS of
 //            exactly the wallet login records path, no `?`, with or without
 //            Authorization
@@ -121,7 +122,13 @@ async function main() {
   const prefixRows = getRows.filter((row) => row.match === 'prefix').map((row) => row.path);
   if (prefixRows.length !== CACHE_PREFIXES.length) fail('every CACHE_PREFIXES entry must be a prefix row');
   const preflightRows = catalog.routes.filter((row) => row.method === 'OPTIONS').map((row) => row.path);
-  if (JSON.stringify(preflightRows) !== JSON.stringify(prefixRows)) fail('the OPTIONS rows must be the preflights of the prefix rows, in their order');
+  // The preflight is answered for the prefixes the app asks for without a
+  // query, written out here: /v1/asset (asked with a query only) and the three
+  // the app never asks for have no OPTIONS row and stay forwarded.
+  if (JSON.stringify(preflightRows) !== JSON.stringify(['/v1/fiat', '/v1/country', '/v1/language', '/v1/setting'])) {
+    fail('the OPTIONS rows must be the preflights of /v1/fiat, /v1/country, /v1/language and /v1/setting, got ' + JSON.stringify(preflightRows));
+  }
+  if (JSON.stringify(prefixRows.filter((p) => preflightRows.includes(p))) !== JSON.stringify(preflightRows)) fail('every OPTIONS row must be the preflight of a prefix row, in their order');
   for (const p of EXACT_GET_PATHS) if (!exactRows.includes(p)) fail('exact path missing from the catalog: ' + p);
 
   const fillable = new Set([...exactRows, ...prefixRows, ...DERIVED_GET_PATHS]);
@@ -181,7 +188,8 @@ async function main() {
   // The preflight of a GET this process fills, whatever its Authorization.
   function isGetPreflight(method, urlPath, query, snapshot, ask) {
     if (method !== 'OPTIONS' || ask.headers['access-control-request-method'] !== 'GET' || query !== '') return false;
-    return !exactRows.includes(urlPath) && isFilled(urlPath, snapshot);
+    const isBelowPreflightRow = preflightRows.some((row) => urlPath === row || urlPath.startsWith(row + '/'));
+    return isBelowPreflightRow && isFilled(urlPath, snapshot);
   }
 
   function expectLocal(method, urlPath, auth, query, snapshot, ask) {
