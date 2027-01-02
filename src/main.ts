@@ -3,6 +3,7 @@ import type { DataSource } from 'typeorm';
 import { createFrontApi } from './app';
 import { openDataSource } from './db-read/data-source';
 import { FeatureSelection, selectFeatureConfig } from './feature/features';
+import { describeRepeatablePaths, parseRepeatablePaths, REPEATABLE_PATHS_ENV } from './forward/repeatable-paths';
 import { FrontServerService } from './front-server/front-server.service';
 import { ShutdownService } from './shutdown/shutdown.service';
 
@@ -22,6 +23,16 @@ export async function bootstrap(): Promise<INestApplication> {
     process.exit(1);
   }
   console.log(featureSelection.env === null ? 'feature config: FEATURE_ENV unset, every feature off' : 'feature config: ' + featureSelection.env);
+
+  // The forwarded reads that may be sent again after their connection was made
+  // come from the deployment configuration. A malformed entry stops the boot;
+  // without the value no such read is sent again, and one line says so.
+  try {
+    console.log(describeRepeatablePaths(parseRepeatablePaths(process.env.BACKEND_REPEATABLE_READS)));
+  } catch (err) {
+    console.error(REPEATABLE_PATHS_ENV + ':', (err as Error).message);
+    process.exit(1);
+  }
 
   // Creating the database connection opens no connection; it connects in the
   // background only while a database route is switched on (DbReadService).

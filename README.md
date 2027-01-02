@@ -44,7 +44,7 @@ BACKEND_URL=http://127.0.0.1:4000 node dist/main.js
 
 Direct `node dist/main.js` continues to default `BIND` to `0.0.0.0`; the loopback bind default applies only to `npm start`.
 
-Optional: `PORT` (3000), `BIND` (`0.0.0.0`), `CACHE_TTL_MS` (default 300000), `CACHE_MAX`, `REQUEST_TIMEOUT_MS` (the wait of a background read for the upstream; default 500, the default maximum response time, which it can only lower), `UPSTREAM_CHECK_INTERVAL_MS` (default 10000), `UPSTREAM_STALE_MS` (default 30000), `BACKEND_RETRY_WINDOW_MS` (default 6000; how long a forwarded GET/HEAD/OPTIONS without a body is retried with a short backoff while `BACKEND_URL` refuses the connection, before the usual `503` `backend-api unavailable`; `0` turns the retry off), `SHUTDOWN_GRACE_MS` (default 5000; see Shutdown), `SQL_HOST` / `SQL_PORT` / `SQL_DB` / `SQL_USERNAME` / `SQL_PASSWORD` / `SQL_SSL`, `FRONT_API_DB_ROUTES` (default none), `FRONT_API_DB_REFRESH_MS` (default 30000); see Database routes. `GIT_COMMIT` is set by the image build (build argument from the image workflows, the built commit); `/version` reports it as `commit` (`null` unless it is a full 40-hex commit), and the image carries it as the label `org.opencontainers.image.revision`. `FRONT_API_EXIT_AFTER_BOOT=1` is for the coverage collection run only: the process exits shortly after listen.
+Optional: `PORT` (3000), `BIND` (`0.0.0.0`), `CACHE_TTL_MS` (default 300000), `CACHE_MAX`, `REQUEST_TIMEOUT_MS` (the wait of a background read for the upstream; default 500, the default maximum response time, which it can only lower), `UPSTREAM_CHECK_INTERVAL_MS` (default 10000), `UPSTREAM_STALE_MS` (default 30000), `BACKEND_RETRY_WINDOW_MS` (default: the constant `DEFAULT_BACKEND_RETRY_WINDOW_MS` of `src/config/config.ts`, where its value and derivation stand; how long a forwarded GET/HEAD/OPTIONS without a body is retried with a short backoff while the connection to `BACKEND_URL` fails before a first answer byte, whatever the failure of the connection is, before the usual `503` `backend-api unavailable`; the window is counted from the start of the outage, not from the arrival of each request, see Retry during an outage of the backend; an answer of the upstream HTTP backend, a request with a body and an answer that began are never sent again, at most 100 requests wait at the same time and one more gets the `503` at once; a request that waited this way logs its wait and is recorded under the row `WAITED /*`, see Response times; `0` turns the retry off), `BACKEND_REPEATABLE_READS` (default none; the paths of the forwarded reads that may be sent a second time after their connection was made and closed without an answer byte; a path that is not on it is never sent again then, and while the value is not set none is; see Retry during an outage of the backend), `SHUTDOWN_GRACE_MS` (default 5000; see Shutdown), `SQL_HOST` / `SQL_PORT` / `SQL_DB` / `SQL_USERNAME` / `SQL_PASSWORD` / `SQL_SSL`, `FRONT_API_DB_ROUTES` (default none), `FRONT_API_DB_REFRESH_MS` (default 30000); see Database routes. `GIT_COMMIT` is set by the image build (build argument from the image workflows, the built commit); `/version` reports it as `commit` (`null` unless it is a full 40-hex commit), and the image carries it as the label `org.opencontainers.image.revision`. `FRONT_API_EXIT_AFTER_BOOT=1` is for the coverage collection run only: the process exits shortly after listen.
 
 `FEATURE_ENV` (`loc`, `dev`, `stg`, `prd` or `test`) selects the versioned feature configuration in `config/features/` once at boot; any other set value stops the boot. While it is unset or empty, every feature is off and the boot logs one line saying so. Feature switches live only in those files; connection settings and secrets such as `BACKEND_URL`, `WALLET_API_URL` and `SQL_*` stay environment variables. The features are `dbMasterData` (Database routes) and `walletLoginMetrics` (Local answers); they are listed in `src/feature/features.ts` and their values per environment are in `config/features/`. `test` (`config/features/test.json`, every feature on) is the switch set for test harnesses such as E2E stacks only; it is never deployed, and the rule that Staging equals Production is unaffected. See [CONTRIBUTING.md](CONTRIBUTING.md), Development and release workflow.
 
@@ -82,6 +82,115 @@ guarantee it. A slower known response is a hard bug: the process answers
 maximum. No test fails for the time a request took: the measurement of the
 response times (below) alone judges it.
 
+## Retry during an outage of the backend
+
+A forwarded GET, HEAD or OPTIONS without a body that gets no first answer byte, because the connection to `BACKEND_URL`
+fails, is sent again with a short backoff (100, 200, 400, 800 ms, then every second) until the backend answers or the
+window of `BACKEND_RETRY_WINDOW_MS` ends; then the client gets the usual `503` `backend-api unavailable`. A request
+with a body, an answer of the backend (also a 5xx) and an answer that began are never sent again. An attempt whose
+connect is not made within 200 ms counts as a failed connection and is first sent again at once (A connect that is
+not made, below).
+
+**The window is counted from the start of the outage**, not from the arrival of each request (rule of 2027-01-02):
+
+- An outage starts with the first failed connection since the backend last answered anything.
+- A request that arrives during the outage waits only for what is left of the window: with the default of 30 s, a
+  request that arrives 20 s into the outage waits at most 10 s. A request that arrives after the window makes its one
+  attempt and gets the `503` at once.
+- Any answer of the backend to a forwarded request, also a 5xx, ends the outage; after it the whole window is back.
+- A restart of the backend is covered as before, because its gap is shorter than the window. What no longer happens
+  is that every request of a longer outage holds its client for a window of its own.
+- One connection that hangs up while other requests are answered starts no outage that outlives them: the failure of
+  an attempt that was sent before the last answer starts nothing, and neither does a kept connection that closed while
+  it was idle or a client that left. A request never waits longer than the window from its own arrival.
+- The window is counted on a monotonic clock, so a step of the wall clock neither shortens nor stretches it.
+
+**Reads that may be repeated** (rule of 2027-01-02). Two failures are told apart by whether the connection of the
+attempt was made:
+
+- The connect failed (no connection was made, the backend got nothing): every GET, HEAD and OPTIONS without a body is
+  sent again, whatever its path.
+- The connection was made and closed without an answer byte: the request may have run. It is sent again **only when
+  its path is on the list `BACKEND_REPEATABLE_READS`**, the paths that were checked as reading only. Every other
+  read gets the `503` at once and is not sent again; its `proxy error` line carries `not-repeated`. The list names
+  what may be repeated, so a path that was forgotten and a path that is new are never repeated. The list decides for
+  a GET, a HEAD and an OPTIONS alike; a HEAD counts as the GET of its path.
+- Every read takes a kept connection to the backend when there is one, listed or not; none opens a connection of its
+  own. A kept connection that the backend closed while it was idle fails the next request on it before any answer,
+  without any outage. A GET, HEAD or OPTIONS without a body is then sent once more, at once, on a new connection,
+  **listed or not**, as before the list existed (`proxy warn: reused connection closed, sent again`). This process
+  cannot tell a connection that closed while idle from one that closed just after it took the request, so this one
+  resend is the single case in which an unlisted read can reach the backend twice. After it the list decides again: an
+  unlisted read whose new connection is made and closed gets the `503`.
+
+**A connect that is not made** (rule of 2027-01-02). When the first packet of a new connection is lost, the operating
+system sends it again only a second later, so an attempt whose connect stalls would hold a read for seconds although
+the backend is up. The forward bounds the connect of every attempt of a GET, HEAD or OPTIONS without a body:
+
+- An attempt whose connection is not made within `BACKEND_CONNECT_BOUND_MS` (200 ms, a constant of
+  `src/forward/backend-forward.service.ts`, where its measured derivation stands; no environment value, no switch) is
+  given up and the request is sent at once on another new connection. Its line is
+  `proxy warn: connect not made in time, sent again on a new connection <method> <area> 200ms`.
+- No connection was made, and a request is written only once its socket is connected, so the backend got nothing. This
+  is safe for every such request, also for one that is not on the list `BACKEND_REPEATABLE_READS`. The socket of the
+  attempt is destroyed, so a connect that comes late is never used.
+- The bound holds for the connect only, which includes the lookup of the backend's name. A connection that was made
+  is never cut by it, however long the answer takes; the forward still has no deadline.
+- Two attempts in a row may be given up this way (`BACKEND_CONNECT_ATTEMPTS`): the first one and the one sent at once.
+  One lost first packet is chance; two in a row on two connections are a backend that cannot be reached. After them
+  the request waits with the backoff like after every other failed connect, inside the same window, and an attempt of
+  a request that waits already is not sent again at once. The last attempt of a window may take one bound more.
+- The attempt sent at once is no wait: such a request stays under the row `ANY /*`. A request that cannot wait
+  (the window is over or `0`, or no place to wait is free) gets the `503` after its two attempts, so after at most
+  400 ms of the 500 ms of that row.
+- A name with several addresses: Node tries them one after the other and waits 250 ms for each by default, more than
+  the bound. An attempt with a bound waits 100 ms for an address instead (`BACKEND_CONNECT_ADDRESS_MS`), so a second
+  address is tried before the attempt is given up; a third one is not reached within the bound.
+- A request with a body keeps the connect of the operating system and is never sent a second time, as before: its
+  body is piped into the first attempt as it arrives, so a second attempt could not be shown to carry all of it.
+
+The list is deployment configuration, not code: this repository names no route of the upstream HTTP backend.
+`BACKEND_REPEATABLE_READS` is one environment value, read and checked at the start:
+
+- Entries are separated by commas; white space and line breaks around an entry are ignored.
+- An entry is a path that starts with `/`, written in lower case, of segments made of `a`–`z`, `0`–`9`, `.`, `_`, `~`
+  and `-`.
+- A segment `*` stands for exactly one segment.
+- `/**` as the last segment stands for one or more segments below (`/x/one/**` is `/x/one/a` and `/x/one/a/b`, not
+  `/x/one`).
+- There is no exception: an entry that starts with `!` is malformed.
+- Not allowed either: a query, `?`, `#`, `%`, an empty entry or segment (so no `//`, no slash at the end and no comma
+  at the end), a `.` or `..` segment, an upper-case letter, `**` anywhere but at the end.
+
+Example: `BACKEND_REPEATABLE_READS=/x/one/*/two, /x/three/**`.
+
+The list allows something, so only a request whose path is plainly a listed one is on it. The path is compared as
+this process forwards it (after the check of the request target, which decodes an escaped letter, digit, `.`, `_`, `~`
+or `-` and refuses a dot segment), without its query string, and then exactly:
+
+- A fixed segment of an entry must be the segment of the request letter for letter. **Upper and lower case are
+  different:** entries are written in lower case, so `/X/One/a/two` is not on the list of the example.
+- A segment that stands for `*` or lies below `/**` may hold letters in upper or lower case, digits, `.`, `_`, `~` and
+  `-`, and nothing else.
+- A slash at the end, a repeated slash, a percent escape that is left, and any other character put a path off the
+  list. Nothing is folded, and nothing more is decoded.
+
+A spelling that is not on the list costs a retry, never a second run.
+
+A malformed entry ends the start with `BACKEND_REPEATABLE_READS: entry <position> "<entry>" <reason>`; the
+message holds nothing of the value but that entry. With a value the start logs
+`BACKEND_REPEATABLE_READS: <n> entries`. **While the value is missing or empty the list is empty:** no read is
+sent again once its connection was made (a failed connect still is, and so is the one resend after a kept connection
+that closed), and the start logs
+`BACKEND_REPEATABLE_READS: not set, no read is sent again once its connection to the backend was made`. There is
+no feature switch.
+
+**The value is set before this code runs.** A version of this process that does not know the value does not read it,
+so setting it there changes nothing. The order is therefore: the value is rolled out first, then the code that reads
+it, so the code never runs without its value where the value is wanted. Which of the two comes first changes no
+answer while the backend is up; code that runs without the value answers a read whose connection was made and closed
+during a restart of the backend with the `503` instead of a retry.
+
 ## Response times
 
 The last measured time of every endpoint is in [docs/response-times.csv](docs/response-times.csv) with its
@@ -89,7 +198,12 @@ The last measured time of every endpoint is in [docs/response-times.csv](docs/re
 [docs/response-time-rule.md](docs/response-time-rule.md), item 1 says. The same row holds the maximum of the endpoint
 (`max_ms`, 500 by default) and, for one above the default, its reason (`max_reason`). `GET <prefix>/*` is every nested path this process answers below
 a listed prefix; what it forwards has two rows, `ANY /v1/wallet/*` and `ANY /*`, because no forwarded route is named
-here. Measured by the script, these two hold only the route and the forwarding, not the work of the upstream. How to renew the list: [CONTRIBUTING.md](CONTRIBUTING.md), "Affected tests and response times".
+here. Measured by the script, these two hold only the route and the forwarding, not the work of the upstream. A request
+forwarded to `BACKEND_URL` that waited for the backend (a connection failed before a first answer byte and the request was
+asked again, `BACKEND_RETRY_WINDOW_MS`) is recorded under a third row, `WAITED /*`, whose maximum covers the default of
+that window; what the request did gives it that row, not its path, and `ANY /*` keeps the default for every other
+forwarded request, also for one whose connect was given up and that was sent again at once (`BACKEND_CONNECT_BOUND_MS`). No forwarded request takes a connection of its own to the
+backend: every one uses a kept connection when there is one (Retry during an outage of the backend). How to renew the list: [CONTRIBUTING.md](CONTRIBUTING.md), "Affected tests and response times".
 
 ## Request paths
 
