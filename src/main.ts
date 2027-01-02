@@ -28,7 +28,7 @@ export async function bootstrap(): Promise<INestApplication> {
   // come from the deployment configuration. A malformed entry stops the boot;
   // without the value no such read is sent again, and one line says so.
   try {
-    console.log(describeRepeatablePaths(parseRepeatablePaths(process.env.BACKEND_REPEATABLE_READ_PATHS)));
+    console.log(describeRepeatablePaths(parseRepeatablePaths(process.env.BACKEND_REPEATABLE_READS)));
   } catch (err) {
     console.error(REPEATABLE_PATHS_ENV + ':', (err as Error).message);
     process.exit(1);

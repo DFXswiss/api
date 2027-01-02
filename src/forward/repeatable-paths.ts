@@ -6,7 +6,7 @@
 // that is new, is therefore never sent twice.
 //
 // This process names no route of the backend. The list is deployment
-// configuration: the one environment value BACKEND_REPEATABLE_READ_PATHS, read
+// configuration: the one environment value BACKEND_REPEATABLE_READS, read
 // and checked at the start (src/main.ts). Its form, also in README.md:
 //
 // - entries separated by commas; white space and line breaks around an entry
@@ -26,7 +26,7 @@
 // listed one is on the list: the list allows something, so a spelling that
 // might reach another route must not match.
 
-export const REPEATABLE_PATHS_ENV = 'BACKEND_REPEATABLE_READ_PATHS';
+export const REPEATABLE_PATHS_ENV = 'BACKEND_REPEATABLE_READS';
 
 export interface RepeatablePaths {
   entries: string[][];
@@ -54,7 +54,7 @@ function problemOf(entry: string): string | null {
   return null;
 }
 
-// Reads the value of BACKEND_REPEATABLE_READ_PATHS. Throws for a malformed
+// Reads the value of BACKEND_REPEATABLE_READS. Throws for a malformed
 // entry, with its position and the reason, and with nothing of the value but
 // that entry.
 export function parseRepeatablePaths(raw: string | undefined): RepeatablePaths {

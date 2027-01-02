@@ -173,15 +173,15 @@ for handler in "res.on('close', () => {" "req.on('aborted', () => {"; do
 done
 grep -Fq 'if (err.code === CONNECT_BOUND_CODE && isAskedAgain && !isWaiting && connectsGivenUp < BACKEND_CONNECT_ATTEMPTS) {' "$forward_ts" || fail "proxy_cancel_retry: only an attempt given up at its connect is sent again at once, not a request that waits and not more than BACKEND_CONNECT_ATTEMPTS in a row"
 grep -Fq 'BACKEND_CONNECT_BOUND_MS' "$repo_root/README.md" || fail "proxy_cancel_retry: README must describe the bound on the connect"
-grep -Fxq "export const REPEATABLE_PATHS_ENV = 'BACKEND_REPEATABLE_READ_PATHS';" "$repeatable_ts" || fail "proxy_cancel_retry: the list is the one environment value BACKEND_REPEATABLE_READ_PATHS"
-[ "$(grep -rhoE 'process\.env\.BACKEND_[A-Z_]*(REPEAT|PATHS)[A-Z_]*' "$src" | sort -u)" = "process.env.BACKEND_REPEATABLE_READ_PATHS" ] || fail "proxy_cancel_retry: the list is read from BACKEND_REPEATABLE_READ_PATHS and from no other value"
+grep -Fxq "export const REPEATABLE_PATHS_ENV = 'BACKEND_REPEATABLE_READS';" "$repeatable_ts" || fail "proxy_cancel_retry: the list is the one environment value BACKEND_REPEATABLE_READS"
+[ "$(grep -rhoE 'process\.env\.BACKEND_[A-Z_]*(REPEAT|PATHS)[A-Z_]*' "$src" | sort -u)" = "process.env.BACKEND_REPEATABLE_READS" ] || fail "proxy_cancel_retry: the list is read from BACKEND_REPEATABLE_READS and from no other value"
 # The earlier list named the reads that are not repeated. Its name must not
 # come back with another meaning, and its file must not come back.
 if grep -rFq 'BACKEND_NO_REPEAT' "$src" "$repo_root/test" --include='*.ts' --include='*.js' || grep -Fq 'BACKEND_NO_REPEAT' "$repo_root/README.md" || [ -e "$src/forward/no-repeat-paths.ts" ]; then
   fail "proxy_cancel_retry: the list of the reads that are not repeated is gone; the list names what may be repeated"
 fi
-grep -Fq 'repeatablePaths: parseRepeatablePaths(process.env.BACKEND_REPEATABLE_READ_PATHS),' "$config_ts" || fail "proxy_cancel_retry: the list must be read with the other settings"
-grep -Fq 'console.log(describeRepeatablePaths(parseRepeatablePaths(process.env.BACKEND_REPEATABLE_READ_PATHS)));' "$main_ts" || fail "proxy_cancel_retry: the start must check the list and log one line about it"
+grep -Fq 'repeatablePaths: parseRepeatablePaths(process.env.BACKEND_REPEATABLE_READS),' "$config_ts" || fail "proxy_cancel_retry: the list must be read with the other settings"
+grep -Fq 'console.log(describeRepeatablePaths(parseRepeatablePaths(process.env.BACKEND_REPEATABLE_READS)));' "$main_ts" || fail "proxy_cancel_retry: the start must check the list and log one line about it"
 grep -Fq "console.error(REPEATABLE_PATHS_ENV + ':', (err as Error).message);" "$main_ts" || fail "proxy_cancel_retry: a malformed entry must end the start with its message"
 if grep -Eq "['\"\`]/[A-Za-z0-9]" "$repeatable_ts"; then
   fail "proxy_cancel_retry: the code must hold no path of the list; the list is deployment configuration"
@@ -194,7 +194,7 @@ grep -Fq "fixed.every((part, index) => part === '*' || part === segments[index])
 if grep -Eq 'toLowerCase|toUpperCase|decodeURI|unescape|normalize' "$repeatable_ts"; then
   fail "proxy_cancel_retry: the list compares a path as it was sent: nothing is folded or decoded"
 fi
-grep -Fq 'BACKEND_REPEATABLE_READ_PATHS' "$repo_root/README.md" || fail "proxy_cancel_retry: README must document BACKEND_REPEATABLE_READ_PATHS"
+grep -Fq 'BACKEND_REPEATABLE_READS' "$repo_root/README.md" || fail "proxy_cancel_retry: README must document BACKEND_REPEATABLE_READS"
 # The window is counted from the start of the outage, on a monotonic clock, and
 # the order of the events decides what starts one.
 outage_ts="$src/forward/backend-outage.service.ts"

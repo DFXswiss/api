@@ -10,7 +10,7 @@
 // The window is counted from the start of the outage, the first failed
 // connection since the backend last answered anything, not from the arrival of
 // each request. Once its connection was made, a read is sent a second time
-// only when its path is on the list BACKEND_REPEATABLE_READ_PATHS, and without
+// only when its path is on the list BACKEND_REPEATABLE_READS, and without
 // the list none is. Every read takes a kept connection when there is one; one
 // that the backend closed while it was idle is answered by one resend on a new
 // connection, listed or not. An
@@ -349,7 +349,7 @@ async function main() {
   const backendPort = await freePort();
   process.env.BACKEND_URL = 'http://127.0.0.1:' + backendPort;
   process.env.BACKEND_RETRY_WINDOW_MS = String(RETRY_WINDOW_MS);
-  process.env.BACKEND_REPEATABLE_READ_PATHS = REPEATABLE_PATHS;
+  process.env.BACKEND_REPEATABLE_READS = REPEATABLE_PATHS;
   delete process.env.SQL_HOST;
   delete process.env.WALLET_API_URL;
   const attemptTimes = [];
@@ -1430,13 +1430,13 @@ support.loadFrontApi().then(async (s)=>{
     if (unrefRun.attempts < 3) fail('unref run: the forward must have been retried, made ' + unrefRun.attempts);
   });
 
-  // The value of BACKEND_REPEATABLE_READ_PATHS: its form, what a malformed
+  // The value of BACKEND_REPEATABLE_READS: its form, what a malformed
   // entry says, and how a path is compared. The list allows something, so only
   // a path that is plainly the listed one is on it.
   add('the list of the reads that may be sent again', async () => {
     const label = 'the list';
     const { parseRepeatablePaths, isRepeatableRead, describeRepeatablePaths, REPEATABLE_PATHS_ENV } = repeatable;
-    if (REPEATABLE_PATHS_ENV !== 'BACKEND_REPEATABLE_READ_PATHS') fail(label + ': the value is BACKEND_REPEATABLE_READ_PATHS, not ' + REPEATABLE_PATHS_ENV);
+    if (REPEATABLE_PATHS_ENV !== 'BACKEND_REPEATABLE_READS') fail(label + ': the value is BACKEND_REPEATABLE_READS, not ' + REPEATABLE_PATHS_ENV);
     const list = parseRepeatablePaths(REPEATABLE_PATHS);
     if (JSON.stringify(Object.keys(list)) !== '["entries"]' || list.entries.length !== 3) fail(label + ': three entries and nothing else: ' + JSON.stringify(list));
     const expect = (of, method, target, isListed, why) => {
@@ -1541,10 +1541,10 @@ support.loadFrontApi().then(async (s)=>{
       }
     }
     const unset = describeRepeatablePaths(parseRepeatablePaths(undefined));
-    if (unset !== 'BACKEND_REPEATABLE_READ_PATHS: not set, no read is sent again once its connection to the backend was made') {
+    if (unset !== 'BACKEND_REPEATABLE_READS: not set, no read is sent again once its connection to the backend was made') {
       fail(label + ': the line without a value: ' + unset);
     }
-    if (describeRepeatablePaths(list) !== 'BACKEND_REPEATABLE_READ_PATHS: 3 entries') {
+    if (describeRepeatablePaths(list) !== 'BACKEND_REPEATABLE_READS: 3 entries') {
       fail(label + ': the line with a value: ' + describeRepeatablePaths(list));
     }
 
@@ -1600,9 +1600,9 @@ support.loadFrontApi().then(async (s)=>{
     const label = 'the start';
     const boot = (value) => {
       const env = { ...process.env, BACKEND_URL: 'http://127.0.0.1:9', SQL_HOST: '', PORT: '0', BIND: '127.0.0.1' };
-      delete env.BACKEND_REPEATABLE_READ_PATHS;
+      delete env.BACKEND_REPEATABLE_READS;
       delete env.FRONT_API_EXIT_AFTER_BOOT;
-      if (value !== undefined) env.BACKEND_REPEATABLE_READ_PATHS = value;
+      if (value !== undefined) env.BACKEND_REPEATABLE_READS = value;
       const script = `require(${JSON.stringify(mainJs)}).bootstrap().then((app) => {
   const { FRONT_API_CONFIG } = require(${JSON.stringify(require.resolve(mainJs.replace(/main\.js$/, 'config/boot.module.js')))});
   process.stdout.write('\\nENTRIES=' + app.get(FRONT_API_CONFIG).repeatablePaths.entries.length + '\\n');
@@ -1610,13 +1610,13 @@ support.loadFrontApi().then(async (s)=>{
 });`;
       return spawnSync(process.execPath, ['-e', script], { env, encoding: 'utf8', timeout: 30000 });
     };
-    const lineOf = (run) => run.stdout.split('\n').filter((line) => line.startsWith('BACKEND_REPEATABLE_READ_PATHS'));
+    const lineOf = (run) => run.stdout.split('\n').filter((line) => line.startsWith('BACKEND_REPEATABLE_READS'));
 
     for (const missing of [undefined, '', ' \n ']) {
       const run = boot(missing);
       if (run.status !== 0) fail(label + ': must start without the value: ' + (run.stderr || run.status));
       const lines = lineOf(run);
-      if (lines.length !== 1 || lines[0] !== 'BACKEND_REPEATABLE_READ_PATHS: not set, no read is sent again once its connection to the backend was made') {
+      if (lines.length !== 1 || lines[0] !== 'BACKEND_REPEATABLE_READS: not set, no read is sent again once its connection to the backend was made') {
         fail(label + ': one line must say that no read is sent again: ' + JSON.stringify(lines));
       }
       if (!run.stdout.includes('ENTRIES=0\n')) fail(label + ': without the value nothing is listed');
@@ -1624,15 +1624,15 @@ support.loadFrontApi().then(async (s)=>{
 
     const set = boot(REPEATABLE_PATHS);
     if (set.status !== 0) fail(label + ': must start with the value: ' + (set.stderr || set.status));
-    if (JSON.stringify(lineOf(set)) !== JSON.stringify(['BACKEND_REPEATABLE_READ_PATHS: 3 entries'])) {
+    if (JSON.stringify(lineOf(set)) !== JSON.stringify(['BACKEND_REPEATABLE_READS: 3 entries'])) {
       fail(label + ': one line must name the number of entries: ' + JSON.stringify(lineOf(set)));
     }
     if (!set.stdout.includes('ENTRIES=3\n')) fail(label + ': with the value its entries are listed');
 
     for (const [value, message] of [
-      ['/first/kept, /Second, /third/kept', 'BACKEND_REPEATABLE_READ_PATHS: entry 2 "/Second" is not written in lower case\n'],
-      ['/first/kept, !/first/kept/not, /third/kept', 'BACKEND_REPEATABLE_READ_PATHS: entry 2 "!/first/kept/not" is an exception, which this list does not have\n'],
-      ['/first/kept,,/third/kept', 'BACKEND_REPEATABLE_READ_PATHS: entry 2 "" is empty\n'],
+      ['/first/kept, /Second, /third/kept', 'BACKEND_REPEATABLE_READS: entry 2 "/Second" is not written in lower case\n'],
+      ['/first/kept, !/first/kept/not, /third/kept', 'BACKEND_REPEATABLE_READS: entry 2 "!/first/kept/not" is an exception, which this list does not have\n'],
+      ['/first/kept,,/third/kept', 'BACKEND_REPEATABLE_READS: entry 2 "" is empty\n'],
     ]) {
       const bad = boot(value);
       if (bad.status !== 1) fail(label + ': a malformed entry must end the start, ended with ' + bad.status + ': ' + JSON.stringify(value));

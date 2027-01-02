@@ -751,7 +751,7 @@ async function main() {
   process.env.BACKEND_RETRY_WINDOW_MS = '0';
   // No list of the reads that may be repeated: a bodyless read is still sent
   // again at once after a kept connection closed (stale_socket_retry).
-  delete process.env.BACKEND_REPEATABLE_READ_PATHS;
+  delete process.env.BACKEND_REPEATABLE_READS;
   delete process.env.BIND;
   delete process.env.CACHE_MAX;
   delete process.env.SQL_HOST;

@@ -103,7 +103,7 @@ export function readConfig(): FrontApiConfig {
     dbRefreshMs: +(orFallback(process.env.FRONT_API_DB_REFRESH_MS, 30000)),
     backendRetryWindowMs: +(orFallback(process.env.BACKEND_RETRY_WINDOW_MS, DEFAULT_BACKEND_RETRY_WINDOW_MS)),
     // Checked at the start (src/main.ts), which ends on a malformed entry.
-    repeatablePaths: parseRepeatablePaths(process.env.BACKEND_REPEATABLE_READ_PATHS),
+    repeatablePaths: parseRepeatablePaths(process.env.BACKEND_REPEATABLE_READS),
     shutdownGraceMs: +(orFallback(process.env.SHUTDOWN_GRACE_MS, 5000)),
   };
 }
