@@ -11,7 +11,10 @@
 // connection since the backend last answered anything, not from the arrival of
 // each request. A read of the list BACKEND_NO_REPEAT_PATHS is never sent a
 // second time once its connection was made, and without the list no GET or
-// HEAD is. Such a read takes a connection of its own, never a kept one. Every
+// HEAD is. Such a read takes a connection of its own, never a kept one. An
+// attempt of a bodyless read whose connection is not made within
+// BACKEND_CONNECT_BOUND_MS is given up and sent at once on another new
+// connection; a connection that was made is never cut by that bound. Every
 // path a case asks for is made up.
 // Runs against the compiled application in dist/ (npm run build). Only local
 // sockets are used.
@@ -24,7 +27,8 @@ const http = require('http');
 const net = require('net');
 const { EventEmitter } = require('events');
 const { Readable } = require('stream');
-const { spawnSync } = require('child_process');
+const dns = require('dns');
+const { spawn, spawnSync } = require('child_process');
 
 const { loadFrontApi, dist, mainJs } = require('./support/front-api');
 const forwardJs = dist('forward/backend-forward.service.js');
@@ -41,8 +45,12 @@ const ONCE = '/v9/made-up/once';
 const NO_REPEAT_PATHS = ` ${ONCE} ,\n  /x/one/*/two,\r\n/v9/made-up/below/**, !/v9/made-up/below/open\n`;
 const UNAVAILABLE_BODY = JSON.stringify({ statusCode: 503, message: 'backend-api unavailable', retryAfter: 30 });
 
+// The child processes of the cases (stalledListener): none outlives the test.
+const children = new Set();
+
 function fail(msg) {
   process.stderr.write('FAIL: proxy_cancel_retry: ' + msg + '\n');
+  for (const child of children) child.kill('SIGKILL');
   process.exit(1);
 }
 
@@ -202,6 +210,57 @@ async function closeRaw(srv) {
   await close(srv);
 }
 
+// A listener whose connect stalls, without any right of an administrator: a
+// child process listens with a backlog of one connection and never accepts.
+// Once its backlog is full, the operating system drops the first packet of
+// every further connection, as a network that loses it does, and the client
+// sends it again only after a second. The child ends by itself after
+// STALLED_LIFE_MS, also when this process is gone.
+const STALLED_LIFE_MS = 60000;
+
+async function stalledListener(host, wantedPort) {
+  const script =
+    `const net=require('net');const s=net.createServer();` +
+    `s.listen({port:${wantedPort},host:'${host}',backlog:1},()=>{process.stdout.write(s.address().port+'\\n');` +
+    `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,${STALLED_LIFE_MS});process.exit(0);});`;
+  const env = { ...process.env };
+  delete env.NODE_V8_COVERAGE;
+  const child = spawn(process.execPath, ['-e', script], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+  children.add(child);
+  const port = await new Promise((resolve) => {
+    child.stdout.once('data', (chunk) => resolve(Number(String(chunk).trim())));
+    child.once('exit', () => resolve(null));
+  });
+  if (port === null) fail('the listener whose connect stalls did not start on ' + host + ':' + wantedPort);
+  // Connections fill the backlog until one of them is not made.
+  const fillers = [];
+  for (;;) {
+    if (fillers.length > 16) fail('no connect to a listener with a full backlog stalls on this system');
+    const filler = net.connect(port, host);
+    filler.on('error', () => {});
+    fillers.push(filler);
+    const isMade = await new Promise((resolve) => {
+      filler.once('connect', () => resolve(true));
+      setTimeout(() => resolve(false), 300);
+    });
+    if (!isMade) break;
+  }
+  return {
+    port,
+    close() {
+      for (const filler of fillers) filler.destroy();
+      children.delete(child);
+      child.kill('SIGKILL');
+    },
+  };
+}
+
+// The listener of the forward for the connect of a socket is the one that sets
+// isConnected.
+function hasForwardListener(socket) {
+  return socket.listeners('connect').some((listener) => String(listener).includes('isConnected'));
+}
+
 const KEPT_ANSWER =
   'HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 4\r\n' +
   'connection: keep-alive\r\nkeep-alive: timeout=60\r\n\r\n"ok"';
@@ -290,6 +349,8 @@ async function main() {
   delete process.env.SQL_HOST;
   delete process.env.WALLET_API_URL;
   const attemptTimes = [];
+  // The options of every attempt, in their order.
+  const attemptOptions = [];
   // The failures of the next attempts, in their order: an attempt that finds an
   // entry here fails with it before it reached the backend.
   const failures = [];
@@ -297,6 +358,7 @@ async function main() {
   http.request = function request(opts, ...rest) {
     if (opts.port !== backendPort) return httpRequest.call(this, opts, ...rest);
     attemptTimes.push(performance.now());
+    attemptOptions.push(opts);
     if (failures.length === 0) return httpRequest.call(this, opts, ...rest);
     const { code } = failures.shift();
     const p = new http.ClientRequest({ hostname: '127.0.0.1', port: backendPort, agent: false });
@@ -335,8 +397,71 @@ async function main() {
       retry();
     }, 1);
   let onRetryTimer = waitForReal;
-  global.setTimeout = (run, ms, ...args) =>
-    new Error().stack.includes('backend-forward') ? onRetryTimer(run, ms) : setTimer(run, ms, ...args);
+  // The forward has a second timer, the bound on the connect of an attempt
+  // (its callback is giveUpConnect). A case decides what happens to it as well;
+  // unless it does, the bound is the real one.
+  let onConnectTimer = waitForReal;
+  global.setTimeout = (run, ms, ...args) => {
+    if (!new Error().stack.includes('backend-forward')) return setTimer(run, ms, ...args);
+    return run.name === 'giveUpConnect' ? onConnectTimer(run, ms) : onRetryTimer(run, ms);
+  };
+  const { BACKEND_CONNECT_BOUND_MS, BACKEND_CONNECT_ATTEMPTS, BACKEND_CONNECT_ADDRESS_MS } = forwardJs;
+  const GIVEN_UP_LINE = new RegExp(
+    `^proxy warn: connect not made in time, sent again on a new connection (GET|HEAD|OPTIONS) /v[0-9]/[a-z-]+ ${BACKEND_CONNECT_BOUND_MS}ms$`,
+  );
+
+  // The answer of a request, or the end of the case by name when none comes:
+  // a watchdog for an answer that never arrives, never a bound on its time.
+  async function answered(pending, label) {
+    const got = await Promise.race([pending, new Promise((resolve) => setTimer(() => resolve(null), WATCHDOG_MS))]);
+    if (got === null) fail(label + ': no answer came');
+    return got;
+  }
+
+  // Keeps the bounds the forward sets on a connect, with the real time, and
+  // which of them it cleared.
+  function watchBounds() {
+    const bounds = { armed: [], cleared: new Set() };
+    onConnectTimer = (run, ms) => {
+      const timer = setTimer(run, ms);
+      bounds.armed.push(timer);
+      return timer;
+    };
+    global.clearTimeout = (timer) => {
+      if (bounds.armed.includes(timer)) bounds.cleared.add(timer);
+      return clearTimer(timer);
+    };
+    return bounds;
+  }
+
+  // Runs a case beside a listener whose connect stalls (stalledListener), on
+  // `host` and `stalledPort`. The next `stall.next` connections of the forward
+  // to the backend go to that listener instead, so a case decides which attempt
+  // loses its first packet; `stall.sockets` are the sockets of all of them.
+  async function withStall(run, host = '127.0.0.1', stalledPort = 0) {
+    const listener = await stalledListener(host, stalledPort);
+    const stall = { next: 0, sockets: [] };
+    const createConnection = http.Agent.prototype.createConnection;
+    http.Agent.prototype.createConnection = function create(options, ...rest) {
+      if (Number(options.port) !== backendPort) return createConnection.call(this, options, ...rest);
+      const isStalled = stall.next > 0;
+      if (isStalled) stall.next -= 1;
+      const socket = createConnection.call(this, isStalled ? { ...options, port: listener.port } : options, ...rest);
+      stall.sockets.push(socket);
+      return socket;
+    };
+    try {
+      await run(stall);
+    } finally {
+      http.Agent.prototype.createConnection = createConnection;
+      onConnectTimer = waitForReal;
+      onRetryTimer = waitForReal;
+      global.clearTimeout = clearTimer;
+      listener.close();
+      http.globalAgent.destroy();
+      endOutage();
+    }
+  }
 
   // Nobody waits for the backend between two cases.
   function assertNoneWaiting(label) {
@@ -1929,6 +2054,422 @@ support.loadFrontApi().then(async (s)=>{
     assertNoneWaiting(label);
   });
 
+  // The first packet of a new connection is lost: the attempt is given up
+  // after the bound and the read is sent at once on a second new connection,
+  // which answers it. The backend gets the read exactly once, also one that
+  // must not run twice, and nothing waits: the record keeps the row ANY /*.
+  add('connect bound: a connect that is not made is given up and the read sent again at once', () =>
+    withStall(async (stall) => {
+      if (BACKEND_CONNECT_ATTEMPTS !== 2) fail('BACKEND_CONNECT_ATTEMPTS must be 2, is ' + BACKEND_CONNECT_ATTEMPTS);
+      let requests = 0;
+      const back = http.createServer((req, res) => {
+        requests += 1;
+        res.writeHead(200, { 'content-type': 'application/json', 'x-backend': 'second' });
+        res.end(req.method === 'HEAD' ? undefined : '{"second":true}');
+      });
+      await listen(back, backendPort);
+      for (const [method, path] of [
+        ['GET', '/v1/other'],
+        ['HEAD', '/v1/other'],
+        ['OPTIONS', '/v1/other'],
+        ['GET', ONCE],
+        ['HEAD', ONCE],
+      ]) {
+        const label = method + ' ' + path + ', first connect not made';
+        clearErrors();
+        attemptTimes.length = 0;
+        stall.sockets.length = 0;
+        requests = 0;
+        const bounds = [];
+        onConnectTimer = (run, ms) => {
+          bounds.push(ms);
+          return setTimer(run, ms);
+        };
+        onRetryTimer = failOnRetry(label);
+        stall.next = 1;
+        const got = await answered(sendTo(port, path, method), label);
+        onRetryTimer = waitForReal;
+        if (got.status !== 200 || got.headers['x-backend'] !== 'second') fail(label + ': must be answered on the second connection, status ' + got.status);
+        if (method !== 'HEAD' && got.body !== '{"second":true}') fail(label + ': body ' + got.body);
+        assertAttempts(attemptTimes, 2, label);
+        if (requests !== 1) fail(label + ': the backend must get it exactly once, got ' + requests);
+        if (JSON.stringify(bounds) !== JSON.stringify([BACKEND_CONNECT_BOUND_MS, BACKEND_CONNECT_BOUND_MS])) {
+          fail(label + ': each of the two attempts gets the bound on its connect: ' + JSON.stringify(bounds));
+        }
+        // The attempt that was given up: its socket is destroyed, so a connect
+        // that comes late is never used, and it keeps nothing of the forward.
+        if (stall.sockets.length !== 2) fail(label + ': two connections, opened ' + stall.sockets.length);
+        if (!stall.sockets[0].destroyed) fail(label + ': the socket of the attempt that was given up must be destroyed');
+        if (hasForwardListener(stall.sockets[0])) fail(label + ': the socket of the attempt that was given up keeps a listener of the forward');
+        if (warnLines.length !== 1 || !GIVEN_UP_LINE.test(warnLines[0])) fail(label + ': one line for the attempt that was given up: ' + JSON.stringify(warnLines));
+        if (errorLines.length !== 0) fail(label + ': must not log an error: ' + JSON.stringify(errorLines));
+        // A lower bound only: the second attempt does not start before the bound.
+        if (got.ms < BACKEND_CONNECT_BOUND_MS - 10) fail(label + ': answered before the bound was over, after ' + got.ms + 'ms');
+        const record = await takeRecord(label);
+        if (record.row !== '200 ANY /*') fail(label + ': it did not wait, its record names ' + record.row);
+        assertNoneWaiting(label);
+      }
+      await close(back);
+    }),
+  );
+
+  // No connect is ever made, as with an address that cannot be reached: after
+  // BACKEND_CONNECT_ATTEMPTS attempts at once the request waits like after
+  // every other failed connect, with the backoff, and gets the 503. Every
+  // bound moves the clock of the forward as every retry does, so the case shows
+  // that the last attempt starts at the end of the window and the 503 comes one
+  // bound after it.
+  add('connect bound: a connect that is never made ends in the wait and the 503 of the window', () =>
+    withStall(async (stall) => {
+      const { DEFAULT_MAX_RESPONSE_MS } = dist('config/response-time.js');
+      let label = 'no connect is ever made';
+      stall.next = Infinity;
+      const bounds = [];
+      const requested = [];
+      onConnectTimer = (giveUp, ms) => {
+        bounds.push(ms);
+        return retryAtOnce(giveUp, ms);
+      };
+      onRetryTimer = (retry, ms) => {
+        requested.push(ms);
+        if (requested.length > 100) fail(label + ': the retries must end with the window, requested ' + requested.length);
+        return retryAtOnce(retry, ms);
+      };
+      let arrivedAt = now;
+      let got = await answered(send(port, 'GET'), label);
+      assertUnavailable(got, label);
+      assertAttempts(attemptTimes, bounds.length, label);
+      if (bounds.some((ms) => ms !== BACKEND_CONNECT_BOUND_MS)) fail(label + ': every attempt gets the bound: ' + JSON.stringify(bounds));
+      const waited = requested.reduce((sum, ms) => sum + ms, 0);
+      const lastStartedAfter = waited + (bounds.length - 1) * BACKEND_CONNECT_BOUND_MS;
+      if (lastStartedAfter !== RETRY_WINDOW_MS) {
+        fail(`${label}: the last attempt must start at the end of the window of ${RETRY_WINDOW_MS} ms, started after ${lastStartedAfter} (retries ${JSON.stringify(requested)}, ${bounds.length} attempts)`);
+      }
+      if (now - arrivedAt !== RETRY_WINDOW_MS + BACKEND_CONNECT_BOUND_MS) fail(`${label}: the 503 must come one bound after the window, came after ${now - arrivedAt} ms`);
+      // The two attempts at once, then the backoff from its first step.
+      if (requested[0] !== retryDelayMs(0)) fail(label + ': the wait begins with the first step of the backoff: ' + JSON.stringify(requested));
+      const givenUp = warnLines.filter((line) => GIVEN_UP_LINE.test(line));
+      if (givenUp.length !== BACKEND_CONNECT_ATTEMPTS - 1) fail(label + ': only the attempts before the wait are sent again at once: ' + JSON.stringify(warnLines));
+      const waitedFor = RETRY_WINDOW_MS + BACKEND_CONNECT_BOUND_MS - BACKEND_CONNECT_ATTEMPTS * BACKEND_CONNECT_BOUND_MS;
+      if (JSON.stringify(waitedMs()) !== JSON.stringify([waitedFor])) fail(label + ': one line with its wait of ' + waitedFor + ' ms: ' + JSON.stringify(warnLines));
+      assertOneErrorLine(
+        label,
+        new RegExp(`^proxy error GET /v1/other reused=false retry=true after=${RETRY_WINDOW_MS + BACKEND_CONNECT_BOUND_MS}ms connect not made within ${BACKEND_CONNECT_BOUND_MS}ms$`),
+      );
+      let record = await takeRecord(label);
+      if (record.row !== '503 WAITED /*') fail(label + ': its record names ' + record.row);
+      if (stall.sockets.some((socket) => !socket.destroyed)) fail(label + ': every socket that was given up must be destroyed');
+      assertNoneWaiting(label);
+
+      // A request that cannot wait, here because the window is 0: its attempts
+      // at once are all it gets, and their bounds stay below the default
+      // maximum of the row ANY /* it is judged under.
+      label = 'no connect is ever made and the request cannot wait';
+      if (BACKEND_CONNECT_ATTEMPTS * BACKEND_CONNECT_BOUND_MS >= DEFAULT_MAX_RESPONSE_MS) {
+        fail(`${label}: ${BACKEND_CONNECT_ATTEMPTS} bounds of ${BACKEND_CONNECT_BOUND_MS} ms must stay below the default maximum of ${DEFAULT_MAX_RESPONSE_MS} ms`);
+      }
+      clearErrors();
+      attemptTimes.length = 0;
+      bounds.length = 0;
+      config.backendRetryWindowMs = 0;
+      onRetryTimer = failOnRetry(label);
+      arrivedAt = now;
+      try {
+        got = await answered(send(port, 'GET'), label);
+      } finally {
+        config.backendRetryWindowMs = RETRY_WINDOW_MS;
+      }
+      assertUnavailable(got, label);
+      assertAttempts(attemptTimes, BACKEND_CONNECT_ATTEMPTS, label);
+      if (now - arrivedAt !== BACKEND_CONNECT_ATTEMPTS * BACKEND_CONNECT_BOUND_MS) fail(`${label}: the 503 must come after ${BACKEND_CONNECT_ATTEMPTS} bounds, came after ${now - arrivedAt} ms`);
+      record = await takeRecord(label);
+      if (record.row !== '503 ANY /*') fail(label + ': it did not wait, its record names ' + record.row);
+      if (waitedMs().length !== 0) fail(label + ': no wait to log: ' + JSON.stringify(warnLines));
+      assertNoneWaiting(label);
+    }),
+  );
+
+  // The bound holds for the connect only: it is cleared when the connection is
+  // made, and an answer that takes three bounds is passed on, from one attempt.
+  add('connect bound: a connection that was made is not cut, however long the answer takes', () =>
+    withStall(async () => {
+      const bounds = watchBounds();
+      let requests = 0;
+      let wasClearedWhenReached = false;
+      const slow = http.createServer((req, res) => {
+        requests += 1;
+        // The request is here, so its connection was made.
+        wasClearedWhenReached = bounds.armed.length === 1 && bounds.cleared.has(bounds.armed[0]);
+        setTimer(() => {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end('{"slow":true}');
+        }, 3 * BACKEND_CONNECT_BOUND_MS);
+      });
+      await listen(slow, backendPort);
+      for (const path of ['/v1/other', ONCE]) {
+        const label = 'GET ' + path + ', an answer after three bounds';
+        clearErrors();
+        attemptTimes.length = 0;
+        bounds.armed.length = 0;
+        bounds.cleared.clear();
+        requests = 0;
+        onRetryTimer = failOnRetry(label);
+        const got = await answered(sendTo(port, path, 'GET'), label);
+        onRetryTimer = waitForReal;
+        if (got.status !== 200 || got.body !== '{"slow":true}') fail(label + ': the slow answer must be passed on, status ' + got.status + ' ' + got.body);
+        assertAttempts(attemptTimes, 1, label);
+        if (requests !== 1) fail(label + ': the backend must get it exactly once, got ' + requests);
+        if (bounds.armed.length !== 1) fail(label + ': one bound on the one connect, set ' + bounds.armed.length);
+        if (!wasClearedWhenReached) fail(label + ': the bound must be cleared when the connection is made');
+        if (got.ms < 3 * BACKEND_CONNECT_BOUND_MS - 10) fail(label + ': answered before the backend answered, after ' + got.ms + 'ms');
+        if (warnLines.length !== 0 || errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify([...warnLines, ...errorLines]));
+        http.globalAgent.destroy();
+      }
+      await close(slow);
+    }),
+  );
+
+  // A read that must not run twice reaches the backend exactly once: when its
+  // first connect is given up (nothing was sent), when its connection is made
+  // and closed long after the bound, and when both happen one after the other.
+  add('connect bound: a request that must not run twice reaches the backend exactly once', () =>
+    withStall(async (stall) => {
+      const listed = config.noRepeatPaths;
+      let requests = 0;
+
+      // Without the list every GET counts as listed.
+      let label = 'GET without the list, first connect not made';
+      config.noRepeatPaths = noRepeat.parseNoRepeatPaths(undefined);
+      const back = http.createServer((req, res) => {
+        requests += 1;
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"once":true}');
+      });
+      await listen(back, backendPort);
+      try {
+        onRetryTimer = failOnRetry(label);
+        stall.next = 1;
+        const got = await answered(send(port, 'GET'), label);
+        if (got.status !== 200 || got.body !== '{"once":true}') fail(label + ': status ' + got.status + ' ' + got.body);
+        assertAttempts(attemptTimes, 2, label);
+        if (requests !== 1) fail(label + ': the backend must get it exactly once, got ' + requests);
+      } finally {
+        config.noRepeatPaths = listed;
+      }
+      await close(back);
+
+      // The connection is made and the backend closes it without an answer,
+      // after more than the bound: the bound cuts nothing, and the read may have
+      // run, so it is not sent again.
+      const closing = rawBackend((c) => {
+        requests += 1;
+        setTimer(() => c.destroy(), closeAfterMs);
+      });
+      let closeAfterMs = BACKEND_CONNECT_BOUND_MS + 100;
+      await listen(closing, backendPort);
+      label = 'a listed GET, connection made and closed after the bound';
+      clearErrors();
+      attemptTimes.length = 0;
+      requests = 0;
+      onRetryTimer = failOnRetry(label);
+      let got = await answered(sendTo(port, ONCE, 'GET'), label);
+      assertUnavailable(got, label);
+      assertAttempts(attemptTimes, 1, label);
+      if (requests !== 1) fail(label + ': the backend must get it exactly once, got ' + requests);
+      if (got.ms < closeAfterMs - 10) fail(label + ': the bound must not cut a connection that was made, answered after ' + got.ms + 'ms');
+      if (warnLines.length !== 0) fail(label + ': must not be sent again: ' + JSON.stringify(warnLines));
+      assertOneErrorLine(label, /^proxy error GET \/v9\/made-up reused=false retry=false after=0ms not-repeated (socket hang up|read ECONNRESET)$/);
+
+      // The first connect is given up, the second connection is made and
+      // closed: sent again once after the connect that was not made, never
+      // after the connection that was.
+      label = 'a listed GET, first connect not made, second connection made and closed';
+      clearErrors();
+      attemptTimes.length = 0;
+      requests = 0;
+      closeAfterMs = 0;
+      stall.next = 1;
+      got = await answered(sendTo(port, ONCE, 'GET'), label);
+      onRetryTimer = waitForReal;
+      assertUnavailable(got, label);
+      assertAttempts(attemptTimes, 2, label);
+      if (requests !== 1) fail(label + ': the backend must get it exactly once, got ' + requests);
+      if (warnLines.length !== 1 || !GIVEN_UP_LINE.test(warnLines[0])) fail(label + ': one line for the attempt that was given up: ' + JSON.stringify(warnLines));
+      assertOneErrorLine(label, /^proxy error GET \/v9\/made-up reused=false retry=true after=0ms not-repeated (socket hang up|read ECONNRESET)$/);
+      assertNoneWaiting(label);
+      await closeRaw(closing);
+    }),
+  );
+
+  // A client that leaves ends the attempts: the bound of the attempt on its
+  // way is cleared at once, its socket is destroyed, no further attempt is
+  // made, also when a bound fires late, and nothing is logged.
+  add('connect bound: a client that leaves ends the attempts and their bound', () =>
+    withStall(async (stall) => {
+      // Holds the bound of an attempt instead of letting it run; the first
+      // `free` bounds fire at once.
+      const holdBounds = (free) => {
+        const held = { giveUp: null, timer: null, isCleared: false, set: 0 };
+        onConnectTimer = (giveUp, ms) => {
+          held.set += 1;
+          if (held.set <= free) return setTimer(giveUp, 1);
+          held.giveUp = giveUp;
+          held.timer = setTimer(() => {}, 600000);
+          return held.timer;
+        };
+        global.clearTimeout = (timer) => {
+          if (timer !== undefined && timer === held.timer) held.isCleared = true;
+          return clearTimer(timer);
+        };
+        return held;
+      };
+      stall.next = Infinity;
+      for (const [event, emit] of [
+        ['close', (q, r) => r.emit('close')],
+        ['aborted', (q) => q.emit('aborted')],
+      ]) {
+        const label = 'client gone (' + event + ') while the first connect is on its way';
+        clearErrors();
+        attemptTimes.length = 0;
+        stall.sockets.length = 0;
+        onRetryTimer = failOnRetry(label);
+        const held = holdBounds(0);
+        const { req, res } = fakeExchange();
+        proxy(req, res);
+        if (!(await waitFor(() => held.timer !== null))) fail(label + ': the connect of the attempt must have a bound');
+        emit(req, res);
+        if (!held.isCleared) fail(label + ': a client that left must clear the bound at once');
+        if (!(await waitFor(() => stall.sockets.length === 1 && stall.sockets[0].destroyed))) fail(label + ': the socket of the attempt must be destroyed');
+        // A bound that fires all the same finds its attempt ended.
+        held.giveUp();
+        await sleep(50);
+        assertAttempts(attemptTimes, 1, label);
+        if (hasForwardListener(stall.sockets[0])) fail(label + ': the socket keeps a listener of the forward');
+        if (warnLines.length !== 0 || errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify([...warnLines, ...errorLines]));
+        assertNoneWaiting(label);
+        clearTimer(held.timer);
+      }
+
+      // The first attempt was given up, the second one is on its way.
+      const label = 'client leaves while the second connect is on its way';
+      clearErrors();
+      attemptTimes.length = 0;
+      stall.sockets.length = 0;
+      onRetryTimer = failOnRetry(label);
+      const held = holdBounds(1);
+      await sendAndLeave(port, waitFor(() => held.timer !== null));
+      if (held.timer === null) fail(label + ': the second attempt must have a bound');
+      if (!(await waitFor(() => held.isCleared))) fail(label + ': a client that left must clear the bound');
+      if (!(await waitFor(() => stall.sockets.length === 2 && stall.sockets.every((socket) => socket.destroyed)))) fail(label + ': both sockets must be destroyed');
+      await sleep(100);
+      assertAttempts(attemptTimes, 2, label);
+      if (errorLines.length !== 0) fail(label + ': must not log an error: ' + JSON.stringify(errorLines));
+      if (warnLines.length !== 1 || !GIVEN_UP_LINE.test(warnLines[0])) fail(label + ': one line for the attempt that was given up: ' + JSON.stringify(warnLines));
+      const record = await takeRecord(label);
+      if (record.row !== '200 ANY /* aborted') fail(label + ': it did not wait, its record names ' + record.row);
+      assertNoneWaiting(label);
+      clearTimer(held.timer);
+    }),
+  );
+
+  // The bound is set only on a socket that still connects, for a read without
+  // a body: a kept connection gets none, and a request with a body keeps the
+  // connect of the operating system and is never sent a second time.
+  add('connect bound: none on a kept connection and none for a request with a body', () =>
+    withStall(async (stall) => {
+      const bounds = watchBounds();
+      const idle = () => Object.values(http.globalAgent.freeSockets).flat();
+      const kept = rawBackend((c) => c.write(KEPT_ANSWER));
+      await listen(kept, backendPort);
+      let label = 'a GET on a new connection, then one on the kept connection';
+      onRetryTimer = failOnRetry(label);
+      let got = await send(port, 'GET');
+      if (got.status !== 200) fail(label + ': first answer ' + got.status);
+      if (bounds.armed.length !== 1 || !bounds.cleared.has(bounds.armed[0])) fail(label + ': the new connection gets one bound, cleared: set ' + bounds.armed.length);
+      if (attemptOptions[0].autoSelectFamilyAttemptTimeout !== BACKEND_CONNECT_ADDRESS_MS) {
+        fail(label + ': an attempt with a bound waits ' + BACKEND_CONNECT_ADDRESS_MS + ' ms for one address of a name, got ' + attemptOptions[0].autoSelectFamilyAttemptTimeout);
+      }
+      if (!(await waitFor(() => idle().length === 1))) fail(label + ': the connection must be kept');
+      got = await send(port, 'GET');
+      if (got.status !== 200 || kept.sockets.length !== 1) fail(label + ': the second GET must use the kept connection, status ' + got.status + ', connections ' + kept.sockets.length);
+      if (bounds.armed.length !== 1) fail(label + ': a kept connection gets no bound, set ' + (bounds.armed.length - 1));
+      await closeRaw(kept);
+      http.globalAgent.destroy();
+
+      label = 'a POST with a body whose connect stalls';
+      clearErrors();
+      attemptTimes.length = 0;
+      attemptOptions.length = 0;
+      stall.sockets.length = 0;
+      stall.next = 1;
+      const client = http.request({ hostname: '127.0.0.1', port, path: '/v1/other', method: 'POST', headers: { 'content-type': 'application/json' }, agent: false });
+      client.on('error', () => {});
+      client.on('response', () => fail(label + ': must not be answered while its connect stalls'));
+      client.end('{}');
+      if (!(await waitFor(() => stall.sockets.length === 1))) fail(label + ': the attempt must open its connection');
+      await sleep(BACKEND_CONNECT_BOUND_MS + 100);
+      if (bounds.armed.length !== 1) fail(label + ': a request with a body gets no bound on its connect');
+      if (!stall.sockets[0].connecting || stall.sockets[0].destroyed) fail(label + ': its connect must go on after the bound');
+      assertAttempts(attemptTimes, 1, label);
+      if (attemptOptions[0].autoSelectFamilyAttemptTimeout !== undefined) fail(label + ': its attempt keeps the wait of Node for an address');
+      client.destroy();
+      if (!(await waitFor(() => stall.sockets[0].destroyed))) fail(label + ': a client that left must end the attempt');
+      await sleep(50);
+      assertAttempts(attemptTimes, 1, label);
+      if (warnLines.length !== 0 || errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify([...warnLines, ...errorLines]));
+    }),
+  );
+
+  // A name with two addresses, the first of which does not answer: Node moves
+  // on to the second one after BACKEND_CONNECT_ADDRESS_MS, inside the bound, so
+  // the one attempt is answered and not given up. The name is made up; its two
+  // addresses are local ones, a listener whose connect stalls and the backend
+  // on the same port.
+  add('connect bound: the second address of a name is tried within the bound', () =>
+    withStall(
+      async (stall) => {
+        const label = 'a name with two addresses, the first one silent';
+        const name = 'two-addresses.test';
+        const found = [
+          { address: '127.0.0.2', family: 4 },
+          { address: '127.0.0.1', family: 4 },
+        ];
+        const lookup = dns.lookup;
+        dns.lookup = (host, options, done) => {
+          if (host !== name) return lookup(host, options, done);
+          return process.nextTick(() => (options.all ? done(null, found) : done(null, found[0].address, found[0].family)));
+        };
+        const backendUrl = config.backendUrl;
+        config.backendUrl = 'http://' + name + ':' + backendPort;
+        let requests = 0;
+        const back = http.createServer((req, res) => {
+          requests += 1;
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end('{"second":true}');
+        });
+        await listen(back, backendPort);
+        const bounds = watchBounds();
+        try {
+          onRetryTimer = failOnRetry(label);
+          const got = await answered(sendTo(port, ONCE, 'GET'), label);
+          if (got.status !== 200 || got.body !== '{"second":true}') fail(label + ': must be answered by the second address, status ' + got.status + ' ' + got.body);
+          assertAttempts(attemptTimes, 1, label);
+          if (requests !== 1) fail(label + ': the backend must get it exactly once, got ' + requests);
+          if (bounds.armed.length !== 1 || !bounds.cleared.has(bounds.armed[0])) fail(label + ': one bound, cleared when the connection is made: set ' + bounds.armed.length);
+          if (got.ms < BACKEND_CONNECT_ADDRESS_MS - 10) fail(label + ': answered before the first address was given up, after ' + got.ms + 'ms');
+          if (warnLines.length !== 0 || errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify([...warnLines, ...errorLines]));
+          if (stall.sockets.length !== 1) fail(label + ': one socket for both addresses, opened ' + stall.sockets.length);
+        } finally {
+          dns.lookup = lookup;
+          config.backendUrl = backendUrl;
+          await close(back);
+        }
+      },
+      '127.0.0.2',
+      backendPort,
+    ),
+  );
+
   if (process.argv[2] === '--cases') {
     process.stdout.write(cases.map(([name]) => name).join('\n') + '\n');
     process.exit(0);
@@ -1941,8 +2482,10 @@ support.loadFrontApi().then(async (s)=>{
     http.globalAgent.destroy();
     clearErrors();
     attemptTimes.length = 0;
+    attemptOptions.length = 0;
     failures.length = 0;
     onRetryTimer = waitForReal;
+    onConnectTimer = waitForReal;
     await run();
   }
 

@@ -55,6 +55,14 @@ Until 2026-12-30 the bound was 100 ms for every call and statement; the owner's 
    wait beyond that maximum, and the row then names it. `ANY /*` keeps the default maximum: a forwarded request that did
    not wait this way, also one sent again at once on a new connection or refused for want of a place to wait, is judged
    under `ANY /*` and named there when it is over the default.
+   The forward bounds one part of its own share, the connect of an attempt of such a bodyless read (rule of 2027-01-02;
+   README, "Retry during an outage of the backend"): an attempt whose connection is not made within
+   `BACKEND_CONNECT_BOUND_MS` (200 ms) is given up and sent at once on another new connection, and after
+   `BACKEND_CONNECT_ATTEMPTS` (2) such attempts in a row the request waits as above. This is no deadline of the
+   request: a connection that was made is never cut. It keeps a lost first packet of a connection, which the operating
+   system sends again only a second later, from taking a request over its maximum: a request that does not wait spends
+   at most 400 ms of the 500 ms of `ANY /*` on connects that were given up, and the last attempt of a request that
+   waited at most 200 ms of the 500 ms the maximum of `WAITED /*` holds for it. Neither maximum changes.
 4. No endpoint is exempt. One that waits on purpose for an event has a row of its own whose maximum covers its
    documented wait (its timeout) and whose reason names that nature; every single wait is logged with its duration. This
    process answers no such endpoint itself today; the one wait of a forwarded request is the row `WAITED /*` of item 3.

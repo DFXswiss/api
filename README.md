@@ -87,7 +87,9 @@ response times (below) alone judges it.
 A forwarded GET, HEAD or OPTIONS without a body that gets no first answer byte, because the connection to `BACKEND_URL`
 fails, is sent again with a short backoff (100, 200, 400, 800 ms, then every second) until the backend answers or the
 window of `BACKEND_RETRY_WINDOW_MS` ends; then the client gets the usual `503` `backend-api unavailable`. A request
-with a body, an answer of the backend (also a 5xx) and an answer that began are never sent again.
+with a body, an answer of the backend (also a 5xx) and an answer that began are never sent again. An attempt whose
+connect is not made within 200 ms counts as a failed connection and is first sent again at once (A connect that is
+not made, below).
 
 **The window is counted from the start of the outage**, not from the arrival of each request (rule of 2027-01-02):
 
@@ -115,6 +117,32 @@ with a body, an answer of the backend (also a 5xx) and an answer that began are 
   one. A kept connection that the backend closed while it was idle fails the next request on it, without any outage;
   every other read is then sent again at once on a new connection, which a listed one must not be. On a connection of
   its own it is answered as before. The price is one connect per listed request, measured under Response times.
+
+**A connect that is not made** (rule of 2027-01-02). When the first packet of a new connection is lost, the operating
+system sends it again only a second later, so an attempt whose connect stalls would hold a read for seconds although
+the backend is up. The forward bounds the connect of every attempt of a GET, HEAD or OPTIONS without a body:
+
+- An attempt whose connection is not made within `BACKEND_CONNECT_BOUND_MS` (200 ms, a constant of
+  `src/forward/backend-forward.service.ts`, where its measured derivation stands; no environment value, no switch) is
+  given up and the request is sent at once on another new connection. Its line is
+  `proxy warn: connect not made in time, sent again on a new connection <method> <area> 200ms`.
+- No connection was made, and a request is written only once its socket is connected, so the backend got nothing. This
+  is safe for every such request, also for a GET or HEAD of the list `BACKEND_NO_REPEAT_PATHS`. The socket of the
+  attempt is destroyed, so a connect that comes late is never used.
+- The bound holds for the connect only, which includes the lookup of the backend's name. A connection that was made
+  is never cut by it, however long the answer takes; the forward still has no deadline.
+- Two attempts in a row may be given up this way (`BACKEND_CONNECT_ATTEMPTS`): the first one and the one sent at once.
+  One lost first packet is chance; two in a row on two connections are a backend that cannot be reached. After them
+  the request waits with the backoff like after every other failed connect, inside the same window, and an attempt of
+  a request that waits already is not sent again at once. The last attempt of a window may take one bound more.
+- The attempt sent at once is no wait: such a request stays under the row `ANY /*`. A request that cannot wait
+  (the window is over or `0`, or no place to wait is free) gets the `503` after its two attempts, so after at most
+  400 ms of the 500 ms of that row.
+- A name with several addresses: Node tries them one after the other and waits 250 ms for each by default, more than
+  the bound. An attempt with a bound waits 100 ms for an address instead (`BACKEND_CONNECT_ADDRESS_MS`), so a second
+  address is tried before the attempt is given up; a third one is not reached within the bound.
+- A request with a body keeps the connect of the operating system and is never sent a second time, as before: its
+  body is piped into the first attempt as it arrives, so a second attempt could not be shown to carry all of it.
 
 The list is deployment configuration, not code: this repository names no route of the upstream HTTP backend.
 `BACKEND_NO_REPEAT_PATHS` is one environment value, read and checked at the start:
@@ -157,7 +185,7 @@ here. Measured by the script, these two hold only the route and the forwarding, 
 forwarded to `BACKEND_URL` that waited for the backend (a connection failed before a first answer byte and the request was
 asked again, `BACKEND_RETRY_WINDOW_MS`) is recorded under a third row, `WAITED /*`, whose maximum covers the default of
 that window; what the request did gives it that row, not its path, and `ANY /*` keeps the default for every other
-forwarded request. A GET or HEAD that counts as listed in `BACKEND_NO_REPEAT_PATHS` takes a connection of its own to the
+forwarded request, also for one whose connect was given up and that was sent again at once (`BACKEND_CONNECT_BOUND_MS`). A GET or HEAD that counts as listed in `BACKEND_NO_REPEAT_PATHS` takes a connection of its own to the
 backend (Retry during an outage of the backend). Measured on 2027-01-02 against a local upstream that answers at once,
 1200 requests each way in turns, that added 0.02 ms to the median of a forwarded GET (0.034 ms on a kept connection,
 0.056 ms on a new one) and at most 0.15 ms to its 95th percentile; over a network it is one TCP connect to the backend

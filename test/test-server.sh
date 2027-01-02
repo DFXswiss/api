@@ -145,6 +145,31 @@ awk '/^        const onConnect = \(\): void => \{$/ { inside = 1; next } inside 
 awk '/^      p.on\(.socket., \(socket\) => \{$/,/^      \}\);$/' "$forward_ts" | awk '/^        if \(isConnected\) return;$/ { early = NR } /^        socket.once\(.connect., onConnect\);$/ { if (early && NR > early) found = 1 } END { exit !found }' || fail "proxy_cancel_retry: a kept connection, which is connected already, must get no listener for its connect"
 grep -Fq "sent.once('close', () => socket.removeListener('connect', onConnect));" "$forward_ts" || fail "proxy_cancel_retry: an attempt that ends before its connect must leave no listener on its socket"
 [ "$(awk '/^  proxy\(/,/^  }$/' "$forward_ts" | grep -Ec 'socket\.(on|once|addListener|prependListener|prependOnceListener|setTimeout)\(')" = "1" ] || fail "proxy_cancel_retry: the forward sets one listener on a connection of the backend, the one for its connect, and no timer"
+# The bound on the connect of a bodyless read: one constant, set only on a
+# socket that still connects, cleared when the connection is made, when the
+# attempt ends and when the client goes away. An attempt that was given up is
+# sent again at once on a new connection, a limited number of times in a row
+# and never while the request waits already.
+grep -Fxq 'export const BACKEND_CONNECT_BOUND_MS = 200;' "$forward_ts" || fail "proxy_cancel_retry: the bound on the connect must be the one constant BACKEND_CONNECT_BOUND_MS of 200 ms"
+grep -Fxq 'export const BACKEND_CONNECT_ATTEMPTS = 2;' "$forward_ts" || fail "proxy_cancel_retry: two attempts in a row may be given up at their connect before the request waits"
+grep -Fxq 'export const BACKEND_CONNECT_ADDRESS_MS = BACKEND_CONNECT_BOUND_MS / 2;' "$forward_ts" || fail "proxy_cancel_retry: an attempt with a bound waits half the bound for one address of a name"
+if grep -rEq 'process\.env\.[A-Z_]*CONNECT' "$src"; then
+  fail "proxy_cancel_retry: the bound on the connect has no environment value"
+fi
+grep -Fq '...(isRetryable ? { autoSelectFamilyAttemptTimeout: BACKEND_CONNECT_ADDRESS_MS } : {}),' "$forward_ts" || fail "proxy_cancel_retry: only a bodyless read tries a second address within the bound"
+awk '/^        const giveUpConnect = \(\): void => \{$/ { inside = 1; next } inside && /^        \};$/ { exit } inside && /^          sent.destroy\(connectBoundError\(\)\);$/ { found = 1 } END { exit !found }' "$forward_ts" || fail "proxy_cancel_retry: an attempt that is given up at its connect must be destroyed, so a late connect is never used"
+grep -Fq 'const boundTimer = isRetryable ? setTimeout(giveUpConnect, BACKEND_CONNECT_BOUND_MS) : undefined;' "$forward_ts" || fail "proxy_cancel_retry: only a bodyless read gets the bound on its connect"
+awk '/^      p.on\(.socket., \(socket\) => \{$/,/^      \}\);$/' "$forward_ts" | awk '/^        if \(isConnected\) return;$/ { early = NR } /setTimeout\(giveUpConnect, / { if (early && NR > early) found = 1 } END { exit !found }' || fail "proxy_cancel_retry: a connection that is made already must get no bound"
+[ "$(grep -Fc 'setTimeout(giveUpConnect, ' "$forward_ts")" = "1" ] || fail "proxy_cancel_retry: the bound is set at one place, on a socket that still connects"
+grep -Fq 'boundTimer?.unref();' "$forward_ts" || fail "proxy_cancel_retry: a bound on a connect must not keep the process alive"
+awk '/^        const onConnect = \(\): void => \{$/ { inside = 1; next } inside && /^        \};$/ { exit } inside && /^          clearTimeout\(boundTimer\);$/ { found = 1 } END { exit !found }' "$forward_ts" || fail "proxy_cancel_retry: the bound must be cleared when the connection is made, so a made connection is never cut"
+grep -Fq "sent.once('close', () => clearTimeout(boundTimer));" "$forward_ts" || fail "proxy_cancel_retry: an attempt that ends must clear the bound on its connect"
+for handler in "res.on('close', () => {" "req.on('aborted', () => {"; do
+  awk -v h="$handler" 'index($0, h) { inside = 1; next } inside && /^    }\);$/ { exit } inside && /^      clearTimeout\(connectTimer\);$/ { found = 1 } END { exit !found }' "$forward_ts" \
+    || fail "proxy_cancel_retry: a client that goes away must clear the bound on the connect ($handler ... clearTimeout(connectTimer))"
+done
+grep -Fq 'if (err.code === CONNECT_BOUND_CODE && isAskedAgain && !isWaiting && connectsGivenUp < BACKEND_CONNECT_ATTEMPTS) {' "$forward_ts" || fail "proxy_cancel_retry: only an attempt given up at its connect is sent again at once, not a request that waits and not more than BACKEND_CONNECT_ATTEMPTS in a row"
+grep -Fq 'BACKEND_CONNECT_BOUND_MS' "$repo_root/README.md" || fail "proxy_cancel_retry: README must describe the bound on the connect"
 grep -Fxq "export const NO_REPEAT_PATHS_ENV = 'BACKEND_NO_REPEAT_PATHS';" "$no_repeat_ts" || fail "proxy_cancel_retry: the list is the one environment value BACKEND_NO_REPEAT_PATHS"
 [ "$(grep -rhoE 'process\.env\.BACKEND_NO_REPEAT[A-Z_]*' "$src" | sort -u)" = "process.env.BACKEND_NO_REPEAT_PATHS" ] || fail "proxy_cancel_retry: the list is read from BACKEND_NO_REPEAT_PATHS and from no other value"
 grep -Fq 'noRepeatPaths: parseNoRepeatPaths(process.env.BACKEND_NO_REPEAT_PATHS),' "$config_ts" || fail "proxy_cancel_retry: the list must be read with the other settings"
@@ -186,7 +211,14 @@ for pinned in \
   "'outage window: after an answer the whole window is back'" \
   "'outage window: two outages one after the other'" \
   "'outage window: a hang up while other requests are answered starts no lasting outage'" \
-  "'outage window: a request waits no longer than the window from its arrival'"; do
+  "'outage window: a request waits no longer than the window from its arrival'" \
+  "'connect bound: a connect that is not made is given up and the read sent again at once'" \
+  "'connect bound: a connect that is never made ends in the wait and the 503 of the window'" \
+  "'connect bound: a connection that was made is not cut, however long the answer takes'" \
+  "'connect bound: a request that must not run twice reaches the backend exactly once'" \
+  "'connect bound: a client that leaves ends the attempts and their bound'" \
+  "'connect bound: none on a kept connection and none for a request with a body'" \
+  "'connect bound: the second address of a name is tried within the bound'"; do
   grep -Fq "add($pinned," "$retry_test_js" || fail "proxy_cancel_retry: pin missing ($pinned)"
 done
 grep -Fq 'if (isAskedAgain && isConnectionFailure(err) && remainingMs > 0 && !isLastAttempt && canWait()) {' "$forward_ts" || fail "proxy_cancel_retry: every connection failure is retried inside the window, and only while a place to wait is free"

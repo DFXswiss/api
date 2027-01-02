@@ -22,9 +22,59 @@ const RETRYABLE_METHODS = ['GET', 'HEAD', 'OPTIONS'];
 // within one second for the backend that is back. A request beyond the bound
 // gets the 503 at once.
 export const BACKEND_RETRY_MAX_WAITING = 100;
+// How long an attempt of a GET, HEAD or OPTIONS without a body may take to make
+// its connection to the backend (the name lookup and the connect; rule of
+// 2027-01-02). When the first packet of a new connection is lost, the operating
+// system sends it again only 1 s later, and then 3, 7 and 15 s after the first
+// one, so an attempt whose connect stalls would hold a read for seconds
+// although the backend is up. Such an attempt is given up after this bound and sent at once on another
+// new connection.
+// The bound is one constant, with no environment value and no switch. Its
+// derivation, measured on 2027-01-02 in a test VM with one core, on Node
+// 24.24.0, against a local listener:
+// - 5000 connects one after the other: median 0.02 ms, 99th percentile 0.2 ms,
+//   the slowest 4.2 ms;
+// - 300 connects while the process itself was busy for 20 of every 25 ms: the
+//   slowest 23 ms;
+// - a connect whose first packet the listener dropped (its backlog was full):
+//   1027 to 1039 ms in three rounds, and 1063 ms for those of 100 connects at
+//   the same time that met a full backlog (the others: median 1.4 ms).
+// So a connect that is made takes milliseconds, and one that lost its first
+// packet takes a second or more; nothing was measured in between. 200 ms is
+// about 50 times the slowest connect that was made, 9 times the slowest one of
+// a busy process, and a fifth of the second the operating system waits. It also
+// leaves room under the default maximum of a forwarded request: the
+// BACKEND_CONNECT_ATTEMPTS bounds of a request that does not wait are 400 ms of
+// the 500 ms of the row `ANY /*` (docs/response-time-rule.md, item 3). Over a
+// network a connect takes one round trip more than here, which is not measured
+// here; a connect slower than the bound costs one more connect, never a request
+// that ran twice.
+// It holds for the connect only. A connection that was made is never cut by
+// it, however long the answer takes: the forward path has no deadline.
+export const BACKEND_CONNECT_BOUND_MS = 200;
+// A name with several addresses: Node tries them one after the other and
+// waits 250 ms for each by default, which is more than the bound. An attempt
+// with a bound waits half the bound for an address instead, so a second
+// address is still tried before the attempt is given up. A name with one
+// address, or an address itself, is not concerned.
+export const BACKEND_CONNECT_ADDRESS_MS = BACKEND_CONNECT_BOUND_MS / 2;
+// How many attempts in a row may be given up at their connect before the
+// request waits for the backend like after every other failed connection: the
+// first one and one more, sent at once. One lost first packet is chance. Two in
+// a row on two connections are a backend that cannot be reached, which is what
+// the wait during an outage is for. A third attempt at once would also take
+// the request past the default maximum before it is answered.
+export const BACKEND_CONNECT_ATTEMPTS = 2;
+// The code of the error that gives up an attempt at its connect. It counts as
+// a failure of the connection (isConnectionFailure).
+export const CONNECT_BOUND_CODE = 'ECONNECTBOUND';
 // Node's own connect timeout over several addresses; every other `ERR_` code
 // is an error of this process.
 const CONNECT_TIMEOUT_CODE = 'ERR_SOCKET_CONNECTION_TIMEOUT';
+
+function connectBoundError(): NodeJS.ErrnoException {
+  return Object.assign(new Error(`connect not made within ${BACKEND_CONNECT_BOUND_MS}ms`), { code: CONNECT_BOUND_CODE });
+}
 
 // Whether the connection to the backend itself failed: it was refused, reset,
 // timed out, its host or network cannot be reached, or its name does not
@@ -93,9 +143,26 @@ export function answerBackendUnavailable(res: http.ServerResponse): void {
 // next request on it without any outage, and that request could not be sent
 // again. On a connection of its own it is answered like before, at the cost of
 // one connect per request.
+// An attempt of a bodyless GET, HEAD or OPTIONS whose connection is not made
+// within BACKEND_CONNECT_BOUND_MS is given up: its socket is destroyed, so a
+// connect that comes late is never used, and the request is sent at once on
+// another new connection. No connection was made and Node writes a request only
+// once its socket is connected, so the backend got nothing: this is safe for
+// every such request, also for one that must not run twice. After
+// BACKEND_CONNECT_ATTEMPTS attempts given up in a row the request waits like
+// after every other failed connect, and a request that waits already follows
+// the backoff alone. The bound holds while the socket connects and for nothing
+// else: its timer is cleared when the connection is made, when the attempt ends
+// and when the client goes away.
+// A request with a body keeps the connect of the operating system. Its body is
+// piped into the first attempt as it arrives, so after a given-up connect a
+// second attempt could be sent only if no byte of the body had been taken from
+// the client yet, which the pipe does not show. It is never sent a second time,
+// as before.
 // A request waits once it has a retry pending. Only such a request is judged
 // under the row of the wait (WAITED_BACKEND of src/request-time/request-time.ts);
-// the resend at once on a new connection is no wait.
+// the resend at once on a new connection, after a kept connection that closed
+// or a connect that was given up, is no wait.
 @Injectable()
 export class BackendForwardService {
   // The requests that wait for the backend now (BACKEND_RETRY_MAX_WAITING).
@@ -118,6 +185,7 @@ export class BackendForwardService {
       answerBackendUnavailable(res);
       return;
     }
+    const isRetryable = isRetryableForward(req);
     const opts = {
       hostname: target.hostname,
       port: backendPortFor(target),
@@ -126,8 +194,10 @@ export class BackendForwardService {
       path: req.url as string,
       method: req.method,
       headers: forwardHeaders(req, target.host),
+      // An attempt with a bound on its connect tries a second address of the
+      // backend's name within that bound (BACKEND_CONNECT_ADDRESS_MS).
+      ...(isRetryable ? { autoSelectFamilyAttemptTimeout: BACKEND_CONNECT_ADDRESS_MS } : {}),
     };
-    const isRetryable = isRetryableForward(req);
     const isRunOnce = isNotRepeated(this.config.noRepeatPaths, req.method, opts.path);
     // A read that must not run twice never goes out on a kept connection, which
     // may be closed already: it could not be sent again after that.
@@ -139,6 +209,10 @@ export class BackendForwardService {
     let isRetry = false;
     let isLastAttempt = false;
     let retryTimer: NodeJS.Timeout | undefined;
+    // The bound on the connect of the attempt on its way, and how many attempts
+    // in a row were given up at it.
+    let connectTimer: NodeJS.Timeout | undefined;
+    let connectsGivenUp = 0;
     // Set before p.destroy() cuts the upstream request for a client that went
     // away, so the "socket hang up" it then reports is not logged as an error.
     let isClientGone = false;
@@ -215,12 +289,25 @@ export class BackendForwardService {
         // A kept connection is connected already: a listener for its connect
         // would never run and would stay on it, one more with every request.
         if (isConnected) return;
+        // A bodyless read whose connection is not made within the bound is
+        // given up: the destroyed socket never connects, and nothing was
+        // written on it. A request with a body gets no bound.
+        const giveUpConnect = (): void => {
+          sent.destroy(connectBoundError());
+        };
+        const boundTimer = isRetryable ? setTimeout(giveUpConnect, BACKEND_CONNECT_BOUND_MS) : undefined;
+        boundTimer?.unref();
+        connectTimer = boundTimer;
         const onConnect = (): void => {
           isConnected = true;
+          // A connection that was made is never cut by the bound.
+          clearTimeout(boundTimer);
         };
         socket.once('connect', onConnect);
-        // An attempt that ends before its connect leaves no listener behind.
+        // An attempt that ends before its connect leaves no listener and no
+        // timer behind.
         sent.once('close', () => socket.removeListener('connect', onConnect));
+        sent.once('close', () => clearTimeout(boundTimer));
       });
       p.on('error', (err: NodeJS.ErrnoException) => {
         // A failed connection of the backend may be the start of an outage. Not
@@ -242,6 +329,18 @@ export class BackendForwardService {
         // on a new connection.
         if (sent.reusedSocket && !isRetry && isAskedAgain) {
           console.warn('proxy warn: reused connection closed, sent again', req.method, route, err.message);
+          isRetry = true;
+          sendAgain(true);
+          return;
+        }
+        // An attempt that was given up at its connect made no connection, so
+        // the backend got nothing: the request is sent again at once on another
+        // new connection, also one that must not run twice. Not a request that
+        // waits already, and not after BACKEND_CONNECT_ATTEMPTS such attempts
+        // in a row: then it waits like after every other failed connect.
+        if (err.code === CONNECT_BOUND_CODE) connectsGivenUp += 1;
+        if (err.code === CONNECT_BOUND_CODE && isAskedAgain && !isWaiting && connectsGivenUp < BACKEND_CONNECT_ATTEMPTS) {
+          console.warn('proxy warn: connect not made in time, sent again on a new connection', req.method, route, `${BACKEND_CONNECT_BOUND_MS}ms`);
           isRetry = true;
           sendAgain(true);
           return;
@@ -293,6 +392,7 @@ export class BackendForwardService {
       // A response closed before it ended: the client went away.
       if (!res.writableEnded) isClientGone = true;
       clearTimeout(retryTimer);
+      clearTimeout(connectTimer);
       endWait();
       p.destroy();
     });
@@ -301,6 +401,7 @@ export class BackendForwardService {
     req.on('aborted', () => {
       isClientGone = true;
       clearTimeout(retryTimer);
+      clearTimeout(connectTimer);
       endWait();
       p.destroy();
     });
