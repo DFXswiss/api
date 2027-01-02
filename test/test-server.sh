@@ -126,7 +126,26 @@ grep -Fq "console.warn('proxy warn: waited for the backend', req.method, route, 
 grep -Fq "'a request that waited for the backend has a row of its own'" "$retry_test_js" || fail "proxy_cancel_retry: pin missing (the row of a request that waited)"
 grep -Fq 'orFallback(process.env.BACKEND_RETRY_WINDOW_MS, DEFAULT_BACKEND_RETRY_WINDOW_MS)' "$config_ts" || fail "proxy_cancel_retry: retry window default missing"
 grep -Fq "const RETRYABLE_METHODS = ['GET', 'HEAD', 'OPTIONS'];" "$forward_ts" || fail "proxy_cancel_retry: only GET/HEAD/OPTIONS may be retried"
-grep -Fq 'const isAskedAgain = isRetryable && answerBytes() === 0 && !isClientGone && canWrite(res);' "$forward_ts" || fail "proxy_cancel_retry: only a bodyless read without an answer byte, whose client is still there, may be sent again"
+grep -Fq 'const isAskedAgain = isRetryable && !isHeldBack && answerBytes() === 0 && !isClientGone && canWrite(res);' "$forward_ts" || fail "proxy_cancel_retry: only a bodyless read without an answer byte, whose client is still there and which is not held back, may be sent again"
+# A request that must not run twice is held back once the connection of its
+# attempt was made; what tells that is the socket, not the error code. The
+# list is static, in one file, which names where it was read from and what
+# replaces it later.
+never_repeated_ts="$src/forward/never-repeated.ts"
+[ -f "$never_repeated_ts" ] || fail "proxy_cancel_retry: missing $never_repeated_ts"
+grep -Fq 'const isRunOnce = isNeverRepeated(req.method, opts.path);' "$forward_ts" || fail "proxy_cancel_retry: the forward must ask the list with the method and the target it sends"
+grep -Fq 'const isHeldBack = isRunOnce && isConnected;' "$forward_ts" || fail "proxy_cancel_retry: a request that must not run twice is held back only once its connection was made"
+grep -Fq 'isConnected = !socket.connecting;' "$forward_ts" || fail "proxy_cancel_retry: a kept connection that is used again counts as made"
+awk '/^        socket.once\(.connect., \(\) => \{$/ { inside = 1; next } inside && /^        \}\);$/ { exit } inside && /^          isConnected = true;$/ { found = 1 } END { exit !found }' "$forward_ts" || fail "proxy_cancel_retry: a new connection counts as made from the connect event of its socket"
+[ "$(grep -rlF 'NEVER_REPEATED_PATHS' "$src" | wc -l)" -eq 1 ] || fail "proxy_cancel_retry: the list of the requests that must not run twice stands in one file"
+[ "$(grep -rF 'isNeverRepeated(' "$src" | grep -vc '^[^:]*never-repeated\.ts:')" -eq 1 ] || fail "proxy_cancel_retry: only the forward to the backend asks the list, once"
+grep -Fq 'at its commit 298a725' "$never_repeated_ts" || fail "proxy_cancel_retry: the list must name the commit of the backend it was read from"
+grep -Fq 'OpenAPI document' "$never_repeated_ts" || fail "proxy_cancel_retry: the list must name the marker in the OpenAPI document as later work"
+grep -Fq "if (method !== 'GET' && method !== 'HEAD') return false;" "$never_repeated_ts" || fail "proxy_cancel_retry: a HEAD counts as a GET, and an OPTIONS is never listed"
+grep -Fq 'if (segments === null) return true;' "$never_repeated_ts" || fail "proxy_cancel_retry: a path that cannot be read safely counts as listed"
+for pinned in "'the list of the requests that must not run twice'" "'a request that must not run twice is sent once: connection made and closed'" "'a request that must not run twice is asked again while its connect fails'" "'a request that must not run twice is not sent again over a reused connection'"; do
+  grep -Fq "add($pinned," "$retry_test_js" || fail "proxy_cancel_retry: pin missing ($pinned)"
+done
 grep -Fq 'if (isAskedAgain && isConnectionFailure(err) && remainingMs > 0 && !isLastAttempt && canWait()) {' "$forward_ts" || fail "proxy_cancel_retry: every connection failure is retried inside the window, and only while a place to wait is free"
 grep -Fq "return code !== '' && !code.startsWith('ERR_') && !code.startsWith('HPE_');" "$forward_ts" || fail "proxy_cancel_retry: an error of this process and bytes that are no answer are no connection failure"
 grep -Fxq 'export const BACKEND_RETRY_MAX_WAITING = 100;' "$forward_ts" || fail "proxy_cancel_retry: at most 100 requests may wait for the backend"

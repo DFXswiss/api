@@ -9,6 +9,7 @@ import { connectionOptions } from '../http/connection-headers';
 import { containSend, discardRestAfterAnswer } from '../http/forward-send';
 import { forwardHeaders } from '../http/request-target';
 import { answerHeaders, canWrite, endFailedForward, onUpstreamBreak } from '../http/response';
+import { isNeverRepeated } from './never-repeated';
 
 const BACKEND_RETRY_FIRST_DELAY_MS = 100;
 const BACKEND_RETRY_MAX_DELAY_MS = 1000;
@@ -75,6 +76,27 @@ export function answerBackendUnavailable(res: http.ServerResponse): void {
 // until the backend answers or backendRetryWindowMs ends. An answer of the
 // backend, also a 5xx, a request with a body and an answer that began are never
 // asked again, and a client that goes away ends the wait.
+// Two failures are told apart by whether the socket of the attempt ever
+// connected (its `connect` event, or a kept connection that is used again),
+// not by the error code:
+// - The connect failed, so no connection was made and the backend got nothing:
+//   every bodyless GET, HEAD and OPTIONS is asked again.
+// - The connection was made and closed without an answer byte: the request may
+//   have run. It is asked again too, except a request that must not run twice
+//   (src/forward/never-repeated.ts), which gets the 503 at once and is never
+//   sent a second time, neither in the window nor at once on a new connection
+//   after a kept one closed.
+// Measured: on DEV, in the log of this process since 2027-01-01 00:00 UTC (its
+// last 400 lines of a failed forward), 364 were "socket hang up" and 36
+// "connect ECONNREFUSED", and no other code occurred. In a restart of the
+// backend on 2027-01-02 01:10 UTC the connection was refused first, then closed
+// 1 to 7 ms after the connect until the backend listened: there something in
+// front of the backend takes a connection and closes it without an answer while
+// no backend process is behind it. On Production, in the logs of 2026-12-30 to
+// 2027-01-01, only refused connections were seen (31 lines in four gaps). The
+// backend itself closes only its listener when it is told to stop and cuts the
+// requests in flight when it exits, so a request whose connection was made and
+// closed without an answer byte may have run.
 // A request waits once it has a retry pending. Only such a request is judged
 // under the row of the wait (WAITED_BACKEND of src/request-time/request-time.ts);
 // the resend at once on a new connection is no wait.
@@ -107,6 +129,7 @@ export class BackendForwardService {
       headers: forwardHeaders(req, target.host),
     };
     const isRetryable = isRetryableForward(req);
+    const isRunOnce = isNeverRepeated(req.method, opts.path);
     const route = logRoute(opts.path);
     const startedAt = Date.now();
     let attempt = 0;
@@ -151,6 +174,10 @@ export class BackendForwardService {
       // The bytes the backend sent on this attempt's connection since the
       // attempt got it: a reused connection has read those of earlier answers.
       let answerBytes = (): number => 0;
+      // Whether this attempt's connection was ever made: a kept connection that
+      // is used again was, a new one is once its socket connects. An attempt
+      // that fails before it has a socket made none.
+      let isConnected = false;
       p = http.request(isNewSocket ? { ...opts, agent: false } : opts, (up) => {
         endWait();
         const chunks: Buffer[] = [];
@@ -175,12 +202,19 @@ export class BackendForwardService {
       p.on('socket', (socket) => {
         const readBefore = socket.bytesRead;
         answerBytes = () => socket.bytesRead - readBefore;
+        isConnected = !socket.connecting;
+        socket.once('connect', () => {
+          isConnected = true;
+        });
       });
       p.on('error', (err: NodeJS.ErrnoException) => {
+        // A request that must not run twice may have run once its connection
+        // was made, so it is never sent again then.
+        const isHeldBack = isRunOnce && isConnected;
         // Only a bodyless GET/HEAD/OPTIONS is ever sent a second time, and only
         // while no byte of an answer came back, the client is still there and
         // nothing was written to it.
-        const isAskedAgain = isRetryable && answerBytes() === 0 && !isClientGone && canWrite(res);
+        const isAskedAgain = isRetryable && !isHeldBack && answerBytes() === 0 && !isClientGone && canWrite(res);
         // A keep-alive connection the upstream side closed while it was idle
         // fails the next request on it before any answer ("socket hang up",
         // ECONNRESET): a request without a body is sent once more, at once,
@@ -207,7 +241,8 @@ export class BackendForwardService {
           return;
         }
         endWait();
-        const detail = `reused=${sent.reusedSocket} retry=${isRetry} after=${Date.now() - startedAt}ms`;
+        const held = isHeldBack ? ' not-repeated' : '';
+        const detail = `reused=${sent.reusedSocket} retry=${isRetry} after=${Date.now() - startedAt}ms${held}`;
         if (!isClientGone) console.error('proxy error', req.method, route, detail, err.message);
         // Nothing is written to a client that went away.
         if (isClientGone || !canWrite(res)) return;
