@@ -9,7 +9,7 @@
 #   a path outside the allowlist is forwarded        unknown_forward
 #   a client that left logs no proxy error; a refused backend does  client_gone_quiet
 #   client cancel quiet; bodyless idempotent forward retried  proxy_cancel_retry
-#   a closed reused upstream connection: GET sent again, PUT not  stale_socket_retry
+#   a closed reused upstream connection: listed GET sent again, PUT not  stale_socket_retry
 #   wallet text/event-stream answers are streamed, not buffered  wallet_stream
 #   /v1/wallet is forwarded to WALLET_API_URL        wallet_forward
 #   a client that goes away closes the upstream request  unknown_forward, wallet_forward
@@ -98,7 +98,8 @@ grep -Fq 'attachRequestTimeout(req, this.config.requestTimeoutMs, () => {' "$ups
 grep -q 'unknown_forward' "$test_js" || fail "unknown_forward: pin missing"
 grep -Fq "if (!isClientGone) console.error('proxy error', req.method, route, detail, err.message);" "$forward_ts" || fail "client_gone_quiet: a proxy error must be logged only while the client is still there"
 grep -Fq "p = http.request(isNewSocket ? { ...opts, agent: false } : opts" "$forward_ts" || fail "stale_socket_retry: the retry must take a new connection"
-grep -Fq 'if (sent.reusedSocket && !isRetry && isUnanswered) {' "$forward_ts" || fail "stale_socket_retry: only a bodyless GET/HEAD/OPTIONS on a reused connection is sent again, once, whether its path is listed or not"
+grep -Fq 'if (sent.reusedSocket && !isRetry && isAskedAgain) {' "$forward_ts" || fail "stale_socket_retry: only a GET or HEAD of the list on a reused connection is sent again, once"
+grep -Fq "process.env.BACKEND_REPEATABLE_READS = '/v1/other/*';" "$test_js" || fail "stale_socket_retry: the case must list the paths it sends again"
 grep -q 'stale_socket_retry' "$test_js" || fail "stale_socket_retry: pin missing"
 grep -Fq 'export function streamWallet(' "$wallet_ts" || fail "wallet_stream: streaming of text/event-stream answers missing"
 grep -Fq "if (!up.complete) res.destroy();" "$wallet_ts" || fail "wallet_stream: an upstream that breaks off must close the client"
@@ -126,8 +127,30 @@ grep -Fq "console.warn('proxy warn: waited for the backend', req.method, route, 
 grep -Fq "'a request that waited for the backend has a row of its own'" "$retry_test_js" || fail "proxy_cancel_retry: pin missing (the row of a request that waited)"
 grep -Fq 'orFallback(process.env.BACKEND_RETRY_WINDOW_MS, DEFAULT_BACKEND_RETRY_WINDOW_MS)' "$config_ts" || fail "proxy_cancel_retry: retry window default missing"
 grep -Fq "const RETRYABLE_METHODS = ['GET', 'HEAD', 'OPTIONS'];" "$forward_ts" || fail "proxy_cancel_retry: only GET/HEAD/OPTIONS may be retried"
-grep -Fq 'const isUnanswered = isRetryable && answerBytes() === 0 && !isClientGone && canWrite(res);' "$forward_ts" || fail "proxy_cancel_retry: only a bodyless read without an answer byte, whose client is still there, may be sent again"
-grep -Fq 'const isAskedAgain = isUnanswered && !isHeldBack;' "$forward_ts" || fail "proxy_cancel_retry: a read that is held back is not sent again"
+# One function answers whether a request may be sent again after a failure, and
+# every place that sends again asks it: it is called once, with what the attempt
+# was, and no resend is reached without its answer.
+grep -Fxq 'export function maySendAgain(attempt: FailedAttempt): boolean {' "$forward_ts" || fail "proxy_cancel_retry: one function must answer whether a request may be sent again"
+awk '/^export function maySendAgain\(/,/^}$/' "$forward_ts" | grep -Fxq '  if (!attempt.isBodylessRead || attempt.hasAnswerByte || !attempt.isClientWaiting) return false;' || fail "proxy_cancel_retry: only a bodyless read without an answer byte, whose client is still there, may be sent again"
+awk '/^export function maySendAgain\(/,/^}$/' "$forward_ts" | grep -Fxq '  return !attempt.isConnectionMade || attempt.isRepeatable;' || fail "proxy_cancel_retry: a read whose connection was made is sent again only when it is on the list"
+[ "$(grep -Fc 'maySendAgain(' "$forward_ts")" = "2" ] || fail "proxy_cancel_retry: the rule is asked at one place, once for every failed attempt"
+grep -Fq 'const isAskedAgain = maySendAgain({' "$forward_ts" || fail "proxy_cancel_retry: the forward must ask the one rule"
+for told in 'isBodylessRead: isRetryable,' 'isConnectionMade: isConnected,' 'isRepeatable,' 'hasAnswerByte: answerBytes() !== 0,' 'isClientWaiting: !isClientGone && canWrite(res),'; do
+  awk '/^        const isAskedAgain = maySendAgain\(\{$/,/^        \}\);$/' "$forward_ts" | grep -Fxq "          $told" || fail "proxy_cancel_retry: the rule must be told what the attempt was ($told)"
+done
+[ "$(grep -Ec 'sendAgain\((true|false)\)' "$forward_ts")" = "3" ] || fail "proxy_cancel_retry: a request is sent again at three places"
+[ "$(grep -Ec '^        if \(.*isAskedAgain.*\) \{$' "$forward_ts")" = "3" ] || fail "proxy_cancel_retry: each of the three places that send again must ask the one rule"
+grep -Fq 'if (sent.reusedSocket && !isRetry && isAskedAgain) {' "$forward_ts" || fail "proxy_cancel_retry: after a kept connection that closed the rule decides too: the list comes first"
+if grep -Fq 'isUnanswered' "$forward_ts"; then
+  fail "proxy_cancel_retry: no second rule beside maySendAgain"
+fi
+# An OPTIONS is never on the list: the methods of the list are named at one place.
+grep -Fxq "export const LISTABLE_METHODS = ['GET', 'HEAD'];" "$src/forward/repeatable-paths.ts" || fail "proxy_cancel_retry: the list allows a GET and a HEAD, at the one place LISTABLE_METHODS"
+grep -Fxq '  if (!LISTABLE_METHODS.includes(method as string)) return false;' "$src/forward/repeatable-paths.ts" || fail "proxy_cancel_retry: a method that is not listable is never on the list"
+# The line of the start names the value and how many entries were accepted.
+grep -Fxq '  return `${REPEATABLE_PATHS_ENV}: entries accepted: ${list.entries.length}`;' "$src/forward/repeatable-paths.ts" || fail "proxy_cancel_retry: the start line is BACKEND_REPEATABLE_READS: entries accepted: <n>"
+grep -Fq 'BACKEND_REPEATABLE_READS: entries accepted: ' "$repo_root/README.md" || fail "proxy_cancel_retry: README must give the line of the start"
+grep -Fq "'one rule decides whether a request is sent again'" "$retry_test_js" || fail "proxy_cancel_retry: pin missing (the one rule)"
 # A read is held back once the connection of its attempt was made, unless its
 # path is on the list of the reads that may be repeated; what tells that the
 # connection was made is the socket, not the error code. Which reads may be
@@ -137,10 +160,10 @@ grep -Fq 'const isAskedAgain = isUnanswered && !isHeldBack;' "$forward_ts" || fa
 repeatable_ts="$src/forward/repeatable-paths.ts"
 [ -f "$repeatable_ts" ] || fail "proxy_cancel_retry: missing $repeatable_ts"
 grep -Fq 'const isRepeatable = isRepeatableRead(this.config.repeatablePaths, req.method, opts.path);' "$forward_ts" || fail "proxy_cancel_retry: the forward must ask the list with the method and the target it sends"
-grep -Fq 'const isHeldBack = isConnected && !isRepeatable;' "$forward_ts" || fail "proxy_cancel_retry: a read whose connection was made is held back unless its path is on the list"
+grep -Fq 'const isHeldBack = isRetryable && isConnected && !isRepeatable;' "$forward_ts" || fail "proxy_cancel_retry: the error line must name a read that was not repeated because its connection was made"
 grep -Fq 'first = forward(false);' "$forward_ts" || fail "proxy_cancel_retry: the first attempt of every request takes a kept connection when there is one"
 grep -Fq 'retryTimer = setTimeout(() => sendAgain(false), waitMs);' "$forward_ts" || fail "proxy_cancel_retry: the attempts of the wait take the pool of the kept connections"
-[ "$(grep -Fc 'sendAgain(true);' "$forward_ts")" = "2" ] || fail "proxy_cancel_retry: only the resend after a kept connection that closed and the resend after a connect that was given up take a new connection"
+[ "$(grep -Fc 'sendAgain(true);' "$forward_ts")" = "2" ] || fail "proxy_cancel_retry: only the resend of a listed read after a kept connection that closed and the resend after a connect that was given up take a new connection"
 grep -Fq 'isConnected = !socket.connecting;' "$forward_ts" || fail "proxy_cancel_retry: a kept connection that is used again counts as made"
 awk '/^        const onConnect = \(\): void => \{$/ { inside = 1; next } inside && /^        \};$/ { exit } inside && /^          isConnected = true;$/ { found = 1 } END { exit !found }' "$forward_ts" || fail "proxy_cancel_retry: a new connection counts as made from the connect event of its socket"
 # The forward leaves nothing on a connection of the backend: its one listener is
@@ -225,7 +248,7 @@ for pinned in \
   "'a listed read is sent again after its connection was made and closed'" \
   "'an unlisted read is not sent again once its connection was made'" \
   "'an unlisted read is asked again while its connect fails'" \
-  "'a kept connection closed while idle: the read is sent once more, listed or not'" \
+  "'a kept connection closed while idle: only a listed read is sent once more'" \
   "'without the list no read is sent again once its connection was made'" \
   "'kept connections: an idle one is dropped before a server closes it'" \
   "'a kept connection of the backend keeps no listener of a request'" \

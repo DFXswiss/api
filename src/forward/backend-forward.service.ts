@@ -115,6 +115,35 @@ export function isRetryableForward(req: http.IncomingMessage): boolean {
   return RETRYABLE_METHODS.includes(req.method as string) && !hasRequestBody(req);
 }
 
+// What the forward knows about an attempt that failed.
+export interface FailedAttempt {
+  // A GET, HEAD or OPTIONS without a body (isRetryableForward).
+  isBodylessRead: boolean;
+  // The connection of the attempt was made: its socket connected, or it was a
+  // kept connection that is used again.
+  isConnectionMade: boolean;
+  // The path is on the list of the reads that may be repeated (isRepeatableRead).
+  isRepeatable: boolean;
+  // A byte of an answer came back on the attempt.
+  hasAnswerByte: boolean;
+  // The client is still there and nothing was written to it.
+  isClientWaiting: boolean;
+}
+
+// The one rule for sending a request a second time: every place of the forward
+// that sends an attempt again asks it, and nothing else decides.
+// Never: a request with a body, a request that has an answer byte, a request
+// whose client went away or was answered.
+// A connection that was never made gave the backend nothing: the request may
+// be sent again, whatever its path.
+// A connection that was made may have carried the request to the backend: it
+// is sent again only when its path is on the list, also when the connection
+// was a kept one that is used again.
+export function maySendAgain(attempt: FailedAttempt): boolean {
+  if (!attempt.isBodylessRead || attempt.hasAnswerByte || !attempt.isClientWaiting) return false;
+  return !attempt.isConnectionMade || attempt.isRepeatable;
+}
+
 // The first two path segments of a forwarded request, for its log line: they
 // tell the upstream area apart and carry no id or secret of the path.
 export function logRoute(path: string): string {
@@ -153,19 +182,21 @@ export function answerBackendUnavailable(res: http.ServerResponse): void {
 // - The connect failed, so no connection was made and the backend got nothing:
 //   every bodyless GET, HEAD and OPTIONS is asked again.
 // - The connection was made and closed without an answer byte: the request may
-//   have run. It is asked again only when its path is on the list of the reads
-//   that may be repeated (src/forward/repeatable-paths.ts, the list of the
-//   deployment configuration). Every other read gets the 503 at once and is
-//   not sent again. Without the list no such read is sent again.
+//   have run. A GET or HEAD is asked again only when its path is on the list of
+//   the reads that may be repeated (src/forward/repeatable-paths.ts, the list
+//   of the deployment configuration). Every other read gets the 503 at once
+//   and is not sent again. Without the list no such read is sent again, and an
+//   OPTIONS never is.
+// One function decides every resend, maySendAgain.
 // Every read takes a kept connection when there is one, listed or not. A kept
 // connection the backend closed while it was idle fails the next request on it
-// before any answer: a bodyless GET, HEAD or OPTIONS is then sent once more, at
-// once, on a new connection, listed or not. This process cannot tell that case
-// from a kept connection that closed after it took the request; the one resend
-// is the behaviour every such read had before the list existed, and after it
-// an unlisted read is never sent again once its connection was made. The case
-// is made rare instead: this process drops an idle kept connection itself
-// after BACKEND_KEPT_IDLE_MS, before a server closes it.
+// before any answer. That connection was made, and this process cannot tell
+// whether it closed before or after it took the request: a read of the list is
+// sent once more, at once, on a new connection, and every other read gets the
+// 503. So that no client meets that case while the backend is up, this process
+// drops an idle kept connection itself after BACKEND_KEPT_IDLE_MS, before a
+// server closes it. What is left is a request on its way at the moment the
+// backend stops.
 // An attempt of a bodyless GET, HEAD or OPTIONS whose connection is not made
 // within BACKEND_CONNECT_BOUND_MS is given up: its socket is destroyed, so a
 // connect that comes late is never used, and the request is sent at once on
@@ -339,24 +370,29 @@ export class BackendForwardService {
         // that is up does too.
         const isBackendAway = !isClientGone && !sent.reusedSocket && answerBytes() === 0 && isConnectionFailure(err);
         if (isBackendAway) this.outage.failed(answersWhenSent);
-        // Only a bodyless GET/HEAD/OPTIONS is ever sent a second time, and only
-        // while no byte of an answer came back, the client is still there and
-        // nothing was written to it.
-        const isUnanswered = isRetryable && answerBytes() === 0 && !isClientGone && canWrite(res);
+        // Whether the request may be sent a second time at all: the one rule
+        // every resend below asks (maySendAgain).
+        const isAskedAgain = maySendAgain({
+          isBodylessRead: isRetryable,
+          isConnectionMade: isConnected,
+          isRepeatable,
+          hasAnswerByte: answerBytes() !== 0,
+          isClientWaiting: !isClientGone && canWrite(res),
+        });
+        // For the log: a bodyless read that stays unsent because its connection
+        // was made and its path is not on the list.
+        const isHeldBack = isRetryable && isConnected && !isRepeatable;
         // A keep-alive connection the upstream side closed while it was idle
         // fails the next request on it before any answer ("socket hang up",
-        // ECONNRESET): a request without a body is sent once more, at once,
-        // on a new connection, whether its path is on the list or not.
-        if (sent.reusedSocket && !isRetry && isUnanswered) {
+        // ECONNRESET). A read of the list is sent once more, at once, on a new
+        // connection. Every other request gets the 503: a kept connection was
+        // made, so the request may have reached the backend.
+        if (sent.reusedSocket && !isRetry && isAskedAgain) {
           console.warn('proxy warn: reused connection closed, sent again', req.method, route, err.message);
           isRetry = true;
           sendAgain(true);
           return;
         }
-        // A read whose connection was made may have run: it is sent again only
-        // when its path is on the list of the reads that may be repeated.
-        const isHeldBack = isConnected && !isRepeatable;
-        const isAskedAgain = isUnanswered && !isHeldBack;
         // An attempt that was given up at its connect made no connection, so
         // the backend got nothing: the request is sent again at once on another
         // new connection, also one that is not on the list. Not a request that

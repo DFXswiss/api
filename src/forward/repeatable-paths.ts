@@ -17,10 +17,12 @@
 // - `/**` as the last segment stands for one or more segments below;
 // - no exception: an entry that starts with `!` is malformed;
 // - no query, no `?`, `#` or `%`, no empty segment (so no `//` and no slash at
-//   the end), no `.` or `..` segment.
+//   the end), no `.` or `..` segment;
+// - no empty entry (so no comma at the end) and no entry twice.
 //
 // A malformed entry ends the start. While the value is missing or empty the
-// list is empty: no read is sent again once its connection was made.
+// list is empty: no read is sent again once its connection was made. The list
+// allows a GET and a HEAD; an OPTIONS is never on it (LISTABLE_METHODS).
 //
 // A request is compared as it was sent, and only a path that is plainly the
 // listed one is on the list: the list allows something, so a spelling that
@@ -35,7 +37,10 @@ export interface RepeatablePaths {
 const SEGMENT = /^[a-z0-9._~-]+$/;
 // What a segment of a request may hold to stand for `*` or below `/**`.
 const SENT_SEGMENT = /^[A-Za-z0-9._~-]+$/;
-const METHODS = ['GET', 'HEAD', 'OPTIONS'];
+// The methods whose path the list can allow. This is the one place that says
+// so. An OPTIONS is not among them: it is never sent again once its connection
+// was made, whatever the list holds.
+export const LISTABLE_METHODS = ['GET', 'HEAD'];
 
 // What is wrong with one entry, or null.
 function problemOf(entry: string): string | null {
@@ -60,21 +65,23 @@ function problemOf(entry: string): string | null {
 export function parseRepeatablePaths(raw: string | undefined): RepeatablePaths {
   const list: RepeatablePaths = { entries: [] };
   if (raw === undefined || raw.trim() === '') return list;
+  const seen: string[] = [];
   raw.split(',').forEach((part, index) => {
     const entry = part.trim();
-    const problem = problemOf(entry);
+    const first = seen.indexOf(entry);
+    const problem = problemOf(entry) ?? (first === -1 ? null : `is entry ${first + 1} once more`);
     if (problem !== null) throw new Error(`entry ${index + 1} ${JSON.stringify(entry)} ${problem}`);
+    seen.push(entry);
     list.entries.push(entry.slice(1).split('/'));
   });
   return list;
 }
 
-// The one line the start logs about the list.
+// The one line the start logs about the list, in a fixed wording a deployment
+// can check its rollout against: the name of the value and the number of the
+// entries that were accepted, 0 while the value is missing or empty.
 export function describeRepeatablePaths(list: RepeatablePaths): string {
-  if (list.entries.length === 0) {
-    return `${REPEATABLE_PATHS_ENV}: not set, no read is sent again once its connection to the backend was made`;
-  }
-  return `${REPEATABLE_PATHS_ENV}: ${list.entries.length} entries`;
+  return `${REPEATABLE_PATHS_ENV}: entries accepted: ${list.entries.length}`;
 }
 
 // The segments of a request target as it was sent, without its query string,
@@ -102,11 +109,10 @@ function matchesEntry(entry: string[], segments: string[]): boolean {
 }
 
 // Whether a forwarded read may be sent again after its connection was made:
-// a GET, HEAD or OPTIONS whose path is on the list. The list decides for an
-// OPTIONS as for a GET, and a HEAD counts as the GET of its path. Every other
-// method is never sent again anyway (isRetryableForward).
+// a GET or HEAD whose path is on the list. A HEAD counts as the GET of its
+// path. No other method is listed (LISTABLE_METHODS).
 export function isRepeatableRead(list: RepeatablePaths, method: string | undefined, target: string): boolean {
-  if (!METHODS.includes(method as string)) return false;
+  if (!LISTABLE_METHODS.includes(method as string)) return false;
   const segments = sentSegments(target);
   if (segments === null) return false;
   return list.entries.some((entry) => matchesEntry(entry, segments));

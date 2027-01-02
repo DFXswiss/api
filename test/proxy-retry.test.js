@@ -607,6 +607,33 @@ async function main() {
     assertNoneWaiting(label);
   }
 
+  // A read that finds the kept connection closed and is not on the list: it
+  // goes out on the kept connection, which was made, so it is not sent a
+  // second time: one attempt, one request at the backend, no new connection,
+  // and the 503 at once.
+  async function assertNotSentAgain(label, seen, method, path) {
+    await seen.leaveKept(label);
+    clearErrors();
+    attemptTimes.length = 0;
+    attemptOptions.length = 0;
+    const before = { requests: seen.requests, connections: seen.connections() };
+    onRetryTimer = failOnRetry(label);
+    const got = await sendTo(port, path, method);
+    onRetryTimer = waitForReal;
+    // A HEAD has no body to compare.
+    if (method === 'HEAD' && got.status !== 503) fail(label + ': status ' + got.status);
+    if (method !== 'HEAD') assertUnavailable(got, label);
+    assertAttempts(attemptTimes, 1, label);
+    if (attemptOptions[0].agent !== backendAgent) fail(label + ': the attempt must take the kept connection of the pool');
+    if (seen.requests !== before.requests + 1) fail(label + ': the backend must get it at most once, got ' + (seen.requests - before.requests));
+    if (seen.connections() !== before.connections) fail(label + ': no new connection, the backend saw ' + (seen.connections() - before.connections));
+    if (warnLines.length !== 0) fail(label + ': nothing is sent again, so no such line: ' + JSON.stringify(warnLines));
+    assertOneErrorLine(label, new RegExp('^proxy error ' + method + ' \\S+ reused=true retry=false after=0ms not-repeated (socket hang up|read ECONNRESET)$'));
+    const record = await takeRecord(label);
+    if (record.row !== '503 ANY /*') fail(label + ': it did not wait, its record names ' + record.row);
+    assertNoneWaiting(label);
+  }
+
   // Runs a case with the default window of the deployment.
   async function withDefaultWindow(run) {
     const { DEFAULT_BACKEND_RETRY_WINDOW_MS } = dist('config/config.js');
@@ -1433,6 +1460,27 @@ support.loadFrontApi().then(async (s)=>{
   // The value of BACKEND_REPEATABLE_READS: its form, what a malformed
   // entry says, and how a path is compared. The list allows something, so only
   // a path that is plainly the listed one is on it.
+  // The one rule every resend asks, for every combination of what it is told:
+  // only a bodyless read without an answer byte whose client still waits, and
+  // of these only one whose connection was never made or which is on the list.
+  add('one rule decides whether a request is sent again', async () => {
+    const { maySendAgain } = forwardJs;
+    const flags = ['isBodylessRead', 'isConnectionMade', 'isRepeatable', 'hasAnswerByte', 'isClientWaiting'];
+    for (let bits = 0; bits < 1 << flags.length; bits += 1) {
+      const attempt = Object.fromEntries(flags.map((flag, index) => [flag, (bits & (1 << index)) !== 0]));
+      const expected = attempt.isBodylessRead && !attempt.hasAnswerByte && attempt.isClientWaiting && (!attempt.isConnectionMade || attempt.isRepeatable);
+      if (maySendAgain(attempt) !== expected) fail('maySendAgain(' + JSON.stringify(attempt) + ') must be ' + expected);
+    }
+    // The cases by name.
+    const read = { isBodylessRead: true, isConnectionMade: true, isRepeatable: false, hasAnswerByte: false, isClientWaiting: true };
+    if (maySendAgain(read)) fail('an unlisted read whose connection was made must not be sent again');
+    if (!maySendAgain({ ...read, isRepeatable: true })) fail('a listed read whose connection was made may be sent again');
+    if (!maySendAgain({ ...read, isConnectionMade: false })) fail('a read whose connection was never made may be sent again');
+    if (maySendAgain({ ...read, isConnectionMade: false, isBodylessRead: false })) fail('a request with a body is never sent again');
+    if (maySendAgain({ ...read, isRepeatable: true, hasAnswerByte: true })) fail('nothing is sent again after an answer byte');
+    if (maySendAgain({ ...read, isRepeatable: true, isClientWaiting: false })) fail('nothing is sent again for a client that left');
+  });
+
   add('the list of the reads that may be sent again', async () => {
     const label = 'the list';
     const { parseRepeatablePaths, isRepeatableRead, describeRepeatablePaths, REPEATABLE_PATHS_ENV } = repeatable;
@@ -1445,9 +1493,10 @@ support.loadFrontApi().then(async (s)=>{
 
     expect(list, 'GET', LISTED, true, 'the entry itself');
     expect(list, 'HEAD', LISTED, true, 'a HEAD counts as the GET of its path');
-    expect(list, 'OPTIONS', LISTED, true, 'the list decides for an OPTIONS too');
-    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'get', undefined]) {
-      expect(list, method, LISTED, false, 'only a GET, HEAD or OPTIONS is ever sent again');
+    // The one place that names the methods the list can allow.
+    if (JSON.stringify(repeatable.LISTABLE_METHODS) !== '["GET","HEAD"]') fail(label + ': the list allows a GET and a HEAD: ' + JSON.stringify(repeatable.LISTABLE_METHODS));
+    for (const method of ['OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE', 'get', undefined]) {
+      expect(list, method, LISTED, false, 'only a GET or HEAD is ever on the list');
     }
     // The query string is no part of the path.
     for (const [target, why] of [
@@ -1458,7 +1507,7 @@ support.loadFrontApi().then(async (s)=>{
     ]) {
       expect(list, 'GET', target, true, why);
       expect(list, 'HEAD', target, true, why);
-      expect(list, 'OPTIONS', target, true, why);
+      expect(list, 'OPTIONS', target, false, 'an OPTIONS, ' + why);
     }
     // No other spelling of a listed path is on the list: the comparison is
     // exact, also in upper and lower case, and nothing is decoded or folded.
@@ -1521,7 +1570,8 @@ support.loadFrontApi().then(async (s)=>{
     expect(list, 'GET', '/v9/Made-Up/below/a', false, 'the fixed segments of an entry with /** are compared exactly');
     const everything = parseRepeatablePaths('/**');
     expect(everything, 'GET', '/a', true, '/** alone is every plain path with a segment');
-    expect(everything, 'OPTIONS', '/a/B/c', true, '/** alone is every plain path with a segment');
+    expect(everything, 'HEAD', '/a/B/c', true, '/** alone is every plain path with a segment');
+    expect(everything, 'OPTIONS', '/a', false, '/** alone is no OPTIONS');
     expect(everything, 'GET', '/', false, '/** alone is not the root');
     expect(everything, 'GET', '/a//b', false, '/** alone is no path with an empty segment');
     expect(everything, 'POST', '/a', false, '/** alone is no request with another method');
@@ -1540,13 +1590,21 @@ support.loadFrontApi().then(async (s)=>{
         expect(none, method, '/', false, 'no value');
       }
     }
+    // The line of the start: the name and the number of the accepted entries,
+    // in one fixed wording a deployment checks its rollout against.
     const unset = describeRepeatablePaths(parseRepeatablePaths(undefined));
-    if (unset !== 'BACKEND_REPEATABLE_READS: not set, no read is sent again once its connection to the backend was made') {
-      fail(label + ': the line without a value: ' + unset);
-    }
-    if (describeRepeatablePaths(list) !== 'BACKEND_REPEATABLE_READS: 3 entries') {
+    if (unset !== 'BACKEND_REPEATABLE_READS: entries accepted: 0') fail(label + ': the line without a value: ' + unset);
+    if (describeRepeatablePaths(list) !== 'BACKEND_REPEATABLE_READS: entries accepted: 3') {
       fail(label + ': the line with a value: ' + describeRepeatablePaths(list));
     }
+    if (describeRepeatablePaths(parseRepeatablePaths('/a')) !== 'BACKEND_REPEATABLE_READS: entries accepted: 1') fail(label + ': the line with one entry');
+
+    // What the value may look like beside its entries: white space and line
+    // breaks around an entry are ignored, and entries that overlap are each
+    // accepted.
+    const spaced = parseRepeatablePaths('\n  /a/b ,\t/a/* ,\r\n /a/** \n');
+    if (spaced.entries.length !== 3) fail(label + ': white space around an entry is ignored and overlapping entries are each accepted: ' + JSON.stringify(spaced));
+    expect(spaced, 'GET', '/a/b', true, 'white space around an entry');
 
     // A malformed entry is named by its position and its reason. The list has
     // no exception: an entry with `!` is malformed.
@@ -1554,6 +1612,12 @@ support.loadFrontApi().then(async (s)=>{
       ['/a,,/b', 2, '', 'is empty'],
       ['/a,', 2, '', 'is empty'],
       [',', 1, '', 'is empty'],
+      ['/a, ,/b', 2, '', 'is empty'],
+      ['/a, /b, /a', 3, '/a', 'is entry 1 once more'],
+      ['/a/*,/b,\n/a/*', 3, '/a/*', 'is entry 1 once more'],
+      ['/a,/a', 2, '/a', 'is entry 1 once more'],
+      ['/A', 1, '/A', 'is not written in lower case'],
+      ['/a/ b', 1, '/a/ b', 'has a segment that is not *, ** at the end, or of a-z 0-9 . _ ~ -'],
       ['/a, !/a/b', 2, '!/a/b', 'is an exception, which this list does not have'],
       ['!/a', 1, '!/a', 'is an exception, which this list does not have'],
       ['/a/**, !', 2, '!', 'is an exception, which this list does not have'],
@@ -1616,15 +1680,15 @@ support.loadFrontApi().then(async (s)=>{
       const run = boot(missing);
       if (run.status !== 0) fail(label + ': must start without the value: ' + (run.stderr || run.status));
       const lines = lineOf(run);
-      if (lines.length !== 1 || lines[0] !== 'BACKEND_REPEATABLE_READS: not set, no read is sent again once its connection to the backend was made') {
-        fail(label + ': one line must say that no read is sent again: ' + JSON.stringify(lines));
+      if (lines.length !== 1 || lines[0] !== 'BACKEND_REPEATABLE_READS: entries accepted: 0') {
+        fail(label + ': one line must name the value and 0 accepted entries: ' + JSON.stringify(lines));
       }
       if (!run.stdout.includes('ENTRIES=0\n')) fail(label + ': without the value nothing is listed');
     }
 
     const set = boot(REPEATABLE_PATHS);
     if (set.status !== 0) fail(label + ': must start with the value: ' + (set.stderr || set.status));
-    if (JSON.stringify(lineOf(set)) !== JSON.stringify(['BACKEND_REPEATABLE_READS: 3 entries'])) {
+    if (JSON.stringify(lineOf(set)) !== JSON.stringify(['BACKEND_REPEATABLE_READS: entries accepted: 3'])) {
       fail(label + ': one line must name the number of entries: ' + JSON.stringify(lineOf(set)));
     }
     if (!set.stdout.includes('ENTRIES=3\n')) fail(label + ': with the value its entries are listed');
@@ -1633,11 +1697,14 @@ support.loadFrontApi().then(async (s)=>{
       ['/first/kept, /Second, /third/kept', 'BACKEND_REPEATABLE_READS: entry 2 "/Second" is not written in lower case\n'],
       ['/first/kept, !/first/kept/not, /third/kept', 'BACKEND_REPEATABLE_READS: entry 2 "!/first/kept/not" is an exception, which this list does not have\n'],
       ['/first/kept,,/third/kept', 'BACKEND_REPEATABLE_READS: entry 2 "" is empty\n'],
+      ['/first/kept,', 'BACKEND_REPEATABLE_READS: entry 2 "" is empty\n'],
+      ['/first/kept, /third/kept, /first/kept', 'BACKEND_REPEATABLE_READS: entry 3 "/first/kept" is entry 1 once more\n'],
     ]) {
       const bad = boot(value);
       if (bad.status !== 1) fail(label + ': a malformed entry must end the start, ended with ' + bad.status + ': ' + JSON.stringify(value));
       if (!bad.stderr.includes(message)) fail(label + ': the start must say which entry is malformed and why: ' + bad.stderr);
       if (/first|third/.test((bad.stderr + bad.stdout).replace(message, ''))) fail(label + ': the message must name the malformed entry only: ' + bad.stderr);
+      if (lineOf(bad).length !== 0) fail(label + ': no line of accepted entries after a malformed entry: ' + JSON.stringify(lineOf(bad)));
       if (bad.stdout.includes('listening')) fail(label + ': nothing may listen after a malformed entry');
     }
   });
@@ -1661,7 +1728,6 @@ support.loadFrontApi().then(async (s)=>{
     for (const [method, path] of [
       ['GET', LISTED],
       ['HEAD', LISTED],
-      ['OPTIONS', LISTED],
       ['GET', LISTED + '?x=1'],
       ['GET', '/x/one/Any/two'],
       ['GET', '/v9/made-up/below/a/b'],
@@ -1704,7 +1770,9 @@ support.loadFrontApi().then(async (s)=>{
 
   // A read that is not on the list and whose connection was made and closed
   // without an answer byte may have run: it gets the 503 at once and reaches
-  // the backend exactly once. So does every other spelling of a listed path.
+  // the backend exactly once. So does every other spelling of a listed path,
+  // and so does an OPTIONS without a body, also of a listed path: the list
+  // allows no OPTIONS.
   add('an unlisted read is not sent again once its connection was made', async () => {
     let requests = 0;
     const breaking = http.createServer((req) => {
@@ -1716,6 +1784,8 @@ support.loadFrontApi().then(async (s)=>{
       ['GET', UNLISTED],
       ['HEAD', UNLISTED],
       ['OPTIONS', UNLISTED],
+      ['OPTIONS', LISTED],
+      ['OPTIONS', '/x/one/any/two'],
       ['GET', UNLISTED + '?next=' + LISTED],
       ['GET', '/V1/Other'],
       ['GET', LISTED + '/'],
@@ -1783,14 +1853,18 @@ support.loadFrontApi().then(async (s)=>{
 
   // A kept connection the backend closed while it was idle fails the next
   // request on it, without any outage. Every bodyless read takes the kept
-  // connection, listed or not, and is then sent once more, at once, on a new
-  // connection. After that one resend the list decides again: an unlisted read
-  // whose new connection is made and closed gets the 503, a listed one waits.
-  add('a kept connection closed while idle: the read is sent once more, listed or not', async () => {
+  // connection, listed or not. A kept connection was made, so the list decides
+  // here too: a listed GET or HEAD is sent once more, at once, on a new
+  // connection; an unlisted read and every OPTIONS reach the backend at most
+  // once and get the 503.
+  add('a kept connection closed while idle: only a listed read is sent once more', async () => {
     await withClosedKeptConnection('with the list', async (seen) => {
       await assertSentOnceMore('a listed GET after the kept connection closed', seen, 'GET', LISTED);
-      await assertSentOnceMore('an unlisted GET after the kept connection closed', seen, 'GET', UNLISTED);
-      await assertSentOnceMore('an unlisted OPTIONS after the kept connection closed', seen, 'OPTIONS', UNLISTED);
+      await assertNotSentAgain('an unlisted HEAD after the kept connection closed', seen, 'HEAD', UNLISTED);
+      await assertNotSentAgain('an unlisted GET after the kept connection closed', seen, 'GET', UNLISTED);
+      await assertNotSentAgain('an unlisted OPTIONS after the kept connection closed', seen, 'OPTIONS', UNLISTED);
+      await assertNotSentAgain('an OPTIONS of a listed path after the kept connection closed', seen, 'OPTIONS', LISTED);
+      await assertNotSentAgain('a GET of another spelling of a listed path', seen, 'GET', LISTED.toUpperCase());
       await assertSentOnceMore('a second listed GET', seen, 'GET', '/x/one/any/two');
     });
 
@@ -1816,20 +1890,18 @@ support.loadFrontApi().then(async (s)=>{
     };
     await listen(closing, backendPort);
     try {
-      let label = 'an unlisted GET, kept connection closed, new connection made and closed';
+      let label = 'an unlisted GET, kept connection closed, the backend closes every connection';
       await leaveKeptConnection(label);
       onRetryTimer = failOnRetry(label);
       const got = await sendTo(port, UNLISTED, 'GET');
       onRetryTimer = waitForReal;
       assertUnavailable(got, label);
-      // The kept connection and the one resend; nothing after a made connection.
-      assertAttempts(attemptTimes, 2, label);
-      if (attemptOptions[0].agent !== backendAgent || attemptOptions[1].agent !== false) fail(label + ': the kept connection first, then a new one');
-      if (requests !== 3) fail(label + ': the backend must get it on the kept and on the new connection and no more, got ' + (requests - 1));
-      if (warnLines.length !== 1 || !warnLines[0].includes('reused connection closed, sent again GET /v9/made-up')) {
-        fail(label + ': one line for the resend: ' + JSON.stringify(warnLines));
-      }
-      assertOneErrorLine(label, /^proxy error GET \/v9\/made-up reused=false retry=true after=0ms not-repeated (socket hang up|read ECONNRESET)$/);
+      // The kept connection only: it was made, so nothing is sent after it.
+      assertAttempts(attemptTimes, 1, label);
+      if (attemptOptions[0].agent !== backendAgent) fail(label + ': the kept connection of the pool');
+      if (requests !== 2) fail(label + ': the backend must get it on the kept connection and no more, got ' + (requests - 1));
+      if (warnLines.length !== 0) fail(label + ': nothing is sent again, so no such line: ' + JSON.stringify(warnLines));
+      assertOneErrorLine(label, /^proxy error GET \/v9\/made-up reused=true retry=false after=0ms not-repeated (socket hang up|read ECONNRESET)$/);
       const record = await takeRecord(label);
       if (record.row !== '503 ANY /*') fail(label + ': it did not wait, its record names ' + record.row);
       assertNoneWaiting(label);
@@ -1854,8 +1926,8 @@ support.loadFrontApi().then(async (s)=>{
   });
 
   // Without the list no read is sent again once its connection was made, not a
-  // GET, not a HEAD and not an OPTIONS. A failed connect is still asked again,
-  // and a kept connection that closed while idle still gets its one resend.
+  // GET, not a HEAD and not an OPTIONS, and none after a kept connection that
+  // closed while idle. A failed connect is still asked again.
   add('without the list no read is sent again once its connection was made', async () => {
     const listed = config.repeatablePaths;
     config.repeatablePaths = repeatable.parseRepeatablePaths(undefined);
@@ -1892,8 +1964,9 @@ support.loadFrontApi().then(async (s)=>{
       endOutage();
 
       await withClosedKeptConnection('without the list', async (seen) => {
-        await assertSentOnceMore('a GET without the list after the kept connection closed', seen, 'GET', LISTED);
-        await assertSentOnceMore('a second GET without the list', seen, 'GET', LISTED);
+        await assertNotSentAgain('a GET without the list after the kept connection closed', seen, 'GET', LISTED);
+        await assertNotSentAgain('a HEAD without the list after the kept connection closed', seen, 'HEAD', LISTED);
+        await assertNotSentAgain('an OPTIONS without the list after the kept connection closed', seen, 'OPTIONS', LISTED);
       });
     } finally {
       config.repeatablePaths = listed;
@@ -2303,6 +2376,7 @@ support.loadFrontApi().then(async (s)=>{
         ['OPTIONS', '/v1/other'],
         ['GET', UNLISTED],
         ['HEAD', UNLISTED],
+        ['OPTIONS', UNLISTED],
       ]) {
         const label = method + ' ' + path + ', first connect not made';
         clearErrors();
