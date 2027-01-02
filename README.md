@@ -44,7 +44,7 @@ BACKEND_URL=http://127.0.0.1:4000 node dist/main.js
 
 Direct `node dist/main.js` continues to default `BIND` to `0.0.0.0`; the loopback bind default applies only to `npm start`.
 
-Optional: `PORT` (3000), `BIND` (`0.0.0.0`), `CACHE_TTL_MS` (default 300000), `CACHE_MAX`, `REQUEST_TIMEOUT_MS` (the wait of a background read for the upstream; default 500, the default maximum response time, which it can only lower), `UPSTREAM_CHECK_INTERVAL_MS` (default 10000), `UPSTREAM_STALE_MS` (default 30000), `BACKEND_RETRY_WINDOW_MS` (default: the constant `DEFAULT_BACKEND_RETRY_WINDOW_MS` of `src/config/config.ts`, where its value and derivation stand; how long a forwarded GET/HEAD/OPTIONS without a body is retried with a short backoff while the connection to `BACKEND_URL` fails before a first answer byte, whatever the failure of the connection is, before the usual `503` `backend-api unavailable`; an answer of the upstream HTTP backend, a request with a body and an answer that began are never sent again, at most 100 requests wait at the same time and one more gets the `503` at once; a request that waited this way logs its wait and is recorded under the row `WAITED /*`, see Response times; `0` turns the retry off), `SHUTDOWN_GRACE_MS` (default 5000; see Shutdown), `SQL_HOST` / `SQL_PORT` / `SQL_DB` / `SQL_USERNAME` / `SQL_PASSWORD` / `SQL_SSL`, `FRONT_API_DB_ROUTES` (default none), `FRONT_API_DB_REFRESH_MS` (default 30000); see Database routes. `GIT_COMMIT` is set by the image build (build argument from the image workflows, the built commit); `/version` reports it as `commit` (`null` unless it is a full 40-hex commit), and the image carries it as the label `org.opencontainers.image.revision`. `FRONT_API_EXIT_AFTER_BOOT=1` is for the coverage collection run only: the process exits shortly after listen.
+Optional: `PORT` (3000), `BIND` (`0.0.0.0`), `CACHE_TTL_MS` (default 300000), `CACHE_MAX`, `REQUEST_TIMEOUT_MS` (the wait of a background read for the upstream; default 500, the default maximum response time, which it can only lower), `UPSTREAM_CHECK_INTERVAL_MS` (default 10000), `UPSTREAM_STALE_MS` (default 30000), `BACKEND_RETRY_WINDOW_MS` (default: the constant `DEFAULT_BACKEND_RETRY_WINDOW_MS` of `src/config/config.ts`, where its value and derivation stand; how long a forwarded GET/HEAD/OPTIONS without a body is retried with a short backoff while the connection to `BACKEND_URL` fails before a first answer byte, whatever the failure of the connection is, before the usual `503` `backend-api unavailable`; the window is counted from the start of the outage, not from the arrival of each request, see Retry during an outage of the backend; an answer of the upstream HTTP backend, a request with a body and an answer that began are never sent again, at most 100 requests wait at the same time and one more gets the `503` at once; a request that waited this way logs its wait and is recorded under the row `WAITED /*`, see Response times; `0` turns the retry off), `BACKEND_NO_REPEAT_PATHS` (default none; the forwarded reads that must not be sent a second time once their connection was made; while it is not set, no GET or HEAD is; see Retry during an outage of the backend), `SHUTDOWN_GRACE_MS` (default 5000; see Shutdown), `SQL_HOST` / `SQL_PORT` / `SQL_DB` / `SQL_USERNAME` / `SQL_PASSWORD` / `SQL_SSL`, `FRONT_API_DB_ROUTES` (default none), `FRONT_API_DB_REFRESH_MS` (default 30000); see Database routes. `GIT_COMMIT` is set by the image build (build argument from the image workflows, the built commit); `/version` reports it as `commit` (`null` unless it is a full 40-hex commit), and the image carries it as the label `org.opencontainers.image.revision`. `FRONT_API_EXIT_AFTER_BOOT=1` is for the coverage collection run only: the process exits shortly after listen.
 
 `FEATURE_ENV` (`loc`, `dev`, `stg`, `prd` or `test`) selects the versioned feature configuration in `config/features/` once at boot; any other set value stops the boot. While it is unset or empty, every feature is off and the boot logs one line saying so. Feature switches live only in those files; connection settings and secrets such as `BACKEND_URL`, `WALLET_API_URL` and `SQL_*` stay environment variables. The features are `dbMasterData` (Database routes) and `walletLoginMetrics` (Local answers); they are listed in `src/feature/features.ts` and their values per environment are in `config/features/`. `test` (`config/features/test.json`, every feature on) is the switch set for test harnesses such as E2E stacks only; it is never deployed, and the rule that Staging equals Production is unaffected. See [CONTRIBUTING.md](CONTRIBUTING.md), Development and release workflow.
 
@@ -81,6 +81,63 @@ guarantee it. A slower known response is a hard bug: the process answers
 `503` `response deadline exceeded` and emits an `ERROR` log that names the
 maximum. No test fails for the time a request took: the measurement of the
 response times (below) alone judges it.
+
+## Retry during an outage of the backend
+
+A forwarded GET, HEAD or OPTIONS without a body that gets no first answer byte, because the connection to `BACKEND_URL`
+fails, is sent again with a short backoff (100, 200, 400, 800 ms, then every second) until the backend answers or the
+window of `BACKEND_RETRY_WINDOW_MS` ends; then the client gets the usual `503` `backend-api unavailable`. A request
+with a body, an answer of the backend (also a 5xx) and an answer that began are never sent again.
+
+**The window is counted from the start of the outage**, not from the arrival of each request (rule of 2027-01-02):
+
+- An outage starts with the first failed connection since the backend last answered anything.
+- A request that arrives during the outage waits only for what is left of the window: with the default of 30 s, a
+  request that arrives 20 s into the outage waits at most 10 s. A request that arrives after the window makes its one
+  attempt and gets the `503` at once.
+- Any answer of the backend to a forwarded request, also a 5xx, ends the outage; after it the whole window is back.
+- A restart of the backend is covered as before, because its gap is shorter than the window. What no longer happens
+  is that every request of a longer outage holds its client for a window of its own.
+- One connection that hangs up while other requests are answered starts no outage that outlives them: the failure of
+  an attempt that was sent before the last answer starts nothing, and neither does a kept connection that closed while
+  it was idle or a client that left. A request never waits longer than the window from its own arrival.
+- The window is counted on a monotonic clock, so a step of the wall clock neither shortens nor stretches it.
+
+**Reads that must not run twice.** Two failures are told apart by whether the connection of the attempt was made:
+
+- The connect failed (no connection was made, the backend got nothing): every GET, HEAD and OPTIONS without a body is
+  sent again.
+- The connection was made and closed without an answer byte: the request may have run. It is sent again too, except a
+  GET or HEAD of the list `BACKEND_NO_REPEAT_PATHS`, which gets the `503` at once and is never sent a second time,
+  neither in the window nor at once on a new connection after a kept one closed. Its `proxy error` line carries
+  `not-repeated`. An OPTIONS runs no handler and is never on the list; a HEAD counts as a GET.
+
+The list is deployment configuration, not code: this repository names no route of the upstream HTTP backend.
+`BACKEND_NO_REPEAT_PATHS` is one environment value, read and checked at the start:
+
+- Entries are separated by commas; white space and line breaks around an entry are ignored.
+- An entry is a path that starts with `/`, written in lower case, of segments made of `a`–`z`, `0`–`9`, `.`, `_`, `~`
+  and `-`.
+- A segment `*` stands for exactly one segment.
+- `/**` as the last segment stands for one or more segments below (`/x/one/**` is `/x/one/a` and `/x/one/a/b`, not
+  `/x/one`).
+- An entry that starts with `!` is an exception of the same form: a path it matches is taken off the list again,
+  whatever else matches it.
+- Not allowed: a query, `?`, `#`, `%`, an empty entry or segment (so no `//`, no slash at the end and no comma at the
+  end), a `.` or `..` segment, an upper-case letter, `**` anywhere but at the end.
+
+Example: `BACKEND_NO_REPEAT_PATHS=/x/one/*/two, /x/three/**, !/x/three/open`.
+
+A request is matched the way a backend routes it, so no spelling gets it past the list: upper and lower case, one
+slash at the end, repeated slashes and any query string do not matter, and every segment is percent-decoded after the
+path is split. A path with an escape that cannot be decoded or with a dot segment counts as listed.
+
+A malformed entry ends the start with `BACKEND_NO_REPEAT_PATHS: entry <position> "<entry>" <reason>`; the message
+holds nothing of the value but that entry. With a value the start logs `BACKEND_NO_REPEAT_PATHS: <n> entries, <m> of
+them exceptions`. **While the value is missing or empty the safe side holds:** every GET and HEAD counts as listed, so
+no read is sent again once its connection was made (a failed connect and an OPTIONS still are), and the start logs
+`BACKEND_NO_REPEAT_PATHS: not set, no GET or HEAD is sent again once its connection to the backend was made`. There is
+no feature switch, and nothing depends on whether the code or the value is deployed first.
 
 ## Response times
 

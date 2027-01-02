@@ -122,11 +122,64 @@ grep -Fxq "export const WAITED_BACKEND = 'WAITED /*';" "$src/request-time/reques
 [ "$(grep -Fc 'WAITED_BACKEND' "$front_server")" = "2" ] || fail "request_time: only the forward to the backend may name the row of the wait, once"
 awk '/^    const canWait = \(\): boolean => \{$/,/^    \};$/' "$forward_ts" | grep -Fxq '      onWait?.();' || fail "proxy_cancel_retry: a request is one that waited only once it may wait for a retry (canWait ... onWait?.())"
 [ "$(grep -Fc 'onWait?.();' "$forward_ts")" = "1" ] || fail "proxy_cancel_retry: nothing but a pending retry makes a request one that waited"
-grep -Fq "console.warn('proxy warn: waited for the backend', req.method, route, \`\${Date.now() - waitStartedAt}ms\`);" "$forward_ts" || fail "proxy_cancel_retry: every wait must be logged with the time it took"
+grep -Fq "console.warn('proxy warn: waited for the backend', req.method, route, \`\${Math.round(now() - waitStartedAt)}ms\`);" "$forward_ts" || fail "proxy_cancel_retry: every wait must be logged with the time it took"
 grep -Fq "'a request that waited for the backend has a row of its own'" "$retry_test_js" || fail "proxy_cancel_retry: pin missing (the row of a request that waited)"
 grep -Fq 'orFallback(process.env.BACKEND_RETRY_WINDOW_MS, DEFAULT_BACKEND_RETRY_WINDOW_MS)' "$config_ts" || fail "proxy_cancel_retry: retry window default missing"
 grep -Fq "const RETRYABLE_METHODS = ['GET', 'HEAD', 'OPTIONS'];" "$forward_ts" || fail "proxy_cancel_retry: only GET/HEAD/OPTIONS may be retried"
-grep -Fq 'const isAskedAgain = isRetryable && answerBytes() === 0 && !isClientGone && canWrite(res);' "$forward_ts" || fail "proxy_cancel_retry: only a bodyless read without an answer byte, whose client is still there, may be sent again"
+grep -Fq 'const isAskedAgain = isRetryable && !isHeldBack && answerBytes() === 0 && !isClientGone && canWrite(res);' "$forward_ts" || fail "proxy_cancel_retry: only a bodyless read without an answer byte, whose client is still there and which is not held back, may be sent again"
+# A read that must not run twice is held back once the connection of its
+# attempt was made; what tells that is the socket, not the error code. Which
+# reads these are comes from the deployment configuration alone: the code holds
+# no list and names no route of the backend.
+no_repeat_ts="$src/forward/no-repeat-paths.ts"
+[ -f "$no_repeat_ts" ] || fail "proxy_cancel_retry: missing $no_repeat_ts"
+grep -Fq 'const isRunOnce = isNotRepeated(this.config.noRepeatPaths, req.method, opts.path);' "$forward_ts" || fail "proxy_cancel_retry: the forward must ask the list with the method and the target it sends"
+grep -Fq 'const isHeldBack = isRunOnce && isConnected;' "$forward_ts" || fail "proxy_cancel_retry: a request that must not run twice is held back only once its connection was made"
+grep -Fq 'isConnected = !socket.connecting;' "$forward_ts" || fail "proxy_cancel_retry: a kept connection that is used again counts as made"
+awk '/^        socket.once\(.connect., \(\) => \{$/ { inside = 1; next } inside && /^        \}\);$/ { exit } inside && /^          isConnected = true;$/ { found = 1 } END { exit !found }' "$forward_ts" || fail "proxy_cancel_retry: a new connection counts as made from the connect event of its socket"
+grep -Fxq "export const NO_REPEAT_PATHS_ENV = 'BACKEND_NO_REPEAT_PATHS';" "$no_repeat_ts" || fail "proxy_cancel_retry: the list is the one environment value BACKEND_NO_REPEAT_PATHS"
+[ "$(grep -rhoE 'process\.env\.BACKEND_NO_REPEAT[A-Z_]*' "$src" | sort -u)" = "process.env.BACKEND_NO_REPEAT_PATHS" ] || fail "proxy_cancel_retry: the list is read from BACKEND_NO_REPEAT_PATHS and from no other value"
+grep -Fq 'noRepeatPaths: parseNoRepeatPaths(process.env.BACKEND_NO_REPEAT_PATHS),' "$config_ts" || fail "proxy_cancel_retry: the list must be read with the other settings"
+grep -Fq 'console.log(describeNoRepeatPaths(parseNoRepeatPaths(process.env.BACKEND_NO_REPEAT_PATHS)));' "$main_ts" || fail "proxy_cancel_retry: the start must check the list and log one line about it"
+grep -Fq "console.error(NO_REPEAT_PATHS_ENV + ':', (err as Error).message);" "$main_ts" || fail "proxy_cancel_retry: a malformed entry must end the start with its message"
+if grep -Eq "['\"\`]/[A-Za-z0-9]" "$no_repeat_ts"; then
+  fail "proxy_cancel_retry: the code must hold no path of the list; the list is deployment configuration"
+fi
+grep -Fq "if (method !== 'GET' && method !== 'HEAD') return false;" "$no_repeat_ts" || fail "proxy_cancel_retry: a HEAD counts as a GET, and an OPTIONS is never listed"
+grep -Fq 'if (list.isEveryRead) return true;' "$no_repeat_ts" || fail "proxy_cancel_retry: without the list every GET and HEAD counts as listed"
+grep -Fq "if (raw === undefined || raw.trim() === '') return { ...list, isEveryRead: true };" "$no_repeat_ts" || fail "proxy_cancel_retry: a missing or empty value must list every read"
+grep -Fq 'if (segments === null) return true;' "$no_repeat_ts" || fail "proxy_cancel_retry: a path that cannot be read safely counts as listed"
+grep -Fq 'BACKEND_NO_REPEAT_PATHS' "$repo_root/README.md" || fail "proxy_cancel_retry: README must document BACKEND_NO_REPEAT_PATHS"
+# The window is counted from the start of the outage, on a monotonic clock, and
+# the order of the events decides what starts one.
+outage_ts="$src/forward/backend-outage.service.ts"
+[ -f "$outage_ts" ] || fail "proxy_cancel_retry: missing $outage_ts"
+grep -Fq 'now: () => number = () => performance.now();' "$outage_ts" || fail "proxy_cancel_retry: the window must be counted on a monotonic clock a test can replace"
+if grep -Fq 'Date.now' "$outage_ts" || awk '/^  proxy\(/,/^  }$/' "$forward_ts" | grep -Fq 'Date.now'; then
+  fail "proxy_cancel_retry: the forward to the backend must not count its window on the wall clock"
+fi
+grep -Fq 'if (this.startedAt === null && answersWhenSent === this.answers) this.startedAt = this.now();' "$outage_ts" || fail "proxy_cancel_retry: only the first failure since the last answer starts an outage, and none of an attempt sent before that answer"
+awk '/^  answered\(\): void \{$/,/^  \}$/' "$outage_ts" | grep -Fxq '    this.startedAt = null;' || fail "proxy_cancel_retry: any answer of the backend must end the outage"
+grep -Fq 'const from = Math.min(arrivedAt, this.startedAt ?? arrivedAt);' "$outage_ts" || fail "proxy_cancel_retry: the window runs from the start of the outage, and never beyond the window from the arrival of the request"
+grep -Fq 'const remainingMs = this.outage.remainingMs(startedAt, this.config.backendRetryWindowMs);' "$forward_ts" || fail "proxy_cancel_retry: the forward must take what is left of the window from the outage"
+grep -Fq 'const isBackendAway = !isClientGone && !sent.reusedSocket && answerBytes() === 0 && isConnectionFailure(err);' "$forward_ts" || fail "proxy_cancel_retry: only a failed connection of the backend starts an outage: not a client that left, an answer that began or a kept connection that closed"
+grep -Fq 'if (isBackendAway) this.outage.failed(answersWhenSent);' "$forward_ts" || fail "proxy_cancel_retry: a failed connection must be reported with the answers its attempt had seen"
+[ "$(grep -Fc 'this.outage.answered();' "$forward_ts")" = "1" ] || fail "proxy_cancel_retry: every answer of the backend must end the outage, at the one place an answer arrives"
+for pinned in \
+  "'the list of the requests that must not run twice'" \
+  "'the start reads and checks the list'" \
+  "'a request that must not run twice is sent once: connection made and closed'" \
+  "'a request that must not run twice is asked again while its connect fails'" \
+  "'a request that must not run twice is not sent again over a reused connection'" \
+  "'without the list no read is sent again once its connection was made'" \
+  "'outage window: a request that arrives during an outage waits only for what is left'" \
+  "'outage window: a request that arrives after the window gets the 503 after one attempt'" \
+  "'outage window: after an answer the whole window is back'" \
+  "'outage window: two outages one after the other'" \
+  "'outage window: a hang up while other requests are answered starts no lasting outage'" \
+  "'outage window: a request waits no longer than the window from its arrival'"; do
+  grep -Fq "add($pinned," "$retry_test_js" || fail "proxy_cancel_retry: pin missing ($pinned)"
+done
 grep -Fq 'if (isAskedAgain && isConnectionFailure(err) && remainingMs > 0 && !isLastAttempt && canWait()) {' "$forward_ts" || fail "proxy_cancel_retry: every connection failure is retried inside the window, and only while a place to wait is free"
 grep -Fq "return code !== '' && !code.startsWith('ERR_') && !code.startsWith('HPE_');" "$forward_ts" || fail "proxy_cancel_retry: an error of this process and bytes that are no answer are no connection failure"
 grep -Fxq 'export const BACKEND_RETRY_MAX_WAITING = 100;' "$forward_ts" || fail "proxy_cancel_retry: at most 100 requests may wait for the backend"
