@@ -6,7 +6,7 @@ import { URL } from 'url';
 import { FRONT_API_CONFIG } from '../config/boot.module';
 import { backendPortFor, FrontApiConfig } from '../config/config';
 import { connectionOptions } from '../http/connection-headers';
-import { containSend, discardRestAfterAnswer } from '../http/forward-send';
+import { discardRestAfterAnswer } from '../http/forward-send';
 import { forwardHeaders } from '../http/request-target';
 import { answerHeaders, canWrite, endFailedForward, onUpstreamBreak } from '../http/response';
 import { BackendOutageService } from './backend-outage.service';
@@ -126,9 +126,9 @@ export class BackendForwardService {
     // idle one of the pool: the stale-socket retry, and every attempt of a read
     // that must not run twice.
     const forward = (isNewSocket: boolean): http.ClientRequest => {
-      p = http.request(isNewSocket ? { ...opts, agent: false } : opts, (up) => {
-        // Any answer of the backend ends an outage, and the wait.
-        wait.answered();
+      // The attempt is sent at the one place both upstreams share; any answer of
+      // the backend ends an outage, and the wait, there.
+      const attempt = wait.send(isNewSocket ? { ...opts, agent: false } : opts, (up) => {
         const chunks: Buffer[] = [];
         up.on('data', (c: Buffer) => chunks.push(c));
         up.on('end', () => {
@@ -146,10 +146,8 @@ export class BackendForwardService {
           answerBackendUnavailable(res);
         });
       });
-      containSend(p);
+      p = attempt.request;
       const sent = p;
-      // Whether the connection of this attempt was made, and what it read.
-      const attempt = wait.follow(sent);
       p.on('error', (err: NodeJS.ErrnoException) => {
         // A failed connection of the backend may be the start of an outage.
         attempt.failed(err, isClientGone);

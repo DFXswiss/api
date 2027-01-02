@@ -5,7 +5,7 @@ import { FRONT_API_CONFIG } from '../config/boot.module';
 import { backendPortFor, FrontApiConfig } from '../config/config';
 import { WalletOutageService } from '../forward/backend-outage.service';
 import { isConnectionFailure, isRetryableForward, logRoute, UpstreamWait } from '../forward/upstream-wait';
-import { containSend, discardRestAfterAnswer } from '../http/forward-send';
+import { discardRestAfterAnswer } from '../http/forward-send';
 import { forwardHeaders } from '../http/request-target';
 import { answerHeaders, canWrite, endFailedForward, onUpstreamBreak, sendJson } from '../http/response';
 import { requestPath } from '../listed-route/allowlist';
@@ -137,8 +137,6 @@ export class WalletForwardService {
       endFailedForward(res, () => answerWalletUnavailable(res));
     };
     const onAnswer = (up: http.IncomingMessage): void => {
-      // Any answer of the upstream ends an outage, and the wait.
-      wait.answered();
       if (isEventStream(up.headers)) {
         this.streams.set(res, up);
         res.on('close', () => this.streams.delete(res));
@@ -167,10 +165,10 @@ export class WalletForwardService {
       });
     };
     const forward = (): http.ClientRequest => {
-      p = http.request(opts, onAnswer);
-      containSend(p);
-      // Whether the connection of this attempt was made.
-      const attempt = wait.follow(p);
+      // The attempt is sent at the one place both upstreams share; any answer of
+      // the upstream ends an outage, and the wait, there.
+      const attempt = wait.send(opts, onAnswer);
+      p = attempt.request;
       p.on('error', (err: NodeJS.ErrnoException) => {
         // A failed connection of the upstream may be the start of an outage.
         attempt.failed(err, isClientGone);

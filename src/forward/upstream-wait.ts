@@ -1,4 +1,5 @@
 import * as http from 'http';
+import { containSend } from '../http/forward-send';
 import { UpstreamOutage } from './backend-outage.service';
 
 // The wait of a forwarded request for an upstream that is away, shared by the
@@ -13,6 +14,7 @@ import { UpstreamOutage } from './backend-outage.service';
 //   (src/forward/backend-outage.service.ts), the backoff inside it and the last
 //   attempt at its end;
 // - the bound on the requests that wait at the same time;
+// - the one place an attempt is sent to an upstream (RequestWait.send);
 // - whether the connection of an attempt was ever made, and which failure
 //   starts an outage;
 // - the line every wait logs when it ends.
@@ -80,6 +82,11 @@ export interface UpstreamAttempt {
   failed(err: NodeJS.ErrnoException, isClientGone: boolean): void;
 }
 
+// An attempt that was sent, with its request.
+export interface SentAttempt extends UpstreamAttempt {
+  request: http.ClientRequest;
+}
+
 // The wait of one forwarded request. A request waits once it has a retry
 // pending; only then it takes a place among the waiting requests and is judged
 // under the row of the wait. The resend at once on a new connection is no wait.
@@ -132,7 +139,7 @@ export class RequestWait {
   }
 
   // Any answer of the upstream ends an outage, and the wait of this request.
-  answered(): void {
+  private answered(): void {
     this.upstream.outage.answered();
     this.end();
   }
@@ -154,10 +161,24 @@ export class RequestWait {
     return waitMs;
   }
 
+  // Makes one attempt of the request: the one place a forwarded request is
+  // sent to an upstream, whichever it is. The attempt is contained
+  // (src/http/forward-send.ts) and followed, and any answer to it ends the
+  // outage and the wait before `onAnswer` gets it. The caller sends the body
+  // (or ends the request) and decides what a failure means.
+  send(opts: http.RequestOptions, onAnswer: (up: http.IncomingMessage) => void): SentAttempt {
+    const sent = http.request(opts, (up) => {
+      this.answered();
+      onAnswer(up);
+    });
+    containSend(sent);
+    return { request: sent, ...this.follow(sent) };
+  }
+
   // Follows one attempt. It leaves nothing on a connection of the upstream: its
   // one listener is set only on a socket that still connects, and taken off
   // when the attempt ends.
-  follow(sent: http.ClientRequest): UpstreamAttempt {
+  private follow(sent: http.ClientRequest): UpstreamAttempt {
     let answerBytes = (): number => 0;
     let isConnected = false;
     // The answers the upstream had given when this attempt was sent: its
