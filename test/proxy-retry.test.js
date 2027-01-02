@@ -2060,7 +2060,6 @@ support.loadFrontApi().then(async (s)=>{
   // must not run twice, and nothing waits: the record keeps the row ANY /*.
   add('connect bound: a connect that is not made is given up and the read sent again at once', () =>
     withStall(async (stall) => {
-      if (BACKEND_CONNECT_ATTEMPTS !== 2) fail('BACKEND_CONNECT_ATTEMPTS must be 2, is ' + BACKEND_CONNECT_ATTEMPTS);
       let requests = 0;
       const back = http.createServer((req, res) => {
         requests += 1;
@@ -2110,6 +2109,7 @@ support.loadFrontApi().then(async (s)=>{
         assertNoneWaiting(label);
       }
       await close(back);
+      if (BACKEND_CONNECT_ATTEMPTS !== 2) fail('BACKEND_CONNECT_ATTEMPTS must be 2, is ' + BACKEND_CONNECT_ATTEMPTS);
     }),
   );
 
