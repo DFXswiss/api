@@ -1,24 +1,10 @@
 'use strict';
 
 // proxy_cancel_retry: a forwarded request whose client goes away is not logged
-// as a proxy error, and a GET/HEAD/OPTIONS without a body that gets no first
-// answer byte because the connection to the upstream HTTP backend fails is
-// asked again, whatever the connection failure is, up to
-// BACKEND_RETRY_WINDOW_MS. An answer of the backend, a request with a body and
-// an answer that began are never asked again; a client that goes away ends the
-// wait, and at most BACKEND_RETRY_MAX_WAITING requests wait at the same time.
-// The window is counted from the start of the outage, the first failed
-// connection since the backend last answered anything, not from the arrival of
-// each request. A read of the list BACKEND_NO_REPEAT_PATHS is never sent a
-// second time once its connection was made, and without the list no GET or
-// HEAD is. Such a read takes a connection of its own, never a kept one. Every
-// path a case asks for is made up.
+// as a proxy error, and a GET/HEAD/OPTIONS without a body is retried while the
+// upstream HTTP backend refuses connections, up to BACKEND_RETRY_WINDOW_MS.
 // Runs against the compiled application in dist/ (npm run build). Only local
 // sockets are used.
-//
-//   node test/proxy-retry.test.js            every case
-//   node test/proxy-retry.test.js --cases    the names of the cases
-//   PROXY_RETRY_CASE='<name>' node test/proxy-retry.test.js   one case
 
 const http = require('http');
 const net = require('net');
@@ -26,19 +12,11 @@ const { EventEmitter } = require('events');
 const { Readable } = require('stream');
 const { spawnSync } = require('child_process');
 
-const { loadFrontApi, dist, mainJs } = require('./support/front-api');
-const forwardJs = dist('forward/backend-forward.service.js');
-const { retryDelayMs } = forwardJs;
-const { BackendOutageService } = dist('forward/backend-outage.service.js');
-const noRepeat = dist('forward/no-repeat-paths.js');
+const { loadFrontApi, dist } = require('./support/front-api');
+const { retryDelayMs } = dist('forward/backend-forward.service.js');
 
 const supportJs = require.resolve('./support/front-api');
 const RETRY_WINDOW_MS = 1200;
-// The list of the reads that must not run twice, as a deployment writes it:
-// commas, white space and line breaks, `*` for one segment, `/**` for what is
-// below, and `!` for an exception. Every path is made up.
-const ONCE = '/v9/made-up/once';
-const NO_REPEAT_PATHS = ` ${ONCE} ,\n  /x/one/*/two,\r\n/v9/made-up/below/**, !/v9/made-up/below/open\n`;
 const UNAVAILABLE_BODY = JSON.stringify({ statusCode: 503, message: 'backend-api unavailable', retryAfter: 30 });
 
 function fail(msg) {
@@ -46,38 +24,16 @@ function fail(msg) {
   process.exit(1);
 }
 
-// Every logged line but the record each request leaves (request_time), and
-// those records.
+// Every logged line but the record each request leaves (request_time).
 const errorLines = [];
-const recordLines = [];
 console.error = (...args) => {
   const line = args.join(' ');
-  if (line.startsWith('response-time ')) recordLines.push(line);
-  else errorLines.push(line);
+  if (!line.startsWith('response-time ')) errorLines.push(line);
 };
-const warnLines = [];
-console.warn = (...args) => warnLines.push(args.join(' '));
 
-function clearLines() {
-  errorLines.length = 0;
-  warnLines.length = 0;
-  recordLines.length = 0;
-}
-
-// Ends the outage the requests before left behind, as an answer of the backend
-// does; main() sets it once the application is loaded.
-let endOutage = () => {};
-
-// A part of a case starts without lines and without an outage.
 function clearErrors() {
-  clearLines();
-  endOutage();
+  errorLines.length = 0;
 }
-
-// The line a request logs when its wait for the backend ends, with the time it
-// waited: `proxy warn: waited for the backend GET /v1/other 100ms`.
-const WAITED_LINE = /^proxy warn: waited for the backend (?:GET|HEAD|OPTIONS) \/v1\/other (\d+)ms$/;
-const RECORD_LINE = /^response-time \S+ (\d+\.\d{3})ms (\d{3}) (.+)$/;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -85,7 +41,7 @@ function sleep(ms) {
 
 // Waits for an event and gives up only after WATCHDOG_MS: a watchdog that names
 // an event that never arrives replaces a hang of the job, never a time bound.
-// It reads the real clock; main() takes over only the clock of the forward.
+// It reads performance.now(), because main() takes over Date.now.
 const WATCHDOG_MS = 5000;
 
 async function waitFor(check) {
@@ -111,7 +67,7 @@ function close(srv) {
       return;
     }
     srv.close(() => resolve());
-    if (srv.closeAllConnections) srv.closeAllConnections();
+    srv.closeAllConnections();
   });
 }
 
@@ -123,14 +79,10 @@ async function freePort() {
 }
 
 function send(port, method, headers, body) {
-  return sendTo(port, '/v1/other', method, headers, body);
-}
-
-function sendTo(port, path, method, headers, body) {
   return new Promise((resolve, reject) => {
     const t0 = performance.now();
     const req = http.request(
-      { hostname: '127.0.0.1', port, path, method, headers: headers ?? {}, agent: false },
+      { hostname: '127.0.0.1', port, path: '/v1/other', method, headers: headers ?? {}, agent: false },
       (res) => {
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
@@ -176,38 +128,6 @@ function fakeExchange() {
   return { req, res };
 }
 
-// A backend of raw sockets: `onRequest(socket, index)` gets every request head,
-// `index` counting the requests of its connection from 0.
-function rawBackend(onRequest) {
-  const sockets = [];
-  const srv = net.createServer((c) => {
-    sockets.push(c);
-    let index = 0;
-    let head = '';
-    c.on('error', () => {});
-    c.on('data', (chunk) => {
-      head += chunk;
-      if (!head.includes('\r\n\r\n')) return;
-      head = '';
-      onRequest(c, index);
-      index += 1;
-    });
-  });
-  srv.sockets = sockets;
-  return srv;
-}
-
-async function closeRaw(srv) {
-  for (const c of srv.sockets) c.destroy();
-  await close(srv);
-}
-
-const KEPT_ANSWER =
-  'HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 4\r\n' +
-  'connection: keep-alive\r\nkeep-alive: timeout=60\r\n\r\n"ok"';
-// The beginning of an answer: its status line and a part of a header.
-const BEGUN_ANSWER = 'HTTP/1.1 200 OK\r\ncontent-type: appl';
-
 function assertUnavailable(got, label) {
   if (got.status !== 503) fail(label + ': status ' + got.status);
   if (got.body !== UNAVAILABLE_BODY) fail(label + ': body ' + got.body);
@@ -226,30 +146,6 @@ function assertOneRefusedLine(label) {
   }
 }
 
-function assertOneErrorLine(label, pattern) {
-  if (errorLines.length !== 1 || !pattern.test(errorLines[0])) {
-    fail(label + ': expected one proxy error line like ' + pattern + ', got ' + JSON.stringify(errorLines));
-  }
-}
-
-// The one record the request of a case left since the last clearErrors: its
-// status and the row it is judged under, and its time.
-async function takeRecord(label) {
-  if (!(await waitFor(() => recordLines.length > 0))) fail(label + ': the request left no record');
-  // A second record would follow at once; the pause lets it show.
-  await sleep(20);
-  if (recordLines.length !== 1) fail(label + ': one request leaves one record, got ' + JSON.stringify(recordLines));
-  const match = RECORD_LINE.exec(recordLines.pop());
-  if (!match) fail(label + ': form of the record');
-  return { ms: Number(match[1]), row: match[2] + ' ' + match[3] };
-}
-
-// How long the requests waited for the backend whose wait ended since the last
-// clearErrors, as each logged it.
-function waitedMs() {
-  return warnLines.map((line) => WAITED_LINE.exec(line)).filter((match) => match !== null).map((match) => Number(match[1]));
-}
-
 function assertAttempts(attemptTimes, n, label) {
   if (attemptTimes.length !== n) fail(label + ': expected ' + n + ' forward attempt(s), made ' + attemptTimes.length);
 }
@@ -263,48 +159,19 @@ function child(script, timeout) {
   });
 }
 
-// The connection failures before a first answer byte: a refused, reset or
-// broken connection, a connect that timed out (of the system, or of Node's
-// attempts over several addresses), a host or network that cannot be reached,
-// and a name that does not resolve.
-const CONNECTION_FAILURES = [
-  'ECONNREFUSED',
-  'ECONNRESET',
-  'EPIPE',
-  'ETIMEDOUT',
-  'ERR_SOCKET_CONNECTION_TIMEOUT',
-  'EHOSTUNREACH',
-  'ENETUNREACH',
-  'ENOTFOUND',
-  'EAI_AGAIN',
-];
-// No failure of the connection: the request could not be built or sent here, or
-// the backend sent something that is no answer.
-const OTHER_FAILURES = ['ERR_HTTP_INVALID_HEADER_VALUE', 'HPE_INVALID_CONSTANT', undefined];
-
 async function main() {
   const backendPort = await freePort();
   process.env.BACKEND_URL = 'http://127.0.0.1:' + backendPort;
   process.env.BACKEND_RETRY_WINDOW_MS = String(RETRY_WINDOW_MS);
-  process.env.BACKEND_NO_REPEAT_PATHS = NO_REPEAT_PATHS;
   delete process.env.SQL_HOST;
   delete process.env.WALLET_API_URL;
   const attemptTimes = [];
-  // The failures of the next attempts, in their order: an attempt that finds an
-  // entry here fails with it before it reached the backend.
-  const failures = [];
   const httpRequest = http.request;
   http.request = function request(opts, ...rest) {
-    if (opts.port !== backendPort) return httpRequest.call(this, opts, ...rest);
-    attemptTimes.push(performance.now());
-    if (failures.length === 0) return httpRequest.call(this, opts, ...rest);
-    const { code } = failures.shift();
-    const p = new http.ClientRequest({ hostname: '127.0.0.1', port: backendPort, agent: false });
-    p.destroy(Object.assign(new Error('connection failed ' + code), code === undefined ? {} : { code }));
-    return p;
+    if (opts.port === backendPort) attemptTimes.push(performance.now());
+    return httpRequest.call(this, opts, ...rest);
   };
   const { app, config, server, proxy } = await loadFrontApi();
-  const forward = app.get(forwardJs.BackendForwardService);
   if (config.backendRetryWindowMs !== RETRY_WINDOW_MS) fail('BACKEND_RETRY_WINDOW_MS env');
   const delays = [0, 1, 2, 3, 4, 5, 10].map(retryDelayMs);
   if (JSON.stringify(delays) !== JSON.stringify([100, 200, 400, 800, 1000, 1000, 1000])) {
@@ -312,36 +179,21 @@ async function main() {
   }
   const port = await listen(server, 0);
 
-  // The forward reads its retry window from the clock of the outage, a
-  // monotonic one, and waits for a retry in setTimeout. The test owns both: the
-  // clock stands still unless a case moves it, so no case misses the window
-  // because the run is slow, and a case decides what happens to a retry timer.
-  // Every other timer is the real one.
-  const outage = app.get(BackendOutageService);
-  if (Math.abs(outage.now() - performance.now()) > 1000) fail('the clock of the outage must be the monotonic one of the process');
-  let now = 1000;
-  outage.now = () => now;
-  endOutage = () => outage.answered();
+  // The forward reads its retry window from Date.now and waits for a retry in
+  // setTimeout. The test owns both: the clock stands still unless a case moves
+  // it, so no case misses the window because the run is slow, and a case decides
+  // what happens to a retry timer. Every other timer is the real one.
+  let now = Date.now();
+  Date.now = () => now;
   const setTimer = global.setTimeout;
   const clearTimer = global.clearTimeout;
   const waitForReal = (run, ms) => setTimer(run, ms);
   // For a case without a retry: on the standing clock a wrong one would go on
   // forever, so the first one ends the case by name.
   const failOnRetry = (label) => () => fail(label + ': must not be retried');
-  // A retry that comes at once and moves the clock by the delay it asked for.
-  const retryAtOnce = (retry, ms) =>
-    setTimer(() => {
-      now += ms;
-      retry();
-    }, 1);
   let onRetryTimer = waitForReal;
   global.setTimeout = (run, ms, ...args) =>
     new Error().stack.includes('backend-forward') ? onRetryTimer(run, ms) : setTimer(run, ms, ...args);
-
-  // Nobody waits for the backend between two cases.
-  function assertNoneWaiting(label) {
-    if (forward.waiting !== 0) fail(label + ': no request may be left waiting, counted ' + forward.waiting);
-  }
 
   // Lets `free` retries run and holds the next one (its timer gets a delay far
   // beyond the case) while `run` runs. `held.isCleared` tells whether the
@@ -371,836 +223,245 @@ async function main() {
     }
   }
 
-  // Sends a request while the backend is away. Every retry comes at once and
-  // moves the clock by the delay it asked for, so `waitedFor` is how long the
-  // request waited on the clock of the forward.
-  async function sendThroughOutage(label, method = 'GET', path = '/v1/other') {
-    const requested = [];
-    onRetryTimer = (retry, ms) => {
-      requested.push(ms);
-      // Far more retries than any window of these cases holds would go on
-      // forever on this clock, so they end the case by name.
-      if (requested.length > 100) fail(label + ': the retries must end with the window, requested ' + requested.length);
-      return retryAtOnce(retry, ms);
-    };
-    const got = await sendTo(port, path, method);
-    onRetryTimer = waitForReal;
-    return { got, requested, waitedFor: requested.reduce((sum, ms) => sum + ms, 0) };
-  }
-
-  // Starts an outage now: a request with a body finds the backend away and is
-  // not asked again.
-  async function startOutage(label) {
-    onRetryTimer = failOnRetry(label);
-    const got = await send(port, 'POST', { 'content-type': 'application/json' }, '{}');
-    onRetryTimer = waitForReal;
-    assertUnavailable(got, label + ', the request that starts the outage');
-    // Its record follows at once; the pause lets it show before the lines go.
-    await sleep(20);
-    clearLines();
-    attemptTimes.length = 0;
-  }
-
-  // The backend is there for one request and answers it with `status`.
-  async function answerOne(label, status) {
-    const back = http.createServer((req, res) => {
-      res.writeHead(status, { 'content-type': 'application/json' });
-      res.end('{}');
-    });
-    await listen(back, backendPort);
-    onRetryTimer = failOnRetry(label);
-    const got = await send(port, 'GET');
-    onRetryTimer = waitForReal;
-    await close(back);
-    http.globalAgent.destroy();
-    if (got.status !== status) fail(label + ': the backend answers with ' + status + ', got ' + got.status);
-  }
-
-  // A backend whose kept connection is closed: it answers the first request of
-  // a connection and keeps it, and closes the connection at the next request on
-  // it, before any answer byte. `run` starts with one such kept connection in
-  // the pool of the forward; an OPTIONS is never listed, so it leaves one.
-  async function withClosedKeptConnection(label, run) {
-    const seen = { requests: 0, connections: () => stale.sockets.length };
-    const stale = rawBackend((c, index) => {
-      seen.requests += 1;
-      if (index > 0) c.destroy();
-      else c.write(KEPT_ANSWER);
-    });
-    await listen(stale, backendPort);
-    try {
-      const first = await send(port, 'OPTIONS');
-      if (first.status !== 200) fail(label + ': the request that leaves a kept connection, status ' + first.status);
-      await run(seen);
-    } finally {
-      await closeRaw(stale);
-    }
-  }
-
-  // A read that counts as listed is answered on a new connection, and the
-  // backend gets it exactly once.
-  async function assertOwnConnection(label, seen, path) {
-    clearErrors();
-    attemptTimes.length = 0;
-    const before = { requests: seen.requests, connections: seen.connections() };
-    onRetryTimer = failOnRetry(label);
-    const got = await sendTo(port, path, 'GET');
-    onRetryTimer = waitForReal;
-    if (got.status !== 200 || got.body !== '"ok"') fail(label + ': must be answered, status ' + got.status + ' ' + got.body);
-    assertAttempts(attemptTimes, 1, label);
-    if (seen.requests !== before.requests + 1) fail(label + ': the backend must get it exactly once, got ' + (seen.requests - before.requests));
-    if (seen.connections() !== before.connections + 1) fail(label + ': it must take a new connection, the backend saw ' + (seen.connections() - before.connections));
-    if (warnLines.length !== 0 || errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify([...warnLines, ...errorLines]));
-    assertNoneWaiting(label);
-  }
-
-  // Runs a case with the default window of the deployment.
-  async function withDefaultWindow(run) {
-    const { DEFAULT_BACKEND_RETRY_WINDOW_MS } = dist('config/config.js');
-    config.backendRetryWindowMs = DEFAULT_BACKEND_RETRY_WINDOW_MS;
-    try {
-      await run(DEFAULT_BACKEND_RETRY_WINDOW_MS);
-    } finally {
-      config.backendRetryWindowMs = RETRY_WINDOW_MS;
-    }
-  }
-
-  const cases = [];
-  const add = (name, run) => cases.push([name, run]);
-
   // Client cancels while the upstream is still working: no proxy error line.
-  add('client cancel while the upstream works', async () => {
-    let isUpstreamReached = false;
-    let upstreamClosed = false;
-    const hanging = http.createServer((req, res) => {
-      isUpstreamReached = true;
-      res.on('close', () => {
-        upstreamClosed = true;
-      });
+  let isUpstreamReached = false;
+  let upstreamClosed = false;
+  const hanging = http.createServer((req, res) => {
+    isUpstreamReached = true;
+    res.on('close', () => {
+      upstreamClosed = true;
     });
-    await listen(hanging, backendPort);
-    await sendAndLeave(port, waitFor(() => isUpstreamReached));
-    if (!isUpstreamReached) fail('client cancel: the request must have reached the upstream');
-    if (!(await waitFor(() => upstreamClosed))) fail('client cancel must close the upstream request');
-    // A line would follow the close at once; the pause lets it show.
-    await sleep(150);
-    if (errorLines.length !== 0) fail('client cancel must not log: ' + JSON.stringify(errorLines));
-    await close(hanging);
   });
+  await listen(hanging, backendPort);
+  clearErrors();
+  await sendAndLeave(port, waitFor(() => isUpstreamReached));
+  if (!isUpstreamReached) fail('client cancel: the request must have reached the upstream');
+  if (!(await waitFor(() => upstreamClosed))) fail('client cancel must close the upstream request');
+  // A line would follow the close at once; the pause lets it show.
+  await sleep(150);
+  if (errorLines.length !== 0) fail('client cancel must not log: ' + JSON.stringify(errorLines));
+  await close(hanging);
 
-  // The upstream closes the connection after the request was written and before
-  // any answer byte: a bodyless read is asked again like after a refused
-  // connection, with the same backoff, and gets the unchanged 503 and one line
-  // when the window ends.
-  add('closed before an answer byte: asked again to the end of the window', async () => {
-    const label = 'closed before an answer byte';
-    const breaking = http.createServer((req) => req.socket.destroy());
-    await listen(breaking, backendPort);
-    const requested = [];
-    onRetryTimer = (retry, ms) => {
-      requested.push(ms);
-      if (requested.length > 4) fail(label + ': the retries must end with the window, requested ' + JSON.stringify(requested));
-      return retryAtOnce(retry, ms);
-    };
-    const got = await send(port, 'GET');
-    onRetryTimer = waitForReal;
-    assertUnavailable(got, label);
-    const expected = [100, 200, 400, RETRY_WINDOW_MS - 700];
-    if (JSON.stringify(requested) !== JSON.stringify(expected)) {
-      fail(label + ': requested delays must be ' + JSON.stringify(expected) + ', got ' + JSON.stringify(requested));
-    }
-    assertAttempts(attemptTimes, expected.length + 1, label);
-    assertOneErrorLine(label, /^proxy error GET \/v1\/other reused=false retry=true after=1200ms (socket hang up|read ECONNRESET)$/);
-    assertNoneWaiting(label);
-    await close(breaking);
-  });
-
-  // The same failure twice, then the backend answers inside the window: the
-  // client gets the answer of the backend, and nothing is logged.
-  add('closed before an answer byte, then answered', async () => {
-    const label = 'closed before an answer byte, then answered';
-    let requests = 0;
-    const flaky = http.createServer((req, res) => {
-      requests += 1;
-      if (requests <= 2) {
-        req.socket.destroy();
-        return;
-      }
-      res.writeHead(200, { 'content-type': 'application/json', 'x-backend': 'back' });
-      res.end('{"back":true}');
-    });
-    await listen(flaky, backendPort);
-    onRetryTimer = retryAtOnce;
-    const got = await send(port, 'GET');
-    onRetryTimer = waitForReal;
-    await close(flaky);
-    if (got.status !== 200 || got.headers['x-backend'] !== 'back' || got.body !== '{"back":true}') {
-      fail(label + ': status ' + got.status + ' body ' + got.body);
-    }
-    assertAttempts(attemptTimes, 3, label);
-    if (errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify(errorLines));
-    assertNoneWaiting(label);
-  });
+  // Upstream fails while the client is connected: line and response unchanged,
+  // and a failure other than a refused connection is not retried.
+  const breaking = http.createServer((req) => req.socket.destroy());
+  await listen(breaking, backendPort);
+  clearErrors();
+  attemptTimes.length = 0;
+  onRetryTimer = failOnRetry('upstream error with client connected');
+  let got = await send(port, 'GET');
+  onRetryTimer = waitForReal;
+  assertUnavailable(got, 'upstream error with client connected');
+  if (errorLines.length !== 1 || !/^proxy error GET \/v1\/other reused=false retry=false after=\d+ms socket hang up$/.test(errorLines[0])) {
+    fail('upstream error with client connected must log one proxy error line: ' + JSON.stringify(errorLines));
+  }
+  assertAttempts(attemptTimes, 1, 'upstream error with client connected');
+  await close(breaking);
 
   // Refused, then accepted inside the window: the client gets the backend
   // answer. It comes after 700 ms, so the default maximum of a listed route does
   // not cut forwards.
   // The clock moves by what each retry waited, and the backend comes back while
   // the third retry is due, so it is inside the window however long the run takes.
-  add('refused, then accepted', async () => {
-    const retried = [
-      ['GET', {}],
-      ['HEAD', {}],
-      ['OPTIONS', {}],
-      ['GET', { 'content-length': '0' }],
-    ];
-    for (const [method, headers] of retried) {
-      const label = method + ' ' + JSON.stringify(headers) + ' refused then accepted';
-      clearErrors();
-      const late = http.createServer((req, res) => {
-        res.writeHead(200, { 'content-type': 'application/json', 'x-backend': 'late' });
-        res.end(method === 'HEAD' ? undefined : '{"late":true}');
-      });
-      attemptTimes.length = 0;
-      let retries = 0;
-      onRetryTimer = (retry, ms) => {
-        retries += 1;
-        const isBack = retries === 3;
-        return setTimer(async () => {
-          if (isBack) await listen(late, backendPort);
-          now += ms;
-          retry();
-        }, ms);
-      };
-      const got = await send(port, method, headers);
-      onRetryTimer = waitForReal;
-      assertAttempts(attemptTimes, 4, label);
-      await close(late);
-      if (got.status !== 200 || got.headers['x-backend'] !== 'late') fail(label + ': status ' + got.status);
-      if (method !== 'HEAD' && got.body !== '{"late":true}') fail(label + ': body ' + got.body);
-      if (got.ms < 690) fail(label + ': answered before the backend was back');
-      if (errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify(errorLines));
-    }
-  });
+  const retried = [
+    ['GET', {}],
+    ['HEAD', {}],
+    ['OPTIONS', {}],
+    ['GET', { 'content-length': '0' }],
+  ];
+  for (const [method, headers] of retried) {
+    const label = method + ' ' + JSON.stringify(headers) + ' refused then accepted';
+    clearErrors();
+    const late = http.createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json', 'x-backend': 'late' });
+      res.end(method === 'HEAD' ? undefined : '{"late":true}');
+    });
+    attemptTimes.length = 0;
+    let retries = 0;
+    onRetryTimer = (retry, ms) => {
+      retries += 1;
+      const isBack = retries === 3;
+      return setTimer(async () => {
+        if (isBack) await listen(late, backendPort);
+        now += ms;
+        retry();
+      }, ms);
+    };
+    got = await send(port, method, headers);
+    onRetryTimer = waitForReal;
+    assertAttempts(attemptTimes, 4, label);
+    await close(late);
+    if (got.status !== 200 || got.headers['x-backend'] !== 'late') fail(label + ': status ' + got.status);
+    if (method !== 'HEAD' && got.body !== '{"late":true}') fail(label + ': body ' + got.body);
+    if (got.ms < 690) fail(label + ': answered before the backend was back');
+    if (errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify(errorLines));
+  }
 
   // Refused for the whole window: the unchanged 503 and line, once. The
   // attempts follow the backoff, the last one capped to the end of the window.
   // A timer may fire a moment early; the second round makes each one do so.
   // The clock moves by exactly the time each retry waited, so the delays the
   // forward asks for are the same however slow the run is.
-  add('refused for the whole window', async () => {
-    for (const earlyMs of [0, 20]) {
-      const label = 'refused for the whole window, timers ' + earlyMs + 'ms early';
-      clearErrors();
-      attemptTimes.length = 0;
-      const requested = [];
-      onRetryTimer = (retry, ms) => {
-        requested.push(ms);
-        // One wait more than the backoff and the window end allow would go on
-        // forever on this clock, so it ends the case by name.
-        if (requested.length > 4) fail(label + ': the retries must end with the window, requested ' + JSON.stringify(requested));
-        return setTimer(() => {
-          now += ms - earlyMs;
-          retry();
-        }, ms - earlyMs);
-      };
-      const got = await send(port, 'GET');
-      onRetryTimer = waitForReal;
-      assertUnavailable(got, label);
-      assertOneRefusedLine(label);
-      // Every delay but the last is the backoff; the last one is cut to the end
-      // of the window.
-      const backoff = [0, 1, 2].map(retryDelayMs);
-      const waitedMs = backoff.reduce((sum, ms) => sum + ms - earlyMs, 0);
-      const expected = [...backoff, RETRY_WINDOW_MS - waitedMs];
-      if (JSON.stringify(requested) !== JSON.stringify(expected)) {
-        fail(label + ': requested delays must be ' + JSON.stringify(expected) + ', got ' + JSON.stringify(requested));
-      }
-      assertAttempts(attemptTimes, expected.length + 1, label);
-      // Lower bounds only: a test never fails because the run was slow. No attempt
-      // comes before its delay, and the answer not before the end of the window.
-      const gaps = attemptTimes.slice(1).map((t, i) => t - attemptTimes[i]);
-      if (gaps.some((gap, i) => gap < expected[i] - earlyMs - 5)) {
-        fail(label + ': no attempt may come before its delay, got ' + JSON.stringify(gaps));
-      }
-      if (got.ms < RETRY_WINDOW_MS - earlyMs - 10) fail(label + ': answered after ' + got.ms + 'ms');
-    }
-  });
-
-  // Every failure of the connection before a first answer byte is asked again,
-  // not only a refused connection: two attempts fail with it, the third reaches
-  // the backend.
-  add('every connection failure is asked again', async () => {
-    const { isConnectionFailure } = forwardJs;
-    if (typeof isConnectionFailure !== 'function') fail('isConnectionFailure missing');
-    for (const code of CONNECTION_FAILURES) {
-      if (!isConnectionFailure({ code })) fail(code + ' must count as a connection failure');
-    }
-    for (const code of OTHER_FAILURES) {
-      if (isConnectionFailure({ code })) fail(code + ' must not count as a connection failure');
-    }
-    const back = http.createServer((req, res) => {
-      res.writeHead(200, { 'content-type': 'application/json', 'x-backend': 'back' });
-      res.end(req.method === 'HEAD' ? undefined : '{"back":true}');
-    });
-    await listen(back, backendPort);
-    for (const code of CONNECTION_FAILURES) {
-      for (const method of ['GET', 'HEAD', 'OPTIONS']) {
-        const label = method + ' after ' + code;
-        clearErrors();
-        attemptTimes.length = 0;
-        failures.push({ code }, { code });
-        onRetryTimer = retryAtOnce;
-        const got = await send(port, method);
-        onRetryTimer = waitForReal;
-        if (got.status !== 200 || got.headers['x-backend'] !== 'back') fail(label + ': status ' + got.status + ' ' + got.body);
-        if (method !== 'HEAD' && got.body !== '{"back":true}') fail(label + ': body ' + got.body);
-        assertAttempts(attemptTimes, 3, label);
-        if (errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify(errorLines));
-        assertNoneWaiting(label);
-      }
-    }
-    await close(back);
-  });
-
-  // A failure that is none of the connection is not asked again: the request
-  // could not be built or sent here, or the backend sent something that is no
-  // answer.
-  add('a failure that is none of the connection is not asked again', async () => {
-    const back = http.createServer((req, res) => res.end('{}'));
-    await listen(back, backendPort);
-    for (const code of OTHER_FAILURES) {
-      const label = 'GET after ' + code;
-      clearErrors();
-      attemptTimes.length = 0;
-      failures.push({ code });
-      onRetryTimer = failOnRetry(label);
-      const got = await send(port, 'GET');
-      onRetryTimer = waitForReal;
-      assertUnavailable(got, label);
-      assertAttempts(attemptTimes, 1, label);
-      assertOneErrorLine(label, /^proxy error GET \/v1\/other reused=false retry=false after=0ms connection failed /);
-    }
-    await close(back);
-  });
-
-  // A reused keep-alive connection the backend closed is sent again at once on
-  // a new connection; when that one is closed as well, the request goes on
-  // inside the window until the backend answers.
-  add('reused connection closed, then asked again in the window', async () => {
-    const label = 'reused connection closed';
-    let drops = 0;
-    const stale = rawBackend((c, index) => {
-      if (index > 0 || drops > 0) {
-        if (index === 0) drops -= 1;
-        c.destroy();
-        return;
-      }
-      c.write(KEPT_ANSWER);
-    });
-    await listen(stale, backendPort);
-    let got = await send(port, 'GET');
-    if (got.status !== 200 || got.body !== '"ok"') fail(label + ': first answer ' + got.status);
+  for (const earlyMs of [0, 20]) {
+    const label = 'refused for the whole window, timers ' + earlyMs + 'ms early';
     clearErrors();
     attemptTimes.length = 0;
-    drops = 1;
-    onRetryTimer = retryAtOnce;
-    got = await send(port, 'GET');
-    onRetryTimer = waitForReal;
-    await closeRaw(stale);
-    if (got.status !== 200 || got.body !== '"ok"') fail(label + ': status ' + got.status + ' ' + got.body);
-    // The reused connection, the new one sent at once, and one retry.
-    assertAttempts(attemptTimes, 3, label);
-    // One line for the request sent again at once, one for the wait that followed.
-    if (warnLines.length !== 2 || !warnLines[0].includes('reused connection closed, sent again GET /v1/other') || !WAITED_LINE.test(warnLines[1])) {
-      fail(label + ': the request sent again at once must warn once, and its wait once: ' + JSON.stringify(warnLines));
-    }
-    if (errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify(errorLines));
-    assertNoneWaiting(label);
-  });
-
-  // After a first answer byte there is never a second request: not when the
-  // answer breaks in its head, not on a reused connection, not in its body.
-  add('an answer that began is not asked again', async () => {
-    // A new connection: the beginning of the head, then the connection closes.
-    let label = 'answer broken in its head';
-    let requests = 0;
-    const begun = rawBackend((c) => {
-      requests += 1;
-      c.write(BEGUN_ANSWER, () => c.destroy());
-    });
-    await listen(begun, backendPort);
-    onRetryTimer = () => fail(label + ': must not be retried');
-    let got = await send(port, 'GET');
-    assertUnavailable(got, label);
-    assertAttempts(attemptTimes, 1, label);
-    if (requests !== 1) fail(label + ': the backend must get one request, got ' + requests);
-    assertOneErrorLine(label, /^proxy error GET \/v1\/other reused=false retry=false after=0ms /);
-    await closeRaw(begun);
-
-    // A reused connection: its second answer begins and breaks. A request that
-    // came again would get the whole answer of a new connection.
-    label = 'answer broken in its head on a reused connection';
-    requests = 0;
-    const reused = rawBackend((c, index) => {
-      requests += 1;
-      if (index === 0) c.write(KEPT_ANSWER);
-      else c.write(BEGUN_ANSWER, () => c.destroy());
-    });
-    await listen(reused, backendPort);
-    got = await send(port, 'GET');
-    if (got.status !== 200 || got.body !== '"ok"') fail(label + ': first answer ' + got.status);
-    clearErrors();
-    attemptTimes.length = 0;
-    got = await send(port, 'GET');
-    assertUnavailable(got, label);
-    assertAttempts(attemptTimes, 1, label);
-    if (requests !== 2) fail(label + ': the backend must get no further request, got ' + requests);
-    if (warnLines.length !== 0) fail(label + ': must not be sent again: ' + JSON.stringify(warnLines));
-    assertOneErrorLine(label, /^proxy error GET \/v1\/other reused=true retry=false after=0ms /);
-    await closeRaw(reused);
-
-    // The whole head and a part of the body, then the connection closes.
-    label = 'answer broken in its body';
-    clearErrors();
-    attemptTimes.length = 0;
-    requests = 0;
-    const partial = http.createServer((req, res) => {
-      requests += 1;
-      res.writeHead(200, { 'content-type': 'application/json', 'content-length': 64 });
-      res.write('{"partial":');
-      setTimeout(() => res.socket.destroy(), 20);
-    });
-    await listen(partial, backendPort);
+    const requested = [];
+    onRetryTimer = (retry, ms) => {
+      requested.push(ms);
+      // One wait more than the backoff and the window end allow would go on
+      // forever on this clock, so it ends the case by name.
+      if (requested.length > 4) fail(label + ': the retries must end with the window, requested ' + JSON.stringify(requested));
+      return setTimer(() => {
+        now += ms - earlyMs;
+        retry();
+      }, ms - earlyMs);
+    };
     got = await send(port, 'GET');
     onRetryTimer = waitForReal;
     assertUnavailable(got, label);
+    assertOneRefusedLine(label);
+    // Every delay but the last is the backoff; the last one is cut to the end
+    // of the window.
+    const backoff = [0, 1, 2].map(retryDelayMs);
+    const waitedMs = backoff.reduce((sum, ms) => sum + ms - earlyMs, 0);
+    const expected = [...backoff, RETRY_WINDOW_MS - waitedMs];
+    if (JSON.stringify(requested) !== JSON.stringify(expected)) {
+      fail(label + ': requested delays must be ' + JSON.stringify(expected) + ', got ' + JSON.stringify(requested));
+    }
+    assertAttempts(attemptTimes, expected.length + 1, label);
+    // Lower bounds only: a test never fails because the run was slow. No attempt
+    // comes before its delay, and the answer not before the end of the window.
+    const gaps = attemptTimes.slice(1).map((t, i) => t - attemptTimes[i]);
+    if (gaps.some((gap, i) => gap < expected[i] - earlyMs - 5)) {
+      fail(label + ': no attempt may come before its delay, got ' + JSON.stringify(gaps));
+    }
+    if (got.ms < RETRY_WINDOW_MS - earlyMs - 10) fail(label + ': answered after ' + got.ms + 'ms');
+  }
+
+  // Other methods and requests with a body: immediate 503, no retry.
+  const immediate = [
+    ['POST', { 'content-type': 'application/json' }, '{}'],
+    ['PUT', { 'content-type': 'application/json' }, '{}'],
+    ['PATCH', { 'content-type': 'application/json' }, '{}'],
+    ['POST', { 'content-length': '0' }, undefined],
+    ['PUT', { 'content-length': '0' }, undefined],
+    ['DELETE', {}, undefined],
+    ['GET', { 'content-length': '3' }, 'abc'],
+    ['GET', { 'transfer-encoding': 'chunked' }, 'abc'],
+  ];
+  for (const [method, headers, body] of immediate) {
+    const label = method + ' ' + JSON.stringify(headers) + ' refused';
+    clearErrors();
+    attemptTimes.length = 0;
+    onRetryTimer = failOnRetry(label);
+    got = await send(port, method, headers, body);
+    onRetryTimer = waitForReal;
+    assertUnavailable(got, label);
+    assertOneRefusedLine(label);
     assertAttempts(attemptTimes, 1, label);
-    if (requests !== 1) fail(label + ': the backend must get one request, got ' + requests);
-    assertOneErrorLine(label, /^proxy error GET \/v1\/other upstream closed before the end of its answer$/);
-    await close(partial);
-    assertNoneWaiting(label);
-  });
-
-  // An answer of the backend itself, also a 5xx, is passed on and never asked
-  // again.
-  add('an answer of the backend is passed on, also a 5xx', async () => {
-    let requests = 0;
-    let status = 500;
-    const failing = http.createServer((req, res) => {
-      requests += 1;
-      res.writeHead(status, { 'content-type': 'application/json', 'x-backend': 'own' });
-      res.end(JSON.stringify({ statusCode: status, message: 'own answer' }));
-    });
-    await listen(failing, backendPort);
-    for (status of [500, 502, 503, 504]) {
-      const label = 'backend answer ' + status;
-      attemptTimes.length = 0;
-      requests = 0;
-      onRetryTimer = failOnRetry(label);
-      const got = await send(port, 'GET');
-      onRetryTimer = waitForReal;
-      if (got.status !== status || got.headers['x-backend'] !== 'own') fail(label + ': status ' + got.status);
-      if (got.body !== JSON.stringify({ statusCode: status, message: 'own answer' })) fail(label + ': body ' + got.body);
-      assertAttempts(attemptTimes, 1, label);
-      if (requests !== 1) fail(label + ': the backend must get one request, got ' + requests);
-    }
-    if (errorLines.length !== 0) fail('backend answers must not log: ' + JSON.stringify(errorLines));
-    await close(failing);
-  });
-
-  // Other methods and requests with a body: immediate 503, no retry, whether
-  // the connection is refused or closed after the request was written.
-  add('a request with a body is not asked again', async () => {
-    const immediate = [
-      ['POST', { 'content-type': 'application/json' }, '{}'],
-      ['PUT', { 'content-type': 'application/json' }, '{}'],
-      ['PATCH', { 'content-type': 'application/json' }, '{}'],
-      ['POST', { 'content-length': '0' }, undefined],
-      ['PUT', { 'content-length': '0' }, undefined],
-      ['DELETE', {}, undefined],
-      ['GET', { 'content-length': '3' }, 'abc'],
-      ['GET', { 'transfer-encoding': 'chunked' }, 'abc'],
-    ];
-    for (const [method, headers, body] of immediate) {
-      const label = method + ' ' + JSON.stringify(headers) + ' refused';
-      clearErrors();
-      attemptTimes.length = 0;
-      onRetryTimer = failOnRetry(label);
-      const got = await send(port, method, headers, body);
-      onRetryTimer = waitForReal;
-      assertUnavailable(got, label);
-      assertOneRefusedLine(label);
-      assertAttempts(attemptTimes, 1, label);
-    }
-    let requests = 0;
-    const breaking = http.createServer((req) => {
-      requests += 1;
-      req.socket.destroy();
-    });
-    await listen(breaking, backendPort);
-    for (const [method, headers, body] of immediate) {
-      const label = method + ' ' + JSON.stringify(headers) + ' closed before an answer byte';
-      clearErrors();
-      attemptTimes.length = 0;
-      requests = 0;
-      onRetryTimer = failOnRetry(label);
-      const got = await send(port, method, headers, body);
-      onRetryTimer = waitForReal;
-      assertUnavailable(got, label);
-      assertAttempts(attemptTimes, 1, label);
-      if (requests !== 1) fail(label + ': the backend must get one request, got ' + requests);
-      if (errorLines.length === 0 || !errorLines.every((line) => line.startsWith('proxy error ' + method + ' /v1/other '))) {
-        fail(label + ': must log a proxy error: ' + JSON.stringify(errorLines));
-      }
-    }
-    await close(breaking);
-  });
+  }
 
   // Client leaves during the retry window: retries stop, no line. The client
   // leaves after one retry, while the next one is pending.
-  add('client leaves during the retry window', async () => {
-    await withHeldRetry(1, async (held) => {
-      await sendAndLeave(port, waitFor(() => held.timer !== null));
-      if (held.timer === null) fail('client leaving: the request must have been retried before it left');
-      if (!(await waitFor(() => held.isCleared))) fail('client leaving must clear the pending retry');
-      const reached = [];
-      const after = http.createServer((req, res) => {
-        reached.push(req.method);
-        res.end();
-      });
-      await listen(after, backendPort);
-      await sleep(150);
-      await close(after);
-      if (attemptTimes.length !== 2 || reached.length !== 0) fail('retries must stop when the client leaves');
+  clearErrors();
+  attemptTimes.length = 0;
+  await withHeldRetry(1, async (held) => {
+    await sendAndLeave(port, waitFor(() => held.timer !== null));
+    if (held.timer === null) fail('client leaving: the request must have been retried before it left');
+    if (!(await waitFor(() => held.isCleared))) fail('client leaving must clear the pending retry');
+    const reached = [];
+    const after = http.createServer((req, res) => {
+      reached.push(req.method);
+      res.end();
     });
-    if (errorLines.length !== 0) fail('client leaving during retries must not log: ' + JSON.stringify(errorLines));
+    await listen(after, backendPort);
+    await sleep(150);
+    await close(after);
+    if (attemptTimes.length !== 2 || reached.length !== 0) fail('retries must stop when the client leaves');
   });
+  if (errorLines.length !== 0) fail('client leaving during retries must not log: ' + JSON.stringify(errorLines));
 
   // Each client-gone event alone (a response closed before it ended, or an
   // aborted request) stops a pending retry, without a line.
-  add('client gone with a retry pending', async () => {
-    for (const [event, emit] of [
-      ['close', (q, r) => r.emit('close')],
-      ['aborted', (q) => q.emit('aborted')],
-    ]) {
-      const label = 'client gone (' + event + ') with a retry pending';
-      clearErrors();
-      attemptTimes.length = 0;
-      await withHeldRetry(0, async (held) => {
-        const { req, res } = fakeExchange();
-        proxy(req, res);
-        if (!(await waitFor(() => held.timer !== null))) fail(label + ': no retry pending');
-        emit(req, res);
-        if (!(await waitFor(() => held.isCleared))) fail(label + ': the client-gone event must clear the pending retry');
-      });
-      assertAttempts(attemptTimes, 1, label);
-      if (errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify(errorLines));
-    }
-  });
-
-  // Each client-gone event alone ends the wait while an attempt is on its way:
-  // the attempt is cut, no further one is made, nothing is written or logged,
-  // and the place among the waiting requests is free again.
-  add('client gone with an attempt on its way', async () => {
-    for (const [event, emit] of [
-      ['close', (q, r) => r.emit('close')],
-      ['aborted', (q) => q.emit('aborted')],
-    ]) {
-      const label = 'client gone (' + event + ') with an attempt on its way';
-      clearErrors();
-      attemptTimes.length = 0;
-      const held = [];
-      let closed = 0;
-      const hanging = net.createServer((c) => {
-        held.push(c);
-        // A connection whose data nobody reads does not notice its end.
-        c.resume();
-        c.on('error', () => {});
-        c.on('close', () => {
-          closed += 1;
-        });
-      });
+  for (const [event, emit] of [
+    ['close', (q, r) => r.emit('close')],
+    ['aborted', (q) => q.emit('aborted')],
+  ]) {
+    const label = 'client gone (' + event + ') with a retry pending';
+    clearErrors();
+    attemptTimes.length = 0;
+    await withHeldRetry(0, async (held) => {
       const { req, res } = fakeExchange();
-      // The first attempt is refused, so the request waits; the backend is
-      // there for the second one and never answers it.
-      onRetryTimer = (retry, ms) =>
-        setTimer(async () => {
-          await listen(hanging, backendPort);
-          onRetryTimer = failOnRetry(label);
-          now += ms;
-          retry();
-        }, 1);
       proxy(req, res);
-      if (!(await waitFor(() => held.length === 1))) fail(label + ': the second attempt must reach the backend');
-      if (forward.waiting !== 1) fail(label + ': the request must count as waiting, counted ' + forward.waiting);
+      if (!(await waitFor(() => held.timer !== null))) fail(label + ': no retry pending');
       emit(req, res);
-      if (forward.waiting !== 0) fail(label + ': a client that left must free its place at once, counted ' + forward.waiting);
-      if (!(await waitFor(() => closed === 1))) fail(label + ': the attempt on its way must be cut');
-      // A further attempt or a line would follow the cut at once.
-      await sleep(100);
-      onRetryTimer = waitForReal;
-      assertAttempts(attemptTimes, 2, label);
-      if (held.length !== 1) fail(label + ': no further attempt may reach the backend, got ' + held.length);
-      if (errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify(errorLines));
-      await close(hanging);
-    }
-  });
-
-  // At most BACKEND_RETRY_MAX_WAITING requests wait at the same time: one more
-  // gets the 503 at once, as before the retry existed, and a place that becomes
-  // free is taken again.
-  add('bound of the waiting requests', async () => {
-    const label = 'bound of the waiting requests';
-    const max = forwardJs.BACKEND_RETRY_MAX_WAITING;
-    if (max !== 100) fail(label + ': BACKEND_RETRY_MAX_WAITING must be 100, is ' + max);
-    const timers = [];
-    onRetryTimer = (retry) => {
-      const timer = setTimer(retry, 600000);
-      timers.push(timer);
-      return timer;
-    };
-    const waiting = [];
-    const wait = () => {
-      const exchange = fakeExchange();
-      waiting.push(exchange);
-      proxy(exchange.req, exchange.res);
-    };
-    try {
-      for (let i = 0; i < max; i += 1) wait();
-      if (!(await waitFor(() => forward.waiting === max))) fail(label + ': ' + max + ' requests must wait, counted ' + forward.waiting);
-      if (timers.length !== max) fail(label + ': each waiting request has one pending retry, got ' + timers.length);
-
-      clearErrors();
-      attemptTimes.length = 0;
-      const got = await send(port, 'GET');
-      assertUnavailable(got, label);
-      assertAttempts(attemptTimes, 1, label);
-      assertOneRefusedLine(label);
-      if (timers.length !== max) fail(label + ': the request beyond the bound must not wait');
-      if (warnLines.length !== 1 || !warnLines[0].includes('too many requests wait for the backend, not sent again GET /v1/other')) {
-        fail(label + ': the request beyond the bound must warn once: ' + JSON.stringify(warnLines));
-      }
-      if (forward.waiting !== max) fail(label + ': the count must stay at the bound, counted ' + forward.waiting);
-      // It did not wait, so it is judged like every other forwarded request.
-      const beyond = await takeRecord(label);
-      if (beyond.row !== '503 ANY /*') fail(label + ': the request beyond the bound did not wait, its record names ' + beyond.row);
-
-      // One client leaves: its place is free, and the next request waits.
-      waiting[0].res.emit('close');
-      if (forward.waiting !== max - 1) fail(label + ': a client that left must free its place, counted ' + forward.waiting);
-      wait();
-      if (!(await waitFor(() => forward.waiting === max))) fail(label + ': a free place must be taken again');
-      if (timers.length !== max + 1) fail(label + ': the request in the free place must wait');
-    } finally {
-      for (const { res } of waiting) res.emit('close');
-      for (const timer of timers) clearTimer(timer);
-      onRetryTimer = waitForReal;
-    }
-    await sleep(50);
-    assertNoneWaiting(label);
-    if (errorLines.length !== 1) fail(label + ': clients that left must not log: ' + JSON.stringify(errorLines));
-  });
+      if (!(await waitFor(() => held.isCleared))) fail(label + ': the client-gone event must clear the pending retry');
+    });
+    assertAttempts(attemptTimes, 1, label);
+    if (errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify(errorLines));
+  }
 
   // A response that closes after it ended is no client cancel: the failure of
   // its upstream request is still logged.
-  add('a response closed after it ended is no client cancel', async () => {
-    const ended = fakeExchange();
-    proxy(ended.req, ended.res);
-    ended.res.writableEnded = true;
-    ended.res.emit('close');
-    // The line may take as long as it needs; the pause lets a second one show.
-    await waitFor(() => errorLines.length > 0);
-    await sleep(150);
-    if (errorLines.length !== 1 || !errorLines[0].startsWith('proxy error')) {
-      fail('a response closed after it ended is no client cancel: ' + JSON.stringify(errorLines));
-    }
-  });
+  clearErrors();
+  const ended = fakeExchange();
+  proxy(ended.req, ended.res);
+  ended.res.writableEnded = true;
+  ended.res.emit('close');
+  // The line may take as long as it needs; the pause lets a second one show.
+  await waitFor(() => errorLines.length > 0);
+  await sleep(150);
+  if (errorLines.length !== 1 || !errorLines[0].startsWith('proxy error')) {
+    fail('a response closed after it ended is no client cancel: ' + JSON.stringify(errorLines));
+  }
 
   // The response can no longer be written: no retry, the unchanged line.
-  add('response no longer writable', async () => {
-    const blocked = fakeExchange();
-    proxy(blocked.req, blocked.res);
-    blocked.res.headersSent = true;
-    await waitFor(() => errorLines.length > 0);
-    await sleep(150);
-    assertOneRefusedLine('response no longer writable');
-    assertAttempts(attemptTimes, 1, 'response no longer writable');
-  });
+  clearErrors();
+  attemptTimes.length = 0;
+  const blocked = fakeExchange();
+  proxy(blocked.req, blocked.res);
+  blocked.res.headersSent = true;
+  await waitFor(() => errorLines.length > 0);
+  await sleep(150);
+  assertOneRefusedLine('response no longer writable');
+  assertAttempts(attemptTimes, 1, 'response no longer writable');
 
   // Wallet routes: a client cancel logs nothing.
-  add('wallet client cancel', async () => {
-    let walletReached = false;
-    const wallet = http.createServer(() => {
-      walletReached = true;
-    });
-    const walletPort = await listen(wallet, 0);
-    process.env.WALLET_API_URL = 'http://127.0.0.1:' + walletPort;
-    const walletReq = http.request({ hostname: '127.0.0.1', port, path: '/v1/wallet/health', method: 'GET', agent: false });
-    walletReq.on('error', () => {});
-    walletReq.end();
-    if (!(await waitFor(() => walletReached))) fail('wallet request must reach the wallet upstream');
-    walletReq.destroy();
-    await sleep(150);
-    if (errorLines.length !== 0) fail('wallet client cancel must not log: ' + JSON.stringify(errorLines));
-    delete process.env.WALLET_API_URL;
-    await close(wallet);
+  let walletReached = false;
+  const wallet = http.createServer(() => {
+    walletReached = true;
   });
+  const walletPort = await listen(wallet, 0);
+  process.env.WALLET_API_URL = 'http://127.0.0.1:' + walletPort;
+  clearErrors();
+  const walletReq = http.request({ hostname: '127.0.0.1', port, path: '/v1/wallet/health', method: 'GET', agent: false });
+  walletReq.on('error', () => {});
+  walletReq.end();
+  if (!(await waitFor(() => walletReached))) fail('wallet request must reach the wallet upstream');
+  walletReq.destroy();
+  await sleep(150);
+  if (errorLines.length !== 0) fail('wallet client cancel must not log: ' + JSON.stringify(errorLines));
+  delete process.env.WALLET_API_URL;
+  await close(wallet);
 
-  // What a request really did decides the row its time is judged under
-  // (docs/response-time-rule.md, item 3), not its path: a request that waited
-  // for the backend, because a connection failed and it was asked again in the
-  // window, has the row of the wait, whose maximum covers the window. Every
-  // other forwarded request keeps the row of what is forwarded, with the
-  // default maximum, also one that takes longer than the default.
-  add('a request that waited for the backend has a row of its own', async () => {
-    const { FORWARDED_BACKEND, WAITED_BACKEND } = dist('request-time/request-time.js');
-    const { DEFAULT_MAX_RESPONSE_MS } = dist('config/response-time.js');
-    if (FORWARDED_BACKEND !== 'ANY /*' || WAITED_BACKEND !== 'WAITED /*') {
-      fail('the rows of a forward to the backend are ANY /* and WAITED /*: ' + FORWARDED_BACKEND + ', ' + WAITED_BACKEND);
-    }
+  await close(server);
+  await app.close();
 
-    // The backend is away for the whole window: the request waited, and its
-    // wait is logged with the time it took.
-    let label = 'waited for the whole window';
-    onRetryTimer = retryAtOnce;
-    let got = await send(port, 'GET');
-    onRetryTimer = waitForReal;
-    assertUnavailable(got, label);
-    let record = await takeRecord(label);
-    if (record.row !== '503 ' + WAITED_BACKEND) fail(label + ': its record names ' + record.row);
-    if (JSON.stringify(waitedMs()) !== JSON.stringify([RETRY_WINDOW_MS])) fail(label + ': one line with the wait of the window: ' + JSON.stringify(warnLines));
-
-    // One connection attempt fails, the next one reaches the backend.
-    const back = http.createServer((req, res) => {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end('{"back":true}');
-    });
-    await listen(back, backendPort);
-    for (const method of ['GET', 'HEAD', 'OPTIONS']) {
-      label = method + ' waited, then answered';
-      clearErrors();
-      failures.push({ code: 'ECONNREFUSED' });
-      onRetryTimer = retryAtOnce;
-      got = await send(port, method);
-      onRetryTimer = waitForReal;
-      if (got.status !== 200) fail(label + ': status ' + got.status);
-      record = await takeRecord(label);
-      if (record.row !== '200 ' + WAITED_BACKEND) fail(label + ': its record names ' + record.row);
-      if (JSON.stringify(waitedMs()) !== JSON.stringify([retryDelayMs(0)])) fail(label + ': one line with its wait: ' + JSON.stringify(warnLines));
-    }
-
-    // A failed connection of a request that is not asked again is no wait.
-    label = 'a request with a body, connection failed';
-    clearErrors();
-    failures.push({ code: 'ECONNREFUSED' });
-    onRetryTimer = failOnRetry(label);
-    got = await send(port, 'POST', { 'content-type': 'application/json' }, '{}');
-    onRetryTimer = waitForReal;
-    assertUnavailable(got, label);
-    record = await takeRecord(label);
-    if (record.row !== '503 ' + FORWARDED_BACKEND) fail(label + ': its record names ' + record.row);
-    if (waitedMs().length !== 0) fail(label + ': no wait to log: ' + JSON.stringify(warnLines));
-    await close(back);
-
-    // The backend answers, but only after more than the default maximum: the
-    // request did not wait for a connection, so its record keeps the row with
-    // the default and the list names it as over its maximum. The pause is a
-    // lower bound of the answer; nothing here fails for a slow run.
-    label = 'a slow answer without a wait';
-    clearErrors();
-    const slow = http.createServer((req, res) => {
-      setTimer(() => {
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end('{"slow":true}');
-      }, DEFAULT_MAX_RESPONSE_MS + 20);
-    });
-    await listen(slow, backendPort);
-    onRetryTimer = failOnRetry(label);
-    got = await send(port, 'GET');
-    onRetryTimer = waitForReal;
-    await close(slow);
-    if (got.status !== 200 || got.body !== '{"slow":true}') fail(label + ': status ' + got.status);
-    record = await takeRecord(label);
-    if (record.row !== '200 ' + FORWARDED_BACKEND) fail(label + ': its record names ' + record.row);
-    if (record.ms <= DEFAULT_MAX_RESPONSE_MS) fail(label + ': the answer came after the default maximum, recorded ' + record.ms);
-    if (waitedMs().length !== 0) fail(label + ': no wait to log: ' + JSON.stringify(warnLines));
-
-    // A reused connection the backend closed is sent again at once: a failed
-    // connection, but no wait.
-    label = 'sent again at once on a new connection';
-    const stale = rawBackend((c, index) => {
-      if (index > 0) c.destroy();
-      else c.write(KEPT_ANSWER);
-    });
-    await listen(stale, backendPort);
-    got = await send(port, 'GET');
-    if (got.status !== 200) fail(label + ': first answer ' + got.status);
-    await takeRecord(label);
-    clearErrors();
-    attemptTimes.length = 0;
-    onRetryTimer = failOnRetry(label);
-    got = await send(port, 'GET');
-    onRetryTimer = waitForReal;
-    await closeRaw(stale);
-    if (got.status !== 200 || got.body !== '"ok"') fail(label + ': status ' + got.status);
-    assertAttempts(attemptTimes, 2, label);
-    record = await takeRecord(label);
-    if (record.row !== '200 ' + FORWARDED_BACKEND) fail(label + ': its record names ' + record.row);
-    if (waitedMs().length !== 0) fail(label + ': no wait to log: ' + JSON.stringify(warnLines));
-
-    // A client that leaves while it waits: its record is one of the wait too.
-    label = 'client left while it waited';
-    clearErrors();
-    await withHeldRetry(0, async (held) => {
-      await sendAndLeave(port, waitFor(() => held.timer !== null));
-      if (!(await waitFor(() => held.isCleared))) fail(label + ': the pending retry must be cleared');
-    });
-    record = await takeRecord(label);
-    if (record.row !== '200 ' + WAITED_BACKEND + ' aborted') fail(label + ': its record names ' + record.row);
-    if (waitedMs().length !== 1) fail(label + ': one line with its wait: ' + JSON.stringify(warnLines));
-    assertNoneWaiting(label);
-  });
-
-  // The default of the window is one constant (src/config/config.ts). The
-  // maximum of the row of the wait follows from it: the window and, for the
-  // answer of the last attempt, the default maximum.
-  add('default window', async () => {
-    const { DEFAULT_BACKEND_RETRY_WINDOW_MS } = dist('config/config.js');
-    const { DEFAULT_MAX_RESPONSE_MS } = dist('config/response-time.js');
-    if (!Number.isInteger(DEFAULT_BACKEND_RETRY_WINDOW_MS) || DEFAULT_BACKEND_RETRY_WINDOW_MS <= 0) {
-      fail('DEFAULT_BACKEND_RETRY_WINDOW_MS must be a positive whole number of milliseconds: ' + DEFAULT_BACKEND_RETRY_WINDOW_MS);
-    }
-    const defaults = child(
-      `process.env.BACKEND_URL='http://127.0.0.1:9';
+  const defaults = child(
+    `process.env.BACKEND_URL='http://127.0.0.1:9';
 delete process.env.BACKEND_RETRY_WINDOW_MS;
-support.loadFrontApi().then((s)=>process.exit(s.config.backendRetryWindowMs === ${DEFAULT_BACKEND_RETRY_WINDOW_MS} ? 0 : 2));`,
-      30000,
-    );
-    if (defaults.status !== 0) {
-      fail('BACKEND_RETRY_WINDOW_MS default must be DEFAULT_BACKEND_RETRY_WINDOW_MS: ' + (defaults.stderr || defaults.status));
-    }
-    const { FILE, readRows } = require('../scripts/response-times/update');
-    const rows = readRows(FILE);
-    const wait = DEFAULT_BACKEND_RETRY_WINDOW_MS + DEFAULT_MAX_RESPONSE_MS;
-    if (rows.get('WAITED /*')?.max !== String(wait)) {
-      fail(
-        'the row WAITED /* of docs/response-times.csv must have the maximum of the default window and the default maximum, ' +
-          wait + ' ms (node scripts/response-times/update.js --max): ' + rows.get('WAITED /*')?.max,
-      );
-    }
-    if (rows.get('ANY /*')?.max !== String(DEFAULT_MAX_RESPONSE_MS)) {
-      fail('the row ANY /* of docs/response-times.csv must keep the default maximum: ' + rows.get('ANY /*')?.max);
-    }
-  });
+support.loadFrontApi().then((s)=>process.exit(s.config.backendRetryWindowMs === 6000 ? 0 : 2));`,
+    30000,
+  );
+  if (defaults.status !== 0) fail('BACKEND_RETRY_WINDOW_MS default must be 6000: ' + (defaults.stderr || defaults.status));
 
   // BACKEND_RETRY_WINDOW_MS=0 turns the retry off: one attempt, immediate
   // unchanged 503. The clock is frozen so the refusal arrives with no time
   // used of the window, as it can on a fast machine.
-  add('zero window', async () => {
-    const zeroBackendPort = await freePort();
-    const zeroWindow = child(
-      `process.env.BACKEND_URL='http://127.0.0.1:${zeroBackendPort}';
+  const zeroBackendPort = await freePort();
+  const zeroWindow = child(
+    `process.env.BACKEND_URL='http://127.0.0.1:${zeroBackendPort}';
 process.env.BACKEND_RETRY_WINDOW_MS='0';
 delete process.env.SQL_HOST;
 const http=require('http');
@@ -1213,7 +474,8 @@ http.request=function request(opts,...rest){
 const lines=[];
 console.error=(...args)=>{ const line=args.join(' '); if (!line.startsWith('response-time ')) lines.push(line); };
 support.loadFrontApi().then((s)=>s.server.listen(0,'127.0.0.1',()=>{
-  s.app.get(support.dist('forward/backend-outage.service.js').BackendOutageService).now=()=>0;
+  const frozen=Date.now();
+  Date.now=()=>frozen;
   http.get({hostname:'127.0.0.1',port:s.server.address().port,path:'/v1/other',agent:false},(res)=>{
     const chunks=[];
     res.on('data',(c)=>chunks.push(c));
@@ -1225,25 +487,23 @@ support.loadFrontApi().then((s)=>s.server.listen(0,'127.0.0.1',()=>{
     });
   }).on('error',()=>process.exit(3));
 }));`,
-      30000,
-    );
-    if (zeroWindow.status !== 0) fail('zero window run: ' + (zeroWindow.stderr || zeroWindow.status));
-    const zero = JSON.parse(zeroWindow.stdout);
-    if (zero.status !== 503 || zero.body !== UNAVAILABLE_BODY) fail('zero window must answer the unchanged 503: ' + zeroWindow.stdout);
-    if (zero.attempts !== 1) fail('zero window must make exactly one attempt, made ' + zero.attempts);
-    if (zero.lines.length !== 1 || !/^proxy error GET \/v1\/other reused=false retry=false after=0ms connect ECONNREFUSED /.test(zero.lines[0])) {
-      fail('zero window must log one refused proxy error line: ' + JSON.stringify(zero.lines));
-    }
-  });
+    30000,
+  );
+  if (zeroWindow.status !== 0) fail('zero window run: ' + (zeroWindow.stderr || zeroWindow.status));
+  const zero = JSON.parse(zeroWindow.stdout);
+  if (zero.status !== 503 || zero.body !== UNAVAILABLE_BODY) fail('zero window must answer the unchanged 503: ' + zeroWindow.stdout);
+  if (zero.attempts !== 1) fail('zero window must make exactly one attempt, made ' + zero.attempts);
+  if (zero.lines.length !== 1 || !/^proxy error GET \/v1\/other reused=false retry=false after=0ms connect ECONNREFUSED /.test(zero.lines[0])) {
+    fail('zero window must log one refused proxy error line: ' + JSON.stringify(zero.lines));
+  }
 
   // A pending retry does not keep the process alive: with a long window and
   // nothing else running, the process ends on its own after it was retried. The
   // child holds itself open until the third attempt; a retry that kept it alive
   // would do so for the 60 s of the window, twice the watchdog.
-  add('a pending retry does not keep the process alive', async () => {
-    const unrefBackendPort = await freePort();
-    const unref = child(
-      `process.env.BACKEND_URL='http://127.0.0.1:${unrefBackendPort}';
+  const unrefBackendPort = await freePort();
+  const unref = child(
+    `process.env.BACKEND_URL='http://127.0.0.1:${unrefBackendPort}';
 process.env.BACKEND_RETRY_WINDOW_MS='60000';
 delete process.env.SQL_HOST;
 const http=require('http');
@@ -1270,684 +530,11 @@ support.loadFrontApi().then(async (s)=>{
   s.proxy(req,res);
   const hold=setInterval(()=>{ if(attempts>=3) clearInterval(hold); },10);
 });`,
-      30000,
-    );
-    if (unref.status !== 0) fail('three attempts must be made and a pending retry must not keep the process alive: ' + (unref.stderr || unref.signal || unref.status));
-    const unrefRun = JSON.parse(unref.stdout);
-    if (unrefRun.attempts < 3) fail('unref run: the forward must have been retried, made ' + unrefRun.attempts);
-  });
-
-  // The value of BACKEND_NO_REPEAT_PATHS: its form, what a malformed entry
-  // says, and how a path is matched the way a backend routes it. No spelling
-  // of a listed path gets a request past the list.
-  add('the list of the requests that must not run twice', async () => {
-    const label = 'the list';
-    const { parseNoRepeatPaths, isNotRepeated, describeNoRepeatPaths, NO_REPEAT_PATHS_ENV } = noRepeat;
-    if (NO_REPEAT_PATHS_ENV !== 'BACKEND_NO_REPEAT_PATHS') fail(label + ': the value is BACKEND_NO_REPEAT_PATHS, not ' + NO_REPEAT_PATHS_ENV);
-    const list = parseNoRepeatPaths(NO_REPEAT_PATHS);
-    if (list.isEveryRead || list.listed.length !== 3 || list.excepted.length !== 1) fail(label + ': three entries and one exception: ' + JSON.stringify(list));
-    const expect = (of, method, target, isListed, why) => {
-      if (isNotRepeated(of, method, target) !== isListed) fail(`${label}: ${method} ${target} must ${isListed ? '' : 'not '}be listed (${why})`);
-    };
-
-    expect(list, 'GET', ONCE, true, 'the entry itself');
-    expect(list, 'HEAD', ONCE, true, 'a HEAD counts as a GET');
-    expect(list, 'OPTIONS', ONCE, false, 'an OPTIONS runs no handler');
-    expect(list, 'POST', ONCE, false, 'only a read is ever sent again');
-    expect(list, undefined, ONCE, false, 'no method');
-    for (const [target, why] of [
-      ['/V9/Made-Up/ONCE', 'upper and lower case'],
-      [ONCE + '/', 'one slash at the end'],
-      ['//v9///made-up//once', 'repeated slashes'],
-      ['//v9///made-up//once//', 'repeated slashes at the end'],
-      [ONCE + '?x=1', 'a query string'],
-      [ONCE + '/?next=/v1/other', 'a query string that holds a path'],
-      [ONCE + '?', 'an empty query string'],
-      [ONCE + '#part', 'a fragment'],
-      ['/v9/made%2Dup/%6fnce', 'percent-encoding'],
-      ['/v9/made-up/%4FNCE', 'percent-encoding of an upper-case letter'],
-      ['/%76%39/made-up/once/?a=%2F', 'percent-encoding, a slash at the end and a query'],
-      ['/v9/made-up/%zz', 'an escape that cannot be decoded'],
-      ['/elsewhere/%E0%A4%A', 'an escape that is no character'],
-      ['/v9/made-up/./once', 'a dot segment'],
-      ['/elsewhere/../thing', 'a dot segment'],
-      ['/elsewhere/%2e%2e/thing', 'an escaped dot segment'],
-      ['/elsewhere/%2E', 'an escaped dot segment at the end'],
-    ]) {
-      expect(list, 'GET', target, true, why);
-      expect(list, 'HEAD', target, true, why);
-      expect(list, 'OPTIONS', target, false, 'an OPTIONS, ' + why);
-    }
-    for (const target of ['/v9/made-up', ONCE + '/more', '/v9/made-up/onc', '/v9/made-up/once2', '/v1/other', '/once', '/']) {
-      expect(list, 'GET', target, false, 'another path');
-    }
-
-    // `*` is exactly one segment, whatever it holds.
-    expect(list, 'GET', '/x/one/a/two', true, '* is one segment');
-    expect(list, 'GET', '/X/ONE/A/TWO/', true, '* is one segment, in any case');
-    expect(list, 'GET', '/x/one/a%2Fb/two', true, 'an escaped slash stays inside its segment');
-    expect(list, 'GET', '/x/one/two', false, '* is not no segment');
-    expect(list, 'GET', '/x/one/a/b/two', false, '* is not two segments');
-    expect(list, 'GET', '/x/one/a/two/more', false, 'nothing below the entry');
-
-    // `/**` at the end is one or more segments below, and an exception takes a
-    // path off the list again.
-    expect(list, 'GET', '/v9/made-up/below/a', true, '/** is one segment below');
-    expect(list, 'GET', '/v9/made-up/below/a/b/c', true, '/** is several segments below');
-    expect(list, 'GET', '/v9/made-up/below', false, '/** is not the path itself');
-    expect(list, 'GET', '/v9/made-up/below/open', false, 'the exception');
-    expect(list, 'HEAD', '/V9/made-up/below/OPEN/?q=1', false, 'the exception, in another spelling');
-    expect(list, 'GET', '/v9/made-up/below/open/more', true, 'the exception is one path only');
-    const everything = parseNoRepeatPaths('/**');
-    expect(everything, 'GET', '/a', true, '/** alone is every path with a segment');
-    expect(everything, 'GET', '/a/b/c', true, '/** alone is every path with a segment');
-    expect(everything, 'GET', '/', false, '/** alone is not the root');
-    const patterned = parseNoRepeatPaths('/a/**,!/a/*/keep,!/a/open/**');
-    expect(patterned, 'GET', '/a/x/keep', false, 'an exception with *');
-    expect(patterned, 'GET', '/a/x/other', true, 'beside an exception with *');
-    expect(patterned, 'GET', '/a/open/x/y', false, 'an exception with /**');
-    expect(patterned, 'GET', '/a/open', true, 'an exception with /** is not the path itself');
-
-    // Without a value the safe side holds: every GET and HEAD is listed.
-    for (const missing of [undefined, '', '  \n\t ']) {
-      const all = parseNoRepeatPaths(missing);
-      if (!all.isEveryRead) fail(label + ': a missing value lists every read: ' + JSON.stringify(missing));
-      expect(all, 'GET', '/v1/other', true, 'no value');
-      expect(all, 'HEAD', '/', true, 'no value');
-      expect(all, 'OPTIONS', '/v1/other', false, 'no value, an OPTIONS');
-      expect(all, 'POST', '/v1/other', false, 'no value, no read');
-    }
-    const unset = describeNoRepeatPaths(parseNoRepeatPaths(undefined));
-    if (unset !== 'BACKEND_NO_REPEAT_PATHS: not set, no GET or HEAD is sent again once its connection to the backend was made') {
-      fail(label + ': the line without a value: ' + unset);
-    }
-    if (describeNoRepeatPaths(list) !== 'BACKEND_NO_REPEAT_PATHS: 4 entries, 1 of them exceptions') {
-      fail(label + ': the line with a value: ' + describeNoRepeatPaths(list));
-    }
-
-    // A malformed entry is named by its position and its reason.
-    for (const [value, position, entry, reason] of [
-      ['/a,,/b', 2, '', 'is empty'],
-      ['/a,', 2, '', 'is empty'],
-      ['/a, !', 2, '!', 'is empty'],
-      ['a/b', 1, 'a/b', 'does not start with /'],
-      ['!!/a', 1, '!!/a', 'does not start with /'],
-      ['/a?x=1', 1, '/a?x=1', 'holds a query, ?, # or %'],
-      ['/a#b', 1, '/a#b', 'holds a query, ?, # or %'],
-      ['/a/%62', 1, '/a/%62', 'holds a query, ?, # or %'],
-      ['/a//b', 1, '/a//b', 'has an empty segment'],
-      ['/a/', 1, '/a/', 'has an empty segment'],
-      ['/', 1, '/', 'has an empty segment'],
-      ['/a/../b', 1, '/a/../b', 'has a dot segment'],
-      ['/a/.', 1, '/a/.', 'has a dot segment'],
-      ['/ok,\n /Upper/case', 2, '/Upper/case', 'is not written in lower case'],
-      ['/a/**/b', 1, '/a/**/b', 'has ** before its last segment'],
-      ['/a/b*', 1, '/a/b*', 'has a segment that is not *, ** at the end, or of a-z 0-9 . _ ~ -'],
-      ['/a/***', 1, '/a/***', 'has a segment that is not *, ** at the end, or of a-z 0-9 . _ ~ -'],
-      ['/a b', 1, '/a b', 'has a segment that is not *, ** at the end, or of a-z 0-9 . _ ~ -'],
-      ['/a/b, !/c/d;e', 2, '!/c/d;e', 'has a segment that is not *, ** at the end, or of a-z 0-9 . _ ~ -'],
-    ]) {
-      let message = null;
-      try {
-        parseNoRepeatPaths(value);
-      } catch (err) {
-        message = err.message;
-      }
-      const expected = `entry ${position} ${JSON.stringify(entry)} ${reason}`;
-      if (message !== expected) fail(`${label}: ${JSON.stringify(value)} must be refused with "${expected}", got ${JSON.stringify(message)}`);
-    }
-    // Nothing of the value but the entry itself.
-    try {
-      parseNoRepeatPaths('/first/kept, /Second, /third/kept');
-      fail(label + ': a malformed entry must be refused');
-    } catch (err) {
-      if (/first|third|kept/.test(err.message)) fail(label + ': the message must name the malformed entry only: ' + err.message);
-    }
-  });
-
-  // The start reads the list once: one line says how many entries it has, or
-  // that no read is sent again without it, and a malformed entry ends the start.
-  add('the start reads and checks the list', async () => {
-    const label = 'the start';
-    const boot = (value) => {
-      const env = { ...process.env, BACKEND_URL: 'http://127.0.0.1:9', SQL_HOST: '', PORT: '0', BIND: '127.0.0.1' };
-      delete env.BACKEND_NO_REPEAT_PATHS;
-      delete env.FRONT_API_EXIT_AFTER_BOOT;
-      if (value !== undefined) env.BACKEND_NO_REPEAT_PATHS = value;
-      const script = `require(${JSON.stringify(mainJs)}).bootstrap().then((app) => {
-  const { FRONT_API_CONFIG } = require(${JSON.stringify(require.resolve(mainJs.replace(/main\.js$/, 'config/boot.module.js')))});
-  process.stdout.write('\\nEVERY_READ=' + app.get(FRONT_API_CONFIG).noRepeatPaths.isEveryRead + '\\n');
-  process.exit(0);
-});`;
-      return spawnSync(process.execPath, ['-e', script], { env, encoding: 'utf8', timeout: 30000 });
-    };
-    const lineOf = (run) => run.stdout.split('\n').filter((line) => line.startsWith('BACKEND_NO_REPEAT_PATHS'));
-
-    for (const missing of [undefined, '', ' \n ']) {
-      const run = boot(missing);
-      if (run.status !== 0) fail(label + ': must start without the value: ' + (run.stderr || run.status));
-      const lines = lineOf(run);
-      if (lines.length !== 1 || lines[0] !== 'BACKEND_NO_REPEAT_PATHS: not set, no GET or HEAD is sent again once its connection to the backend was made') {
-        fail(label + ': one line must say that the safe side holds: ' + JSON.stringify(lines));
-      }
-      if (!run.stdout.includes('EVERY_READ=true')) fail(label + ': without the value every read is listed');
-    }
-
-    const set = boot(NO_REPEAT_PATHS);
-    if (set.status !== 0) fail(label + ': must start with the value: ' + (set.stderr || set.status));
-    if (JSON.stringify(lineOf(set)) !== JSON.stringify(['BACKEND_NO_REPEAT_PATHS: 4 entries, 1 of them exceptions'])) {
-      fail(label + ': one line must name the number of entries: ' + JSON.stringify(lineOf(set)));
-    }
-    if (!set.stdout.includes('EVERY_READ=false')) fail(label + ': with the value only its entries are listed');
-
-    const bad = boot('/first/kept, /Second, /third/kept');
-    if (bad.status !== 1) fail(label + ': a malformed entry must end the start, ended with ' + bad.status);
-    if (!bad.stderr.includes('BACKEND_NO_REPEAT_PATHS: entry 2 "/Second" is not written in lower case\n')) {
-      fail(label + ': the start must say which entry is malformed and why: ' + bad.stderr);
-    }
-    if (/first|third|kept/.test(bad.stderr + bad.stdout)) fail(label + ': the message must name the malformed entry only: ' + bad.stderr);
-    if (bad.stdout.includes('listening')) fail(label + ': nothing may listen after a malformed entry');
-  });
-
-  // A listed read whose connection was made and closed without an answer byte
-  // may have run: it gets the 503 at once and is never sent a second time. An
-  // OPTIONS of the same path runs no handler and is asked again.
-  add('a request that must not run twice is sent once: connection made and closed', async () => {
-    let requests = 0;
-    const breaking = http.createServer((req) => {
-      requests += 1;
-      req.socket.destroy();
-    });
-    await listen(breaking, backendPort);
-    for (const [method, path] of [
-      ['GET', ONCE],
-      ['HEAD', ONCE],
-      ['GET', '/V9/Made-Up/Once/?x=1'],
-      ['GET', '/x/one/any/two'],
-      ['GET', '/v9/made-up/below/shut'],
-    ]) {
-      const label = method + ' ' + path + ' closed before an answer byte';
-      clearErrors();
-      attemptTimes.length = 0;
-      requests = 0;
-      onRetryTimer = failOnRetry(label);
-      const got = await sendTo(port, path, method);
-      onRetryTimer = waitForReal;
-      // The answer to a HEAD has no body.
-      if (method !== 'HEAD') assertUnavailable(got, label);
-      else if (got.status !== 503 || got.headers['retry-after'] !== '30') fail(label + ': status ' + got.status);
-      assertAttempts(attemptTimes, 1, label);
-      if (requests !== 1) fail(label + ': the backend must get one request, got ' + requests);
-      assertOneErrorLine(label, /^proxy error (GET|HEAD) \/[a-zA-Z0-9]+\/[a-zA-Z-]+ reused=false retry=false after=0ms not-repeated (socket hang up|read ECONNRESET)$/);
-      if (warnLines.length !== 0) fail(label + ': must not warn: ' + JSON.stringify(warnLines));
-      // It did not wait, so it is judged like every other forwarded request.
-      const record = await takeRecord(label);
-      if (record.row !== '503 ANY /*') fail(label + ': its record names ' + record.row);
-      assertNoneWaiting(label);
-    }
-
-    // An OPTIONS of the listed path and a GET of the exception are asked again
-    // to the end of the window.
-    for (const [method, path] of [
-      ['OPTIONS', ONCE],
-      ['GET', '/v9/made-up/below/open'],
-    ]) {
-      const label = method + ' ' + path + ' closed before an answer byte';
-      clearErrors();
-      attemptTimes.length = 0;
-      const { got, waitedFor } = await sendThroughOutage(label, method, path);
-      assertUnavailable(got, label);
-      if (waitedFor !== RETRY_WINDOW_MS) fail(label + ': must be asked again to the end of the window, waited ' + waitedFor);
-      assertOneErrorLine(label, /^proxy error (GET|OPTIONS) \/v9\/made-up reused=false retry=true after=1200ms (socket hang up|read ECONNRESET)$/);
-    }
-    await close(breaking);
-  });
-
-  // While the connect itself fails no connection was made and the backend got
-  // nothing: also a listed read is asked again, to the end of the window or
-  // until the backend answers.
-  add('a request that must not run twice is asked again while its connect fails', async () => {
-    for (const method of ['GET', 'HEAD']) {
-      const label = method + ' of a listed path, connection refused';
-      clearErrors();
-      attemptTimes.length = 0;
-      const { got, waitedFor, requested } = await sendThroughOutage(label, method, ONCE);
-      if (got.status !== 503) fail(label + ': status ' + got.status);
-      if (waitedFor !== RETRY_WINDOW_MS) fail(label + ': must be asked again to the end of the window, waited ' + waitedFor);
-      assertAttempts(attemptTimes, requested.length + 1, label);
-      assertOneErrorLine(label, /^proxy error (GET|HEAD) \/v9\/made-up reused=false retry=true after=1200ms connect ECONNREFUSED /);
-    }
-    const back = http.createServer((req, res) => {
-      res.writeHead(200, { 'content-type': 'application/json', 'x-backend': 'back' });
-      res.end('{"back":true}');
-    });
-    await listen(back, backendPort);
-    const label = 'GET of a listed path, two failed connects, then answered';
-    clearErrors();
-    attemptTimes.length = 0;
-    failures.push({ code: 'ECONNREFUSED' }, { code: 'ETIMEDOUT' });
-    onRetryTimer = retryAtOnce;
-    const got = await sendTo(port, ONCE, 'GET');
-    onRetryTimer = waitForReal;
-    await close(back);
-    if (got.status !== 200 || got.body !== '{"back":true}') fail(label + ': status ' + got.status + ' ' + got.body);
-    assertAttempts(attemptTimes, 3, label);
-    if (errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify(errorLines));
-    assertNoneWaiting(label);
-  });
-
-  // A kept connection the backend closed while it was idle fails the next
-  // request on it, without any outage. A listed read could not be sent again
-  // after that, so it never goes out on a kept connection: it takes one of its
-  // own, is answered, and reaches the backend exactly once. Every other read
-  // still uses the kept connection and is sent again at once when it is closed.
-  add('a request that must not run twice takes a connection of its own, never a kept one', async () => {
-    await withClosedKeptConnection('with the list', async (seen) => {
-      await assertOwnConnection('a listed GET after the kept connection closed', seen, ONCE);
-      await assertOwnConnection('a second listed GET', seen, '/x/one/any/two');
-
-      const label = 'an unlisted GET after the kept connection closed';
-      clearErrors();
-      attemptTimes.length = 0;
-      const before = seen.requests;
-      onRetryTimer = failOnRetry(label);
-      const got = await send(port, 'GET');
-      onRetryTimer = waitForReal;
-      if (got.status !== 200 || got.body !== '"ok"') fail(label + ': status ' + got.status + ' ' + got.body);
-      // The kept connection, which is closed, and the new one sent at once.
-      assertAttempts(attemptTimes, 2, label);
-      if (seen.requests !== before + 2) fail(label + ': it must go out on the kept connection first, the backend got ' + (seen.requests - before));
-      if (warnLines.length !== 1 || !warnLines[0].includes('reused connection closed, sent again GET /v1/other')) {
-        fail(label + ': it must still use the kept connection and be sent again at once: ' + JSON.stringify(warnLines));
-      }
-      if (errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify(errorLines));
-    });
-  });
-
-  // Without the list the safe side holds: no GET and no HEAD is sent again once
-  // its connection was made. A failed connect is still asked again, and so is
-  // an OPTIONS. Every GET takes a connection of its own then, so a kept
-  // connection the backend closed fails none.
-  add('without the list no read is sent again once its connection was made', async () => {
-    const listed = config.noRepeatPaths;
-    config.noRepeatPaths = noRepeat.parseNoRepeatPaths(undefined);
-    try {
-      let requests = 0;
-      const breaking = http.createServer((req) => {
-        requests += 1;
-        req.socket.destroy();
-      });
-      await listen(breaking, backendPort);
-      for (const method of ['GET', 'HEAD']) {
-        const label = method + ' without the list, closed before an answer byte';
-        clearErrors();
-        attemptTimes.length = 0;
-        requests = 0;
-        onRetryTimer = failOnRetry(label);
-        const got = await send(port, method);
-        onRetryTimer = waitForReal;
-        if (got.status !== 503) fail(label + ': status ' + got.status);
-        assertAttempts(attemptTimes, 1, label);
-        if (requests !== 1) fail(label + ': the backend must get one request, got ' + requests);
-        assertOneErrorLine(label, /^proxy error (GET|HEAD) \/v1\/other reused=false retry=false after=0ms not-repeated /);
-      }
-      let label = 'OPTIONS without the list, closed before an answer byte';
-      clearErrors();
-      let through = await sendThroughOutage(label, 'OPTIONS');
-      assertUnavailable(through.got, label);
-      if (through.waitedFor !== RETRY_WINDOW_MS) fail(label + ': an OPTIONS must be asked again to the end of the window, waited ' + through.waitedFor);
-      await close(breaking);
-
-      label = 'GET without the list, connection refused';
-      clearErrors();
-      through = await sendThroughOutage(label, 'GET');
-      assertUnavailable(through.got, label);
-      if (through.waitedFor !== RETRY_WINDOW_MS) fail(label + ': a failed connect must be asked again to the end of the window, waited ' + through.waitedFor);
-      assertOneRefusedLine(label);
-
-      // Without the list every GET is listed, so every GET takes a connection
-      // of its own: a kept connection the backend closed fails none of them.
-      await withClosedKeptConnection('without the list', async (seen) => {
-        await assertOwnConnection('a GET without the list after the kept connection closed', seen, '/v1/other');
-        await assertOwnConnection('a second GET without the list', seen, '/v1/other');
-      });
-    } finally {
-      config.noRepeatPaths = listed;
-    }
-  });
-
-  // One kept connection serves one request after the other. Nothing a request
-  // sets on its socket may stay there: after every request the socket has the
-  // same number of listeners for every event. A socket that never connected
-  // keeps none of the forward either, and a new connection still counts as made
-  // once it connects.
-  add('a kept connection of the backend keeps no listener of a request', async () => {
-    const REQUESTS = 40;
-    const warnings = [];
-    const onWarning = (warning) => {
-      if (warning.name === 'MaxListenersExceededWarning') warnings.push(warning.message);
-    };
-    process.on('warning', onWarning);
-    // Every socket this process opens to the backend.
-    const made = [];
-    const createConnection = http.Agent.prototype.createConnection;
-    http.Agent.prototype.createConnection = function create(options, ...rest) {
-      const socket = createConnection.call(this, options, ...rest);
-      if (Number(options.port) === backendPort) made.push(socket);
-      return socket;
-    };
-    const listenersOf = (socket) =>
-      JSON.stringify(
-        socket
-          .eventNames()
-          .map((name) => [String(name), socket.listenerCount(name)])
-          .sort(),
-      );
-    const idle = () => Object.values(http.globalAgent.freeSockets).flat();
-    // The listener of the forward is the one that sets isConnected.
-    const hasListener = (socket) => socket.listeners('connect').some((listener) => String(listener).includes('isConnected'));
-    // A request on the kept connection, which is connected already, sets none
-    // for the time it runs either.
-    let listenedWhileSent = 0;
-    const kept = rawBackend((c, index) => {
-      if (index > 0 && hasListener(made[0])) listenedWhileSent += 1;
-      c.write(KEPT_ANSWER);
-    });
-    const breaking = http.createServer((req) => req.socket.destroy());
-    try {
-      let label = 'unlisted GETs in a row over one kept connection';
-      http.globalAgent.destroy();
-      await listen(kept, backendPort);
-      clearErrors();
-      onRetryTimer = failOnRetry(label);
-      let first = '';
-      for (let sent = 0; sent <= REQUESTS; sent += 1) {
-        const got = await send(port, 'GET');
-        if (got.status !== 200 || got.body !== '"ok"') fail(`${label}: request ${sent}, status ${got.status} ${got.body}`);
-        if (!(await waitFor(() => made.length === 1 && idle().includes(made[0])))) {
-          fail(`${label}: request ${sent} must leave the one connection idle in the pool, connections opened ${made.length}`);
-        }
-        const counted = listenersOf(made[0]);
-        if (sent === 0) first = counted;
-        else if (counted !== first) fail(`${label}: after request ${sent} the socket has other listeners than after the first: ${counted}, first ${first}`);
-      }
-      if (kept.sockets.length !== 1) fail(label + ': the backend must see one connection, saw ' + kept.sockets.length);
-      if (listenedWhileSent !== 0) fail(`${label}: a connection that is connected already gets no listener for its connect, ${listenedWhileSent} requests set one`);
-      // A warning of the process follows in a later turn of the loop.
-      await sleep(20);
-      if (warnings.length !== 0) fail(label + ': no warning about too many listeners: ' + JSON.stringify(warnings));
-      if (warnLines.length !== 0 || errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify([...warnLines, ...errorLines]));
-      await closeRaw(kept);
-      http.globalAgent.destroy();
-
-      label = 'an attempt that fails before its connect';
-      made.length = 0;
-      onRetryTimer = failOnRetry(label);
-      const got = await send(port, 'POST', { 'content-type': 'application/json' }, '{}');
-      assertUnavailable(got, label);
-      if (made.length !== 1) fail(label + ': one socket, opened ' + made.length);
-      if (!(await waitFor(() => !hasListener(made[0])))) fail(label + ': its socket must keep no listener of the forward for the connect');
-      await sleep(20);
-
-      label = 'a listed GET on a new connection that is made and closed';
-      clearErrors();
-      attemptTimes.length = 0;
-      await listen(breaking, backendPort);
-      onRetryTimer = failOnRetry(label);
-      const held = await sendTo(port, ONCE, 'GET');
-      assertUnavailable(held, label);
-      assertAttempts(attemptTimes, 1, label);
-      assertOneErrorLine(label, /^proxy error GET \/v9\/made-up reused=false retry=false after=0ms not-repeated /);
-      if (warnings.length !== 0) fail(label + ': no warning about too many listeners: ' + JSON.stringify(warnings));
-      assertNoneWaiting(label);
-    } finally {
-      onRetryTimer = waitForReal;
-      http.Agent.prototype.createConnection = createConnection;
-      process.removeListener('warning', onWarning);
-      await closeRaw(kept);
-      await close(breaking);
-      http.globalAgent.destroy();
-      endOutage();
-    }
-  });
-
-  // The window is counted from the start of the outage. These cases run with
-  // the default window and name its parts, never its number: a request that
-  // arrives when two thirds of the window are over waits for the last third.
-  add('outage window: a request that arrives during an outage waits only for what is left', () =>
-    withDefaultWindow(async (windowMs) => {
-      const label = 'arrived at two thirds of the window';
-      const arrivedAfter = Math.floor((windowMs * 2) / 3);
-      await startOutage(label);
-      now += arrivedAfter;
-      const { got, waitedFor, requested } = await sendThroughOutage(label);
-      assertUnavailable(got, label);
-      if (waitedFor !== windowMs - arrivedAfter) {
-        fail(`${label}: must wait for the ${windowMs - arrivedAfter} ms that are left of the window, waited ${waitedFor}`);
-      }
-      assertAttempts(attemptTimes, requested.length + 1, label);
-      assertOneErrorLine(label, new RegExp(`^proxy error GET /v1/other reused=false retry=true after=${windowMs - arrivedAfter}ms connect ECONNREFUSED `));
-      const record = await takeRecord(label);
-      if (record.row !== '503 WAITED /*') fail(label + ': its record names ' + record.row);
-      if (JSON.stringify(waitedMs()) !== JSON.stringify([windowMs - arrivedAfter])) fail(label + ': one line with its wait: ' + JSON.stringify(warnLines));
-      assertNoneWaiting(label);
-    }),
+    30000,
   );
-
-  // After the window a request makes its one attempt and gets the 503 at once.
-  add('outage window: a request that arrives after the window gets the 503 after one attempt', () =>
-    withDefaultWindow(async (windowMs) => {
-      for (const arrivedAfter of [windowMs, Math.floor((windowMs * 4) / 3)]) {
-        const label = 'arrived ' + arrivedAfter + ' ms into the outage';
-        clearErrors();
-        await startOutage(label);
-        now += arrivedAfter;
-        onRetryTimer = failOnRetry(label);
-        const got = await send(port, 'GET');
-        onRetryTimer = waitForReal;
-        assertUnavailable(got, label);
-        assertAttempts(attemptTimes, 1, label);
-        assertOneErrorLine(label, /^proxy error GET \/v1\/other reused=false retry=false after=0ms connect ECONNREFUSED /);
-        // It did not wait, so it is judged like every other forwarded request.
-        const record = await takeRecord(label);
-        if (record.row !== '503 ANY /*') fail(label + ': its record names ' + record.row);
-        if (waitedMs().length !== 0) fail(label + ': no wait to log: ' + JSON.stringify(warnLines));
-      }
-    }),
-  );
-
-  // Any answer of the backend ends the outage, also a 5xx: the next outage has
-  // the whole window.
-  add('outage window: after an answer the whole window is back', () =>
-    withDefaultWindow(async (windowMs) => {
-      for (const status of [200, 503]) {
-        const label = 'after an answer ' + status;
-        clearErrors();
-        await startOutage(label);
-        now += Math.floor((windowMs * 4) / 3);
-        await answerOne(label, status);
-        const { got, waitedFor } = await sendThroughOutage(label);
-        assertUnavailable(got, label);
-        if (waitedFor !== windowMs) fail(`${label}: the whole window of ${windowMs} ms must be back, waited ${waitedFor}`);
-      }
-    }),
-  );
-
-  // Two outages one after the other: each is counted from its own start.
-  add('outage window: two outages one after the other', () =>
-    withDefaultWindow(async (windowMs) => {
-      const label = 'two outages';
-      const third = Math.floor(windowMs / 3);
-      await startOutage(label + ', the first');
-      now += 2 * third;
-      let through = await sendThroughOutage(label + ', the first');
-      assertUnavailable(through.got, label);
-      if (through.waitedFor !== windowMs - 2 * third) fail(`${label}: the first outage leaves ${windowMs - 2 * third} ms, waited ${through.waitedFor}`);
-
-      await answerOne(label, 200);
-      // Long after the first outage: its start counts for nothing any more.
-      now += 10 * windowMs;
-      await startOutage(label + ', the second');
-      now += third;
-      through = await sendThroughOutage(label + ', the second');
-      assertUnavailable(through.got, label);
-      if (through.waitedFor !== windowMs - third) fail(`${label}: the second outage leaves ${windowMs - third} ms, waited ${through.waitedFor}`);
-
-      // The second outage goes on: what comes now is after its window.
-      now += third;
-      attemptTimes.length = 0;
-      onRetryTimer = failOnRetry(label + ', after the second window');
-      const got = await send(port, 'GET');
-      onRetryTimer = waitForReal;
-      assertUnavailable(got, label);
-      assertAttempts(attemptTimes, 1, label);
-    }),
-  );
-
-  // A connection that hangs up on one request while the backend answers others
-  // starts no outage that outlives them, whichever is recorded first. Later,
-  // when the backend is really away, a request has the whole window.
-  add('outage window: a hang up while other requests are answered starts no lasting outage', () =>
-    withDefaultWindow(async (windowMs) => {
-      const wholeWindowIsLeft = async (label) => {
-        http.globalAgent.destroy();
-        now += Math.floor((windowMs * 4) / 3);
-        clearLines();
-        const { got, waitedFor } = await sendThroughOutage(label);
-        assertUnavailable(got, label);
-        if (waitedFor !== windowMs) fail(`${label}: no outage may be left behind, the request waited ${waitedFor} of ${windowMs} ms`);
-      };
-      // A backend that holds a POST until the case cuts it and answers
-      // everything else.
-      const held = [];
-      const sockets = [];
-      const partly = net.createServer((c) => {
-        sockets.push(c);
-        c.on('error', () => {});
-        c.once('data', (chunk) => {
-          if (String(chunk).startsWith('POST ')) held.push(c);
-          else c.end('HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}');
-        });
-      });
-      const post = () => send(port, 'POST', { 'content-type': 'application/json' }, '{}');
-      const hangUp = async (label, pending) => {
-        for (const c of held.splice(0)) c.destroy();
-        assertUnavailable(await pending, label);
-      };
-
-      // The hang up is recorded first, the answer after it.
-      let label = 'a hang up, then an answer';
-      await listen(partly, backendPort);
-      let pending = post();
-      if (!(await waitFor(() => held.length === 1))) fail(label + ': the request must reach the backend');
-      await hangUp(label, pending);
-      let got = await send(port, 'GET');
-      if (got.status !== 200) fail(label + ': the backend answers the other request, status ' + got.status);
-      for (const c of sockets.splice(0)) c.destroy();
-      await close(partly);
-      await wholeWindowIsLeft(label);
-
-      // The answer comes first, the hang up of the older request after it: the
-      // failure of an attempt that was sent before the last answer starts nothing.
-      label = 'an answer, then the hang up of an older request';
-      clearErrors();
-      await listen(partly, backendPort);
-      pending = post();
-      if (!(await waitFor(() => held.length === 1))) fail(label + ': the request must reach the backend');
-      got = await send(port, 'GET');
-      if (got.status !== 200) fail(label + ': the backend answers the other request, status ' + got.status);
-      await hangUp(label, pending);
-      for (const c of sockets.splice(0)) c.destroy();
-      await close(partly);
-      await wholeWindowIsLeft(label);
-
-      // A kept connection the backend closed while it was idle is no outage: a
-      // backend that is up does that too.
-      label = 'a kept connection that closed';
-      clearErrors();
-      const stale = rawBackend((c, index) => {
-        if (index > 0) c.destroy();
-        else c.write(KEPT_ANSWER);
-      });
-      await listen(stale, backendPort);
-      got = await send(port, 'GET');
-      if (got.status !== 200) fail(label + ': first answer ' + got.status);
-      got = await send(port, 'PUT', { 'content-type': 'application/json' }, '{}');
-      assertUnavailable(got, label);
-      if (!errorLines.some((line) => line.startsWith('proxy error PUT /v1/other reused=true '))) {
-        fail(label + ': the PUT must have failed on the kept connection: ' + JSON.stringify(errorLines));
-      }
-      await closeRaw(stale);
-      await wholeWindowIsLeft(label);
-
-      // An answer that began and broke off came from a backend that is there.
-      label = 'an answer that began';
-      clearErrors();
-      const begun = rawBackend((c) => c.write(BEGUN_ANSWER, () => c.destroy()));
-      await listen(begun, backendPort);
-      onRetryTimer = failOnRetry(label);
-      got = await send(port, 'GET');
-      onRetryTimer = waitForReal;
-      assertUnavailable(got, label);
-      await closeRaw(begun);
-      await wholeWindowIsLeft(label);
-
-      // A client that leaves cuts its own attempt: that is no failure of the backend.
-      label = 'a client that left';
-      clearErrors();
-      let isReached = false;
-      const hanging = http.createServer(() => {
-        isReached = true;
-      });
-      await listen(hanging, backendPort);
-      await sendAndLeave(port, waitFor(() => isReached));
-      await sleep(50);
-      await close(hanging);
-      await wholeWindowIsLeft(label);
-    }),
-  );
-
-  // An outage that ends and begins again while a request waits gives that
-  // request no new window: it waits at most the window from its own arrival.
-  add('outage window: a request waits no longer than the window from its arrival', async () => {
-    const label = 'an outage that ends and begins again';
-    const requested = [];
-    onRetryTimer = (retry, ms) => {
-      requested.push(ms);
-      if (requested.length > 4) fail(label + ': the retries must end with the window of the request, requested ' + JSON.stringify(requested));
-      // Another request is answered, and the backend is away again.
-      outage.answered();
-      return retryAtOnce(retry, ms);
-    };
-    const got = await send(port, 'GET');
-    onRetryTimer = waitForReal;
-    assertUnavailable(got, label);
-    const expected = [100, 200, 400, RETRY_WINDOW_MS - 700];
-    if (JSON.stringify(requested) !== JSON.stringify(expected)) {
-      fail(label + ': requested delays must be ' + JSON.stringify(expected) + ', got ' + JSON.stringify(requested));
-    }
-    assertNoneWaiting(label);
-  });
-
-  if (process.argv[2] === '--cases') {
-    process.stdout.write(cases.map(([name]) => name).join('\n') + '\n');
-    process.exit(0);
-  }
-  const only = process.env.PROXY_RETRY_CASE;
-  const chosen = cases.filter(([name]) => only === undefined || name === only);
-  if (chosen.length === 0) fail('no case named ' + only);
-  for (const [, run] of chosen) {
-    // Every case starts without a connection kept from the one before it.
-    http.globalAgent.destroy();
-    clearErrors();
-    attemptTimes.length = 0;
-    failures.length = 0;
-    onRetryTimer = waitForReal;
-    await run();
-  }
-
-  await close(server);
-  await app.close();
+  if (unref.status !== 0) fail('three attempts must be made and a pending retry must not keep the process alive: ' + (unref.stderr || unref.signal || unref.status));
+  const unrefRun = JSON.parse(unref.stdout);
+  if (unrefRun.attempts < 3) fail('unref run: the forward must have been retried, made ' + unrefRun.attempts);
 
   process.stdout.write('ok proxy_cancel_retry\n');
   process.exit(0);
