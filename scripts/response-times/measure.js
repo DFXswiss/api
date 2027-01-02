@@ -18,9 +18,9 @@
  * A forwarded request (`ANY ...`) goes to a local upstream of the run, which answers at once: its time is that of the
  * route and the forwarding, without the work of the real upstream. The log of an environment holds that work as well.
  *
- * The request of `WAITED /*` finds that upstream away and gets it back AWAY_MS later: its time is that short wait and the
- * backoff of the forward, and shows that a request that waited is recorded under this row. How long a rollout of the real
- * upstream lets a request wait stands only in the log of an environment.
+ * The request of `WAITED /*` or `WAITED /v1/wallet/*` finds that upstream away and gets it back AWAY_MS later: its time
+ * is that short wait and the backoff of the forward, and shows that a request that waited is recorded under this row. How
+ * long a rollout of the real upstream lets a request wait stands only in the log of an environment.
  */
 
 const { spawnSync } = require('node:child_process');

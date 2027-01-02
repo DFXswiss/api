@@ -16,7 +16,7 @@ const HEADER = `${COLUMNS}\n`;
 const OWN = `,,${defaultMaximum()},`; // not ignored, the default maximum, no reason
 // The other endpoints of FILES, each with its row: an endpoint without one is red whatever the change touches.
 const ROOT_ROW = `GET /,0,0${OWN}\n`;
-const REST = ['GET /version', 'POST /v1/login', 'OPTIONS /v1/login', 'ANY /v1/wallet/*', 'ANY /*', 'WAITED /*']
+const REST = ['GET /version', 'POST /v1/login', 'OPTIONS /v1/login', 'ANY /v1/wallet/*', 'WAITED /v1/wallet/*', 'ANY /*', 'WAITED /*']
   .map((endpoint) => `${endpoint},0,0${OWN}\n`)
   .join('');
 const FILES = {
@@ -99,8 +99,8 @@ test('a change of a handler, or of what it calls itself, touches its endpoint on
       'src/wallet/wallet-forward.service.ts': ['return 1', 'return 2'],
       'src/forward/backend-forward.service.ts': ['return 1', 'return 2'],
     }).due,
-    // The forward to the backend answers two rows: what it passes on, and what waited for the backend.
-    ['ANY /*', 'WAITED /*', 'OPTIONS /v1/login', 'ANY /v1/wallet/*'],
+    // The forward to each upstream answers two rows: what it passes on, and what waited for the upstream.
+    ['ANY /*', 'WAITED /*', 'OPTIONS /v1/login', 'ANY /v1/wallet/*', 'WAITED /v1/wallet/*'],
   );
 });
 

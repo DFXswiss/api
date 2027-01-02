@@ -57,6 +57,10 @@ export function outboundTimeoutMs(raw: unknown): number {
 // and the first good answer 0.4 to 1.2 s after the start time the backend
 // reports. Production is not measured. A longer gap ends in the 503 as before,
 // and its request is recorded with its full time under `WAITED /*`.
+// The same value is the window of the wait for WALLET_API_URL
+// (src/wallet/wallet-forward.service.ts), which has an outage of its own and no
+// value of its own; the maximum of its row `WAITED /v1/wallet/*` follows this
+// constant too (test/wallet-retry.test.js is red while the two differ).
 export const DEFAULT_BACKEND_RETRY_WINDOW_MS = 30000;
 
 // The commit the image is built from: the image workflows pass github.sha as

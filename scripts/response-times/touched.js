@@ -30,8 +30,8 @@ const LOGIN = 'src/wallet-login-metrics/wallet-login-metrics.controller.ts';
 function handlerOf(endpoint) {
   if (endpoint === 'GET /') return [LISTED, 'redirectToSwagger'];
   if (endpoint === 'GET /version') return ['src/version/version.controller.ts', 'answerVersion'];
-  if (endpoint === 'ANY /v1/wallet/*') return ['src/wallet/wallet-forward.service.ts', 'proxyWallet'];
-  // One handler answers both rows: what it passes on, and what waited for the backend first.
+  // One handler answers both rows of an upstream: what it passes on, and what waited for the upstream first.
+  if (endpoint === 'ANY /v1/wallet/*' || endpoint === 'WAITED /v1/wallet/*') return ['src/wallet/wallet-forward.service.ts', 'proxyWallet'];
   if (endpoint === 'ANY /*' || endpoint === 'WAITED /*') return ['src/forward/backend-forward.service.ts', 'proxy'];
   if (endpoint.startsWith('POST ')) return [LOGIN, 'answerRecord'];
   if (endpoint.startsWith('OPTIONS ')) return [LOGIN, 'answerPreflight'];

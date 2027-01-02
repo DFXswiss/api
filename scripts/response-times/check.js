@@ -70,7 +70,7 @@ const isMeasured = (line) => !reasonOf([line.split(',')], Infinity, -Infinity);
 
 // What is wrong with the maximum of every row of the list, also one of an endpoint the code (`all`) does not have, and of
 // the table the process reads (`endpoints` of readMaxima). Only a route this process answers itself has a deadline there;
-// what it forwards (`ANY`, and `WAITED` for a request that waited for the backend) has none.
+// what it forwards (`ANY`, and `WAITED` for a request that waited for its upstream) has none.
 function wrongMaxima(rows, all, { defaultMs, endpoints }) {
   const isKnown = (endpoint) => all.includes(endpoint) && !isForwarded(endpoint);
   const problemIn = (endpoint, cells) => {

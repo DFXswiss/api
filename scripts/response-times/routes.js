@@ -10,7 +10,9 @@
  *   `ANY /v1/wallet/*` and `ANY /*`;
  * - `WAITED /*`: a request forwarded to the backend that waited for it, because a connection failed and the request was
  *   asked again (WAITED_BACKEND of src/request-time/request-time.ts). What the request did gives it this row, not its
- *   path; the row holds the maximum that covers the wait.
+ *   path; the row holds the maximum that covers the wait;
+ * - `WAITED /v1/wallet/*`: the same for a request forwarded to the wallet upstream that waited for it, because its
+ *   connection was never made (WAITED_WALLET there).
  */
 
 const fs = require('node:fs');
@@ -68,6 +70,7 @@ function listEndpoints(root) {
     `POST /${records[1]}`,
     `OPTIONS /${records[1]}`,
     'ANY /v1/wallet/*',
+    'WAITED /v1/wallet/*',
     'ANY /*',
     'WAITED /*',
   ];
