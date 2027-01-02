@@ -439,12 +439,14 @@ describe('reading records', () => {
     const lines = [
       'started',
       `response-time ${T1} 1.0ms 200 GET /v1/b\u00fc`,
-      `response-time ${T1} 1.0ms 200 GET /v1/b?x=1`,
+      `response-time ${T1} 1.0ms 200 GET /v1/b?x=1&y=2`,
       `response-time ${T1} 1.0ms 099 GET /v1/b`,
       `response-time ${T1} ${'9'.repeat(22)}ms 200 GET /v1/b`,
     ];
 
     assert.deepEqual(parseRecords(lines.join('\n')), []);
+    // The name of a listed target with one parameter is a record; it renews a row only if the code registers it.
+    assert.equal(parseRecords(`response-time ${T1} 1.0ms 200 GET /v1/b?x=1`)[0].endpoint, 'GET /v1/b?x=1');
   });
 });
 
@@ -462,11 +464,14 @@ describe('the form of the file', () => {
       `GET /v1/b,5,${T1}`,
       'GET /v1/b,5.0,2026-02-30T00:00:00.000Z',
       'GET /v1/b,5.0,9999-12-31T23:59:59.999Z',
-      'GET /v1/b?x=1,0,0',
+      'GET /v1/b?x=1&y=2,0,0',
+      'GET /v1/b?x=%31,0,0',
       'GET /v1/b,0,0,',
     ]) {
       assert.throws(() => parseCsv(csv(row)), /not a row/, row);
     }
+    // A listed target with one parameter is a name the code registers (QUERY_GET_TARGETS).
+    assert.ok(parseCsv(csv('GET /v1/b?x=1,0,0')).has('GET /v1/b?x=1'));
     assert.throws(() => parseCsv(csv('GET /v1/b,0,0', 'GET /v1/b,0,0')), /two rows/);
     // A maximum that is no positive whole number, a reason with a comma or a quote, and a row without the last column.
     for (const own of ['0,', 'x,', '1.5,', '800,one, two', '800,"one"', '800']) {

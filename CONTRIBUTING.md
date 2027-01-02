@@ -1149,8 +1149,37 @@ Missing any applicable item = changes requested.
   generic check in `isKnownLocalRequest`; do not add further forwarding
   conditions for listed paths (other headers, methods, or per-route
   forwarding), and do not cite it as precedent for forwarding a listed route.
+- One request target with a query is listed all the same
+  (`QUERY_GET_TARGETS`): a GET/HEAD without a non-empty `Authorization` whose
+  target is byte for byte `/v1/asset?includePrivate=true`, the asset list with
+  the private assets that can be traded, as the app asks for it without a
+  token. The comparison is of the whole target after the path check: the query
+  string is never parsed, decoded or folded, so another value or case, another
+  or a further parameter, a repeated one, an escape or a trailing `&` is
+  forwarded, and so is every request with a non-empty `Authorization`. Its copy
+  is fetched in the background with that query and without a token and kept
+  under the whole target (`cacheKey`), apart from the copy of `/v1/asset`:
+  neither request ever gets the copy of the other, also while its own is cold
+  or expired (then `503` `not served`, never a forward). Its preflight, an
+  `OPTIONS` of the same target with `Access-Control-Request-Method: GET`, is
+  answered like the ones below. A target joins the list only with a live test
+  of its use.
 - HEAD on a listed path is listed. It follows the same local body rules as GET
   and sends an empty response body.
+- The CORS preflight of a listed GET is listed: an `OPTIONS` with
+  `Access-Control-Request-Method: GET` and without a query string, on a
+  `PREFLIGHT_PREFIXES` entry (`/v1/fiat`, `/v1/country`, `/v1/language`,
+  `/v1/setting`) or on a nested path below one that is known from the swagger
+  snapshot (`isLocalPreflight`, part of `isKnownLocalRequest`). These are the
+  listed prefixes the app asks for with a GET without a query, so that a live
+  test can cover the preflight; a prefix joins the list only with such a test.
+  It is answered `204` with the CORS headers of the upstream HTTP backend and
+  `x-front-api: local`, from no state, and `Authorization` is not read. Every
+  other `OPTIONS` is unlisted: one that asks for another method or for none,
+  one with a query string other than the listed target above, and that of
+  every other listed path (`/`,
+  `/version`, `/v1/asset`, `/v1/statistic`, `/v1/coin`, `/v1/bank` and the
+  paths below them).
 - While the switch `walletLoginMetrics` is on, `POST` and `OPTIONS` of exactly
   `/v1/telemetry/wallet-login` (no query string, with or without
   `Authorization`) are listed: a record of
@@ -1354,7 +1383,8 @@ coverage. The coverage gate is the CI job, not a review courtesy.
 `test/routing-matrix.test.js` (arm `routing_matrix` of `test/test-server.sh`)
 crosses every `offered-routes.json` path, an unsupported nested path under every
 prefix row, the method, `Authorization` (absent, empty, whitespace, set), the query string
-and the swagger snapshot, once with every feature off and once with the switch
+and the swagger snapshot, and an `OPTIONS` also with what it asks for (nothing,
+a GET, a POST), once with every feature off and once with the switch
 `walletLoginMetrics` on through a test fixture (never through the position of an
 environment file). For each row it asserts `isKnownLocalRequest` and the
 real round-trip: a local answer without a backend call, exactly one forward,

@@ -59,7 +59,9 @@ const PRODUCTION = 'production-values.csv'; // beside the file
 const LOCK_WAIT_MS = 10_000;
 
 const TIME = String.raw`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z`;
-const ENDPOINT = String.raw`(?:[A-Z-]+ )?/[\w/{}.*-]*`;
+// `?` and `=` for a listed target with a query (QUERY_GET_TARGETS of src/listed-route/allowlist.ts): the code names it,
+// and only a name the code registers reaches the file.
+const ENDPOINT = String.raw`(?:[A-Z-]+ )?/[\w/{}.*?=-]*`;
 // What the server writes in front of a record: nothing, the prefix of Nest's logger or morgan's access line. A record
 // anywhere else in a line is text a client may have sent (a user agent, a body in a trace), so it does not count. What
 // no reader can tell is a line break a client sent and a server wrote raw into a plain-text log; in a JSON line it can.

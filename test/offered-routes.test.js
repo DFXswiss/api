@@ -17,7 +17,7 @@ if (!Array.isArray(catalog.routes) || catalog.routes.length === 0) fail('catalog
 
 const { GAP_ROWS, liveTestProblems } = require('../scripts/live-tests/check');
 const { dist } = require('./support/front-api');
-const { CACHE_PREFIXES, EXACT_GET_PATHS, isServedPath } = dist('listed-route/allowlist.js');
+const { CACHE_PREFIXES, EXACT_GET_PATHS, PREFLIGHT_PREFIXES, QUERY_GET_TARGETS, isServedPath } = dist('listed-route/allowlist.js');
 const { WALLET_LOGIN_METRICS_PATH } = dist('wallet-login-metrics/wallet-login-metrics.js');
 
 // The one path this process answers for a POST (feature walletLoginMetrics).
@@ -29,7 +29,7 @@ const PUBLIC_REPOS = new Set([
   'DFXswiss/dfx-wallet',
   'RealUnitCH/app',
 ]);
-const METHODS = new Set(['GET', 'POST']);
+const METHODS = new Set(['GET', 'POST', 'OPTIONS']);
 
 // A pointer names a file in a listed public repository: repo + path on the
 // repository's default branch, repo + branch + path on a branch of that
@@ -115,6 +115,16 @@ for (const row of catalog.routes) {
 
   if (row.method === 'POST') {
     if (row.match !== 'exact' || !POST_PATHS.includes(row.path)) fail('POST row is not an answered POST path: ' + row.path);
+  } else if (row.path.includes('?')) {
+    // A listed target with a query (QUERY_GET_TARGETS): the whole target, as
+    // an exact row, for its GET and for its preflight.
+    if (row.match !== 'exact' || !QUERY_GET_TARGETS.includes(row.path)) fail(row.method + ' row with a query is not a listed target with a query: ' + row.path);
+    if (row.aliases !== undefined) fail('a target with a query has no alias: ' + row.path);
+  } else if (row.method === 'OPTIONS') {
+    // The preflight of a listed GET is answered for the prefixes of
+    // PREFLIGHT_PREFIXES only, never for an exact path
+    // (src/listed-route/preflight.ts).
+    if (row.match !== 'prefix' || !PREFLIGHT_PREFIXES.includes(row.path)) fail('OPTIONS row is not the preflight of a prefix answered here: ' + row.path);
   } else if (!isServedPath(row.path)) fail('catalog path is not served: ' + row.path);
   if (row.match === 'prefix' && !isServedPath(row.path + '/x')) {
     fail('catalog prefix subpath is not served: ' + row.path + '/x');
@@ -146,10 +156,27 @@ for (const p of CACHE_PREFIXES) {
   if (!row) fail('CACHE_PREFIX missing as prefix row: ' + p);
   if (!catalogCovers('GET', p + '/x')) fail('CACHE_PREFIX subpath must be catalogued as served: ' + p + '/x');
 }
+if (PREFLIGHT_PREFIXES.length === 0) fail('PREFLIGHT_PREFIXES must not be empty');
+for (const p of PREFLIGHT_PREFIXES) {
+  if (!CACHE_PREFIXES.includes(p)) fail('a preflight is answered only for a CACHE_PREFIX: ' + p);
+  if (!rowFor('OPTIONS', p, 'prefix')) fail('the preflight of this prefix is answered here and missing as OPTIONS prefix row: ' + p);
+}
+for (const p of EXACT_GET_PATHS) {
+  if (catalogCovers('OPTIONS', p)) fail('the OPTIONS of an exact path is forwarded and must not be in the catalog: ' + p);
+}
 
 const expectedKeys = new Set();
 for (const p of CACHE_PREFIXES) expectedKeys.add('GET ' + p);
+for (const p of PREFLIGHT_PREFIXES) expectedKeys.add('OPTIONS ' + p);
 for (const p of ['/', '/version']) expectedKeys.add('GET ' + p);
+// Each listed target with a query: its GET and its preflight, written out.
+if (JSON.stringify(QUERY_GET_TARGETS) !== JSON.stringify(['/v1/asset?includePrivate=true'])) fail('QUERY_GET_TARGETS must be the asset list with private assets alone');
+for (const target of QUERY_GET_TARGETS) {
+  for (const method of ['GET', 'OPTIONS']) {
+    expectedKeys.add(method + ' ' + target);
+    if (!rowFor(method, target, 'exact')) fail('a listed target with a query is answered here and missing as exact ' + method + ' row: ' + target);
+  }
+}
 for (const p of POST_PATHS) {
   expectedKeys.add('POST ' + p);
   if (!seen.has('POST ' + p)) fail('answered POST path missing from the catalog: ' + p);

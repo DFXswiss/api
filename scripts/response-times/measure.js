@@ -46,9 +46,13 @@ const LOGIN_RECORD = JSON.stringify({
   retry: 0,
 });
 
+// What a browser sends with the preflight of a GET of the app; only such a preflight is answered here.
+const PREFLIGHT = { 'access-control-request-method': 'GET', 'access-control-request-headers': 'authorization,content-type' };
+const HEADERS = { POST: { 'content-type': 'application/json' }, OPTIONS: PREFLIGHT };
+
 function send(port, method, target) {
   return new Promise((resolve, reject) => {
-    const headers = method === 'POST' ? { 'content-type': 'application/json' } : {};
+    const headers = HEADERS[method] ?? {};
     const request = http.request({ hostname: '127.0.0.1', port, path: target, method, headers, agent: false }, (res) => {
       res.resume();
       res.on('end', resolve);

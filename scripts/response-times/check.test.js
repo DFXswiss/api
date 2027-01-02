@@ -321,7 +321,9 @@ test('reads the file and the routes below --root, and says so when it cannot', (
       'src/listed-route/allowlist.ts',
       `export const CACHE_PREFIXES = ['/v1/asset'];
        export const EXACT_GET_PATHS = ['/'];
-       export const DERIVED_GET_PATHS = ['/v1/asset/status'];`,
+       export const DERIVED_GET_PATHS = ['/v1/asset/status'];
+       export const PREFLIGHT_PREFIXES = ['/v1/asset'];
+       export const QUERY_GET_TARGETS = [];`,
     );
     write('src/wallet-login-metrics/wallet-login-metrics.controller.ts', `@Controller('v1/records')`);
     const unread = run('--root', root);
@@ -330,9 +332,10 @@ test('reads the file and the routes below --root, and says so when it cannot', (
     write(SOURCE, sourceOf());
     const missing = run('--root', root);
     assert.equal(missing.code, 1);
-    assert.match(missing.text, /^8 of 8 endpoints due \(8 without a row\); 0 over maximum; 0 ignored\n/);
+    // Three listed paths with a preflight each, the exact path, the two of the login records and the two forwarded groups.
+    assert.match(missing.text, /^11 of 11 endpoints due \(11 without a row\); 0 over maximum; 0 ignored\n/);
     const names = run('--root', root, '--due').text.split('\n');
-    assert.equal(names.length, 8);
+    assert.equal(names.length, 11);
 
     const value = `18.0,${ago(0)}`;
     write('docs/response-times.csv', csv(...names.map((name) => `${name},${value}`)));
@@ -344,7 +347,7 @@ test('reads the file and the routes below --root, and says so when it cannot', (
     write('docs/response-times.csv', csv(...names.map((name) => `${name},${value}`)).replace(`,,${MAX},`, ',,,'));
     const wrong = run('--root', root);
     assert.equal(wrong.code, 1);
-    assert.match(wrong.text, /^0 of 8 endpoints due; 0 over maximum; 1 with a wrong maximum; 0 ignored\n/);
+    assert.match(wrong.text, /^0 of 11 endpoints due; 0 over maximum; 1 with a wrong maximum; 0 ignored\n/);
 
     // A higher maximum passes with its reason while the table of the code has the same one, and only then.
     const higher = csv(...names.map((name) => `${name},${value}`)).replace(

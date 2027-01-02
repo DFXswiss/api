@@ -2,7 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { OutgoingHttpHeaders } from 'http';
 import { FRONT_API_CONFIG } from '../config/boot.module';
 import { FrontApiConfig } from '../config/config';
-import { RequestLine, requestPath } from './allowlist';
+import { isQueryGetTarget, RequestLine, requestPath } from './allowlist';
 import { SwaggerAllowlistService } from './swagger-allowlist.service';
 
 export interface CacheEntry {
@@ -36,9 +36,13 @@ export class ListedRouteCacheService {
     private readonly allowlist: SwaggerAllowlistService,
   ) {}
 
+  // A listed target with a query has a copy of its own, under the whole
+  // target: its answer is never the copy of its path, and the path never gets
+  // this one. Every other key is the path without its query string.
   cacheKey(req: Omit<RequestLine, 'headers'>): string {
     const method = req.method === 'HEAD' ? 'GET' : req.method;
-    return method + ' ' + requestPath(req.url as string);
+    const url = req.url as string;
+    return method + ' ' + (isQueryGetTarget(url) ? url : requestPath(url));
   }
 
   isCacheable(req: RequestLine): boolean {

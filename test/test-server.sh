@@ -39,6 +39,8 @@
 #   wallet login records: allowlist, limits, local while on, forwarded while off  wallet_login_metrics
 #   an upstream answer that breaks off mid-body is answered 503 at once, not left to time out  upstream_break
 #   one line per request with its full time and its endpoint  request_time
+#   the preflight of a GET filled here is answered here, every other OPTIONS forwarded  local_preflight
+#   one target with a query has a copy of its own; every other query is forwarded  query_target
 #   a test that stops before its last line is no passed test  runs_to_end
 set -euo pipefail
 
@@ -345,6 +347,72 @@ if grep -Fq 'req.headers.authorization !== undefined' "$swagger_allowlist"; then
   fail "listed_auth_query_forward: an empty Authorization header must not make a listed request unlisted"
 fi
 grep -Fq "url.includes('?')" "$swagger_allowlist" || fail "listed_auth_query_forward: a query string must make a listed request unlisted"
+# local_preflight: only an OPTIONS that asks for a GET, without a query, on a
+# path whose GET is filled here, on or below a PREFLIGHT_PREFIXES entry; answered with the
+# CORS headers of the upstream, from no state, and Authorization is not read.
+preflight_ts="$src/listed-route/preflight.ts"
+preflight_test="$repo_root/test/preflight.test.js"
+[ -f "$preflight_ts" ] || fail "local_preflight: missing $preflight_ts"
+[ -f "$preflight_test" ] || fail "local_preflight: missing $preflight_test"
+grep -Fq 'if (this.isLocalPreflight(req)) return true;' "$swagger_allowlist" || fail "local_preflight: the preflight of a listed GET must be part of isKnownLocalRequest (deadline, never forwarded)"
+grep -Fq "export const PREFLIGHT_REQUEST_METHOD = 'GET';" "$preflight_ts" || fail "local_preflight: only the preflight of a GET is answered here"
+grep -Fq "return req.method === 'OPTIONS' && req.headers['access-control-request-method'] === PREFLIGHT_REQUEST_METHOD;" "$preflight_ts" || fail "local_preflight: an OPTIONS that asks for no GET must stay forwarded"
+grep -Fq "return PREFLIGHT_PREFIXES.some((prefix) => path === prefix || path.startsWith(prefix + '/'));" "$preflight_ts" || fail "local_preflight: only on and below a PREFLIGHT_PREFIXES entry, with the / boundary"
+preflight_prefixes=$(awk '/^export const PREFLIGHT_PREFIXES = \[/,/^\];/' "$allowlist_ts" | grep -c "^  '/v1/")
+[ "$preflight_prefixes" = "4" ] || fail "local_preflight: PREFLIGHT_PREFIXES must be the four prefixes the app asks for without a query"
+for prefix in /v1/fiat /v1/country /v1/language /v1/setting; do
+  awk '/^export const PREFLIGHT_PREFIXES = \[/,/^\];/' "$allowlist_ts" | grep -Fq "  '$prefix'," || fail "local_preflight: PREFLIGHT_PREFIXES must name $prefix"
+done
+grep -Fq '`PREFLIGHT_PREFIXES`' "$repo_root/CONTRIBUTING.md" || fail "local_preflight: CONTRIBUTING must name the list of the prefixes with a preflight"
+grep -Fq '`PREFLIGHT_PREFIXES`' "$repo_root/REVIEW.md" || fail "local_preflight: REVIEW must name the list of the prefixes with a preflight"
+is_local_preflight=$(awk '/^  isLocalPreflight\(/,/^  }$/' "$swagger_allowlist")
+echo "$is_local_preflight" | grep -Fq "if (url.includes('?')) return false;" || fail "local_preflight: a preflight with a query must stay forwarded"
+echo "$is_local_preflight" | grep -Fq 'return isPreflightPath(url) && this.isLocallyFilledPath(url);' || fail "local_preflight: only the paths whose GET is filled here"
+if grep -qi 'authorization' <<<"$is_local_preflight"; then
+  fail "local_preflight: the preflight must not read Authorization"
+fi
+grep -Fq "'access-control-allow-origin': '*'," "$preflight_ts" || fail "local_preflight: every origin is allowed, as the upstream allows it"
+grep -Fq "'access-control-allow-methods': 'GET,HEAD,PUT,PATCH,POST,DELETE'," "$preflight_ts" || fail "local_preflight: the list of methods of the upstream"
+grep -Fq "vary: 'Access-Control-Request-Headers'," "$preflight_ts" || fail "local_preflight: Vary of the upstream"
+grep -Fq "'access-control-expose-headers': 'content-disposition,age'," "$preflight_ts" || fail "local_preflight: the exposed headers of the upstream"
+grep -Fq "'x-front-api': 'local'," "$preflight_ts" || fail "local_preflight: the answer must carry x-front-api: local"
+if grep -Fq "'access-control-max-age'" "$preflight_ts"; then
+  fail "local_preflight: the upstream sends no max-age, so the local answer has none"
+fi
+answer_preflight=$(awk '/^  answerPreflight\(/,/^  }$/' "$listed_controller")
+echo "$answer_preflight" | grep -Fq 'res.writeHead(204, preflightHeaders(req));' || fail "local_preflight: the preflight is answered 204 with the headers of the upstream"
+if echo "$answer_preflight" | grep -Eq 'await|\.then\(|listedCache|dbRead'; then
+  fail "local_preflight: the preflight must read no state and wait for nothing"
+fi
+grep -Fq '`Access-Control-Request-Method: GET`' "$repo_root/README.md" || fail "local_preflight: README must say which OPTIONS is answered here"
+grep -Fq '`Access-Control-Request-Method: GET`' "$repo_root/CONTRIBUTING.md" || fail "local_preflight: CONTRIBUTING must say which OPTIONS is answered here"
+grep -Fq '`Access-Control-Request-Method: GET`' "$repo_root/REVIEW.md" || fail "local_preflight: REVIEW must say which OPTIONS is answered here"
+# query_target: one request target with a query is answered here, compared byte
+# for byte, from a copy under its own key; every other query string is forwarded.
+query_target_test="$repo_root/test/query-target.test.js"
+listed_cache_ts="$src/listed-route/listed-route-cache.service.ts"
+[ -f "$query_target_test" ] || fail "query_target: missing $query_target_test"
+query_targets=$(awk '/^export const QUERY_GET_TARGETS = \[/,/^\];/' "$allowlist_ts")
+[ "$(grep -c "^  '" <<<"$query_targets")" = "1" ] || fail "query_target: QUERY_GET_TARGETS must hold exactly one target"
+grep -Fq "  '/v1/asset?includePrivate=true'," <<<"$query_targets" || fail "query_target: the one target is the asset list with private assets"
+grep -Fq 'return QUERY_GET_TARGETS.includes(url);' "$allowlist_ts" || fail "query_target: a target with a query is compared as a whole, byte for byte"
+if grep -Eq 'URLSearchParams|searchParams|querystring|\.toLowerCase\(\)|decodeURI' "$allowlist_ts" "$swagger_allowlist" "$listed_cache_ts"; then
+  fail "query_target: the query string must not be parsed, decoded or folded; only the whole target is compared"
+fi
+is_known=$(awk '/^  isKnownLocalRequest\(/,/^  }$/' "$swagger_allowlist")
+[ "$(grep -n "trim() !== ''" <<<"$is_known" | cut -d: -f1)" -lt "$(grep -n 'if (isQueryGetTarget(url)) return true;' <<<"$is_known" | cut -d: -f1)" ] || fail "query_target: a request with a token must be forwarded before the target is looked at"
+[ "$(grep -n 'if (isQueryGetTarget(url)) return true;' <<<"$is_known" | cut -d: -f1)" -lt "$(grep -n "if (url.includes('?')) return false;" <<<"$is_known" | cut -d: -f1)" ] || fail "query_target: only the listed target passes the rule that a query string is forwarded"
+echo "$is_local_preflight" | grep -Fq 'if (isQueryGetTarget(url)) return true;' || fail "query_target: the preflight of the target is answered here"
+grep -Fq "return method + ' ' + (isQueryGetTarget(url) ? url : requestPath(url));" "$listed_cache_ts" || fail "query_target: the copy of the target has a key of its own, every other key is the path"
+grep -Fq 'if (!paths) return [...roots, ...QUERY_GET_TARGETS];' "$cache_refresh" || fail "query_target: the refresh fetches the target without a swagger snapshot too"
+grep -Fq 'return [...new Set([...roots, ...listed]), ...QUERY_GET_TARGETS];' "$cache_refresh" || fail "query_target: the refresh fetches the target with its query"
+grep -Fq 'path: urlPath,' "$upstream_client" || fail "query_target: the background fetch sends the target as it is named"
+if grep -qi 'authorization' "$upstream_client" "$cache_refresh"; then
+  fail "query_target: the background fetch sends no token"
+fi
+for doc in README.md CONTRIBUTING.md REVIEW.md; do
+  grep -Fq '`/v1/asset?includePrivate=true`' "$repo_root/$doc" || fail "query_target: $doc must name the one target with a query that is answered here"
+done
 if src_has 'function swaggerHtml'; then
   fail "listed_auth_query_forward: swagger HTML must not be served locally"
 fi
@@ -571,6 +639,9 @@ bash "$repo_root/test/run-test.sh" 'ok front-api db routes' npx c8 --clean=false
 
 grep -F -A1 'handleRequest(req: http.IncomingMessage, res: http.ServerResponse): void {' "$front_server" | grep -Fq 'const requestTime = recordRequestTime(req, res);' || fail "request_time: every request must be recorded from its arrival"
 bash "$repo_root/test/run-test.sh" 'ok request-time' npx c8 --clean=false --reporter=none node test/request-time.test.js || fail "request_time: node test/request-time.test.js failed"
+
+bash "$repo_root/test/run-test.sh" 'ok local_preflight' npx c8 --clean=false --reporter=none node "$preflight_test" || fail "local_preflight: node test/preflight.test.js failed"
+bash "$repo_root/test/run-test.sh" 'ok query_target' npx c8 --clean=false --reporter=none node "$query_target_test" || fail "query_target: node test/query-target.test.js failed"
 
 bash "$repo_root/test/run-test.sh" 'ok proxy_cancel_retry' npx c8 --clean=false --reporter=none node "$retry_test_js" || fail "proxy_cancel_retry: node test/proxy-retry.test.js failed"
 

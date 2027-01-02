@@ -878,6 +878,20 @@ async function main() {
   if (isKnownLocalRequest({ method: 'GET', url: '/v1/asset?x=1', headers: { authorization: '' } })) fail('empty auth query GET must not be listed');
   if (isKnownLocalRequest({ method: 'GET', url: '/v1/asset?x=1', headers: {} })) fail('query GET must not be listed');
   if (!isKnownLocalRequest({ method: 'HEAD', url: '/v1/asset', headers: {} })) fail('known HEAD');
+  // local_preflight: only the preflight of a GET this process fills is known;
+  // every other OPTIONS is forwarded (test/preflight.test.js has the cases).
+  const getPreflight = { 'access-control-request-method': 'GET' };
+  if (!isKnownLocalRequest({ method: 'OPTIONS', url: '/v1/fiat', headers: getPreflight })) fail('local_preflight: the preflight of a listed GET the app sends must be known');
+  if (isKnownLocalRequest({ method: 'OPTIONS', url: '/v1/fiat', headers: {} })) fail('local_preflight: an OPTIONS that is no preflight must not be listed');
+  if (isKnownLocalRequest({ method: 'OPTIONS', url: '/v1/fiat', headers: { 'access-control-request-method': 'POST' } })) fail('local_preflight: the preflight of another method must not be listed');
+  if (isKnownLocalRequest({ method: 'OPTIONS', url: '/v1/fiat?x=1', headers: getPreflight })) fail('local_preflight: a preflight with a query must not be listed');
+  for (const url of ['/v1/asset', '/v1/statistic', '/v1/statistic/status', '/v1/coin', '/v1/bank']) {
+    if (isKnownLocalRequest({ method: 'OPTIONS', url, headers: getPreflight })) fail('local_preflight: the preflight of a prefix without a live test must not be listed: ' + url);
+  }
+  if (isKnownLocalRequest({ method: 'OPTIONS', url: '/version', headers: getPreflight }) || isKnownLocalRequest({ method: 'OPTIONS', url: '/', headers: getPreflight })) {
+    fail('local_preflight: the preflight of an exact path must not be listed');
+  }
+  if (isKnownLocalRequest({ method: 'OPTIONS', url: '/v1/setting/infoBanner', headers: getPreflight })) fail('local_preflight: the preflight of a nested path without swagger snapshot must not be listed');
   if (getSwaggerSpec() !== null) fail('no swagger snapshot before the first refresh');
   if (isKnownLocalRequest({ method: 'GET', url: '/v1/asset/1', headers: {} })) {
     fail('nested_unfillable_forward: nested path without swagger snapshot must not be listed');
@@ -1475,6 +1489,7 @@ async function main() {
     s.listedRouteController.redirectToSwagger(blocked);
     putCache('GET /v1/asset', 200, { 'content-type': 'application/json' }, Buffer.from('[]'));
     s.listedRouteController.answerListed(mkReq('/v1/asset'), blocked);
+    s.listedRouteController.answerPreflight(mkReq('/v1/asset'), blocked);
     s.versionController.answerVersion(mkReq('/version'), blocked);
     if (blocked.status !== 0 || blocked.body !== null) fail('writers must refuse after headers were sent');
     rejectUnserved(blocked);
