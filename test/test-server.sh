@@ -387,7 +387,9 @@ grep -Fq "url.includes('?')" "$swagger_allowlist" || fail "listed_auth_query_for
 if src_has 'function swaggerHtml'; then
   fail "listed_auth_query_forward: swagger HTML must not be served locally"
 fi
-if src_has "'/v1/app'"; then
+# The list of the requests that must not run twice names that path of the
+# backend; it answers nothing here.
+if grep -rFq --exclude=never-repeated.ts -- "'/v1/app'" "$src"; then
   fail "listed_auth_query_forward: /v1/app must not be listed"
 fi
 if src_has 'return isCacheable(req)' || src_has 'return this.isCacheable(req)'; then
