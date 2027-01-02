@@ -3075,11 +3075,13 @@ support.loadFrontApi().then(async (s)=>{
   // which starts the outage, and the probe that follows fails.
   async function goAway(label) {
     onProbe = probeFailed;
+    probes.length = 0;
     onRetryTimer = failOnRetry(label);
     const got = await send(port, 'POST', { 'content-type': 'application/json' }, '{}');
     onRetryTimer = waitForReal;
     assertUnavailable(got, label + ', the request that starts the outage');
     attemptTimes.length = 0;
+    attemptOptions.length = 0;
     if (!(await waitFor(() => outage.isAway))) fail(label + ': after the failed probe that follows the start of an outage the backend must be known to be away');
     if (probes.length !== 1) fail(label + ': the start of an outage is followed by one probe, made ' + probes.length);
     if (JSON.stringify(warnLines) !== JSON.stringify([AWAY_LINE])) fail(label + ': one line says that the backend is away: ' + JSON.stringify(warnLines));
