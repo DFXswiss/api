@@ -33,20 +33,19 @@ export function outboundTimeoutMs(raw: unknown): number {
 // set with scripts/response-times/update.js --max; test/proxy-retry.test.js,
 // case "default window", is red while the two differ), and no test or pin
 // names its number.
-// Preliminary derivation, until a measurement over further rollouts gives the
-// first failed and the first good answer of each gap: the window then becomes
-// as short as those figures allow.
-// Measured on DEV on 2027-01-01 in five rollouts: the answers were 503 for 10,
-// 12, 15, 11 and 7 s. Such a phase ends with its last 503, while the first good
-// answer is known only to some seconds later. In the phase of 7 s the start
-// time the backend reports lay 14 s after the phase began, 7 s after its end,
-// so a phase is shorter than its gap. On the safe side the longest phase (15 s)
-// gets the largest known lag to the start time (7 s): 22 s. No figure bounds
-// the boot from that start time to the listener, so it is taken as 5 s: 27 s.
-// With a reserve of 3 s the window is 30 s. The stop path gives the same size:
-// 10 s for running jobs, the 14 s measured from the closed listener to the
-// start time taken as recreation alone, and 5 s of boot are 29 s.
-export const DEFAULT_BACKEND_RETRY_WINDOW_MS = 30000;
+// Derivation, from a measurement on DEV: one GET per second on a forwarded
+// public endpoint over three rollouts of the backend (2027-01-01 22:56 and
+// 23:11 UTC, 2027-01-02 00:11 UTC). From the first 503 to the first good answer
+// the gap was 19.5 s and 14.2 s; in the first rollout the measurement began
+// inside the gap and saw 16.0 s of it. With one request per second the gap can
+// have begun up to 1.3 s before its first 503, so the longest one was at most
+// 20.8 s. Every 503 came within 1.8 s, and the first good answer 0.4 to 1.2 s
+// after the start time the backend reports, so its boot needs no figure of its
+// own. Five rollouts of the day before answered 503 for 7 to 15 s, inside the
+// same range. Three gaps bound no worst case, so the longest gets a reserve of
+// a fifth, 4.2 s: the window is 25 s. A longer gap ends in the 503 as before,
+// and its request is recorded with its full time under `WAITED /*`.
+export const DEFAULT_BACKEND_RETRY_WINDOW_MS = 25000;
 
 // The commit the image is built from: the image workflows pass github.sha as
 // build argument GIT_COMMIT (Dockerfile). Anything but a full 40-hex commit is
