@@ -64,8 +64,6 @@ test('gets one complete record of every kind of endpoint, in a run of its own', 
     'GET /version',
     endpoints.find((name) => name.startsWith('POST ')),
     ...endpoints.filter((name) => name.startsWith('ANY ')),
-    // Its upstream is away when the request comes, so the request waits for it.
-    'WAITED /*',
   ]) {
     const records = parseRecords(runOne(endpoint));
 

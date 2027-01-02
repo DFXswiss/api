@@ -6,13 +6,6 @@ import { WALLET_LOGIN_METRICS_PATH } from '../wallet-login-metrics/wallet-login-
 // never named here.
 export const FORWARDED_WALLET = 'ANY /v1/wallet/*';
 export const FORWARDED_BACKEND = 'ANY /*';
-// A request forwarded to BACKEND_URL that waited for the backend: a connection
-// failed before a first answer byte and the request was asked again inside the
-// retry window (src/forward/backend-forward.service.ts). What the request did
-// gives it this name, never its path. Its row has a maximum of its own that
-// covers the window; every other forwarded request keeps FORWARDED_BACKEND
-// (docs/response-time-rule.md, item 3).
-export const WAITED_BACKEND = 'WAITED /*';
 
 const NAMED_PATHS = [...EXACT_GET_PATHS, ...CACHE_PREFIXES, ...DERIVED_GET_PATHS, WALLET_LOGIN_METRICS_PATH];
 

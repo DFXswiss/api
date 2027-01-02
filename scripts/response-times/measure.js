@@ -17,10 +17,6 @@
  *
  * A forwarded request (`ANY ...`) goes to a local upstream of the run, which answers at once: its time is that of the
  * route and the forwarding, without the work of the real upstream. The log of an environment holds that work as well.
- *
- * The request of `WAITED /*` finds that upstream away and gets it back AWAY_MS later: its time is that short wait and the
- * backoff of the forward, and shows that a request that waited is recorded under this row. How long a rollout of the real
- * upstream lets a request wait stands only in the log of an environment.
  */
 
 const { spawnSync } = require('node:child_process');
@@ -33,7 +29,6 @@ const { listEndpoints } = require('./routes');
 const { FILE, ROOT, main: update, readRows } = require('./update');
 
 const WAIT_MS = 2000;
-const AWAY_MS = 150; // how long the upstream of a request that waits is away
 const SEND = '--send'; // the run of one endpoint: prints its record and enters nothing
 const LOGIN_RECORD = JSON.stringify({
   v: 1,
@@ -73,19 +68,10 @@ async function listenUpstream() {
   return upstream;
 }
 
-// Takes the upstream away, so that its port refuses a connection. The function it returns brings the upstream back at
-// the same port AWAY_MS after it is called.
-async function takeAway(upstream) {
-  const { port } = upstream.address();
-  await new Promise((resolve) => upstream.close(resolve));
-  return () => setTimeout(() => upstream.listen(port, '127.0.0.1'), AWAY_MS);
-}
-
 // The record of one request to `endpoint`, as the application of this process writes it.
 async function sendOne(endpoint) {
   const [name, route] = endpoint.split(' ');
-  const isWaiting = name === 'WAITED';
-  const isForwarded = name === 'ANY' || isWaiting;
+  const isForwarded = name === 'ANY';
   const method = isForwarded ? 'GET' : name;
   const target = route.replace('*', 'example');
   // The login records are a route of this process only while their feature is on.
@@ -94,7 +80,6 @@ async function sendOne(endpoint) {
   // and leaves no value.
   const upstream = isForwarded ? await listenUpstream() : undefined;
   const upstreamUrl = `http://127.0.0.1:${upstream ? upstream.address().port : 9}`;
-  const sent = isWaiting ? await takeAway(upstream) : () => undefined;
   process.env.BACKEND_URL = upstreamUrl;
   process.env.WALLET_API_URL = upstreamUrl;
   const front = await require('../../test/support/front-api').loadFrontApi();
@@ -110,9 +95,7 @@ async function sendOne(endpoint) {
     // A nested path is a route only while the snapshot of the API documentation lists it.
     if (!isForwarded) front.setSwaggerSpec({ paths: { [target]: { get: {} } } });
     if (name === 'GET') front.putCache(`GET ${target}`, 200, { 'content-type': 'application/json' }, Buffer.from('[]'));
-    const answered = send(front.server.address().port, method, target);
-    sent();
-    await answered;
+    await send(front.server.address().port, method, target);
     const end = Date.now() + WAIT_MS;
     while (!records.length && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 5));
   } finally {
