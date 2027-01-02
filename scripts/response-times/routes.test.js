@@ -39,7 +39,7 @@ function endpointsOf(allowlist, controller, others = []) {
   }
 }
 
-test('names the listed paths, the nested paths of a prefix, the login records and the two forwarded groups', () => {
+test('names the listed paths, the nested paths of a prefix, the login records, the two forwarded groups and the wait', () => {
   assert.deepEqual(endpointsOf(ALLOWLIST, `@Controller('v1/records')`), [
     'GET /',
     'GET /v1/asset',
@@ -49,6 +49,7 @@ test('names the listed paths, the nested paths of a prefix, the login records an
     'OPTIONS /v1/records',
     'ANY /v1/wallet/*',
     'ANY /*',
+    'WAITED /*',
   ]);
 });
 
