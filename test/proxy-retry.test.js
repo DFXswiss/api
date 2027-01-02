@@ -1759,6 +1759,18 @@ support.loadFrontApi().then(async (s)=>{
       await closeRaw(stale);
       await wholeWindowIsLeft(label);
 
+      // An answer that began and broke off came from a backend that is there.
+      label = 'an answer that began';
+      clearErrors();
+      const begun = rawBackend((c) => c.write(BEGUN_ANSWER, () => c.destroy()));
+      await listen(begun, backendPort);
+      onRetryTimer = failOnRetry(label);
+      got = await send(port, 'GET');
+      onRetryTimer = waitForReal;
+      assertUnavailable(got, label);
+      await closeRaw(begun);
+      await wholeWindowIsLeft(label);
+
       // A client that leaves cuts its own attempt: that is no failure of the backend.
       label = 'a client that left';
       clearErrors();
