@@ -157,7 +157,11 @@ here. Measured by the script, these two hold only the route and the forwarding, 
 forwarded to `BACKEND_URL` that waited for the backend (a connection failed before a first answer byte and the request was
 asked again, `BACKEND_RETRY_WINDOW_MS`) is recorded under a third row, `WAITED /*`, whose maximum covers the default of
 that window; what the request did gives it that row, not its path, and `ANY /*` keeps the default for every other
-forwarded request. How to renew the list: [CONTRIBUTING.md](CONTRIBUTING.md), "Affected tests and response times".
+forwarded request. A GET or HEAD that counts as listed in `BACKEND_NO_REPEAT_PATHS` takes a connection of its own to the
+backend (Retry during an outage of the backend). Measured on 2027-01-02 against a local upstream that answers at once,
+1200 requests each way in turns, that added 0.02 ms to the median of a forwarded GET (0.034 ms on a kept connection,
+0.056 ms on a new one) and at most 0.15 ms to its 95th percentile; over a network it is one TCP connect to the backend
+per request, which is not measured here. How to renew the list: [CONTRIBUTING.md](CONTRIBUTING.md), "Affected tests and response times".
 
 ## Request paths
 
