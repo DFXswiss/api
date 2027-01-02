@@ -14,6 +14,7 @@ const net = require('net');
 const { loadFrontApi } = require('./support/front-api');
 
 const PATHS = { backend: '/v1/other', wallet: '/v1/wallet/config' };
+const PROBE_PATH = '/version';
 const UNAVAILABLE = { backend: 'backend-api unavailable', wallet: 'wallet-api unavailable' };
 const CONNECTION_HEADERS = [
   'Connection: X-Named, Content-Length, Transfer-Encoding, CF-Connecting-IP, Host',
@@ -108,6 +109,14 @@ function answerRaw(socket, write) {
   write(socket);
 }
 const upstream = http.createServer((req, res) => {
+  // The probe that follows a failed connection (README, Retry during an outage
+  // of the backend) is answered as a backend that is there, and is no request
+  // of a check.
+  if (req.url === PROBE_PATH) {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"startedAt":"2027-01-01T00:00:00.000Z"}');
+    return;
+  }
   if (answerEarly !== null) {
     answerRaw(res.socket, answerEarly);
     // A connection whose data nobody reads does not notice its end.
@@ -383,11 +392,12 @@ async function restLimitCheck(server, port) {
   if (!isClosedByLimit) fail('forward_headers: a closing client without the rest must be held for the rest limit of 2000 ms');
 }
 
-// Runs `run` while http.request is replaced for requests to the upstream.
+// Runs `run` while http.request is replaced for the forwarded requests to the
+// upstream; the probe of this process is none of them.
 async function withRequest(upstreamPort, replacement, run) {
   const original = http.request;
   http.request = function request(opts, ...rest) {
-    if (opts.port !== upstreamPort) return original.call(this, opts, ...rest);
+    if (opts.port !== upstreamPort || opts.path === PROBE_PATH) return original.call(this, opts, ...rest);
     return replacement(() => original.call(this, opts, ...rest));
   };
   try {
