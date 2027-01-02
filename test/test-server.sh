@@ -250,6 +250,7 @@ for pinned in \
   "'an unlisted read is asked again while its connect fails'" \
   "'a kept connection closed while idle: only a listed read is sent once more'" \
   "'without the list no read is sent again once its connection was made'" \
+  "'a kept connection that sent part of an answer: the read reaches the backend exactly once'" \
   "'kept connections: an idle one is dropped before a server closes it'" \
   "'a kept connection of the backend keeps no listener of a request'" \
   "'outage window: a request that arrives during an outage waits only for what is left'" \

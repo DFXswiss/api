@@ -962,6 +962,66 @@ async function main() {
     assertNoneWaiting(label);
   });
 
+  // A kept connection that is used again sends a part of an answer and closes:
+  // a part of the head, or the whole head and a part of the body. The client
+  // gets the 503 and nothing of the broken answer, and the backend is reached
+  // exactly once, for an unlisted read and for a listed one alike: after an
+  // answer byte nothing is sent again.
+  add('a kept connection that sent part of an answer: the read reaches the backend exactly once', async () => {
+    const BEGUN_BODY = 'HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 64\r\n\r\n{"partial":';
+    let requests = 0;
+    let part = BEGUN_ANSWER;
+    const broken = rawBackend((c, index) => {
+      requests += 1;
+      if (index === 0) c.write(KEPT_ANSWER);
+      else c.write(part, () => setTimeout(() => c.destroy(), 20));
+    });
+    await listen(broken, backendPort);
+    try {
+      for (const [what, bytes, line] of [
+        ['a part of the head', BEGUN_ANSWER, 'reused=true retry=false after=\\d+ms (not-repeated )?\\S'],
+        ['the head and a part of the body', BEGUN_BODY, 'upstream closed before the end of its answer$'],
+      ]) {
+        for (const [kind, path] of [
+          ['an unlisted GET', UNLISTED],
+          ['a listed GET', LISTED],
+        ]) {
+          const label = kind + ' on a kept connection that sent ' + what;
+          part = bytes;
+          backendAgent.destroy();
+          const first = await send(port, 'OPTIONS');
+          if (first.status !== 200) fail(label + ': the request that leaves a kept connection, status ' + first.status);
+          if (!(await waitFor(() => Object.values(backendAgent.freeSockets).flat().length === 1))) fail(label + ': one connection must be kept in the pool');
+          await sleep(20);
+          clearErrors();
+          attemptTimes.length = 0;
+          attemptOptions.length = 0;
+          requests = 0;
+          const connections = broken.sockets.length;
+          onRetryTimer = failOnRetry(label);
+          const got = await sendTo(port, path, 'GET');
+          onRetryTimer = waitForReal;
+          // The 503 of this process, whole, and no byte of the broken answer.
+          assertUnavailable(got, label);
+          if (got.body.includes('partial')) fail(label + ': the client must get nothing of the broken answer: ' + got.body);
+          assertAttempts(attemptTimes, 1, label);
+          if (attemptOptions[0].agent !== backendAgent) fail(label + ': the attempt must take the kept connection of the pool');
+          if (requests !== 1) fail(label + ': the backend must be reached exactly once, got ' + requests);
+          if (broken.sockets.length !== connections) fail(label + ': no new connection, the backend saw ' + (broken.sockets.length - connections));
+          if (warnLines.length !== 0) fail(label + ': must not be sent again: ' + JSON.stringify(warnLines));
+          assertOneErrorLine(label, new RegExp('^proxy error GET \\S+ ' + line));
+          const record = await takeRecord(label);
+          if (record.row !== '503 ANY /*') fail(label + ': it did not wait, its record names ' + record.row);
+          assertNoneWaiting(label);
+        }
+      }
+    } finally {
+      onRetryTimer = waitForReal;
+      await closeRaw(broken);
+      backendAgent.destroy();
+    }
+  });
+
   // An answer of the backend itself, also a 5xx, is passed on and never asked
   // again.
   add('an answer of the backend is passed on, also a 5xx', async () => {

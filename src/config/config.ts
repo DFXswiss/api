@@ -41,22 +41,12 @@ export function outboundTimeoutMs(raw: unknown): number {
 // set with scripts/response-times/update.js --max; test/proxy-retry.test.js,
 // case "default window", is red while the two differ), and no test or pin
 // names its number.
-// Derivation, measured on DEV from the requests of the live check on dev,
-// 2026-12-24 to 2027-01-02 00:21 UTC. A gap is at least the time from its first
-// to its last 503 and at most the time from the last good answer before it to
-// the first good answer after it; answers this process gives from its own lists
-// are left out. The restarts whose two bounds lie close together, in seconds
-// (at least / at most): 15.0/16.7, 14.0/16.0, 13.9/15.9, 12.5/16.8, 20.3/22.6,
-// 15.8/18.2, 15.0/15.9, 18.8/21.3, 22.4/24.2, 23.4/25.0, 13.1/16.2. The largest
-// lower bound of all restarts is 23.4 s; for some others only a wide upper
-// bound is known. An outage on 2026-12-27 from 18:10 to 19:45 UTC was no
-// restart and is left out. So the longest measured restart took at most 25.0 s,
-// and with a reserve of 5 s the window is 30 s. A measurement of one GET per
-// second over three rollouts (2027-01-01 22:56 and 23:11 UTC, 2027-01-02 00:11
-// UTC) agrees: 19.5 s and 14.2 s from the first 503 to the first good answer,
-// and the first good answer 0.4 to 1.2 s after the start time the backend
-// reports. Production is not measured. A longer gap ends in the 503 as before,
-// and its request is recorded with its full time under `WAITED /*`.
+// Derivation: the window is sized for a restart of the backend that leaves a
+// gap of at most 25 s, and 5 s are reserve, so the default is 30 s. A gap is
+// the time from the last good answer before a restart to the first good answer
+// after it. A deployment whose restarts take longer sets
+// BACKEND_RETRY_WINDOW_MS. A longer gap ends in the 503 as before, and its
+// request is recorded with its full time under `WAITED /*`.
 export const DEFAULT_BACKEND_RETRY_WINDOW_MS = 30000;
 
 // The commit the image is built from: the image workflows pass github.sha as
