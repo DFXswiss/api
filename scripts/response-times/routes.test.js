@@ -21,6 +21,7 @@ export const DERIVED_GET_PATHS = [
 export const PREFLIGHT_PREFIXES = [
   '/v1/asset',
 ];
+export const QUERY_GET_TARGETS = [];
 `;
 
 function endpointsOf(allowlist, controller, others = []) {
@@ -78,6 +79,22 @@ test('names a preflight only on and below a prefix of PREFLIGHT_PREFIXES, which 
   assert.deepEqual(preflights(endpointsOf(other, `@Controller('v1/records')`)), ['OPTIONS /v1/fiat', 'OPTIONS /v1/fiat/*', 'OPTIONS /v1/records']);
   const unlisted = ALLOWLIST.replace(`PREFLIGHT_PREFIXES = [\n  '/v1/asset',`, `PREFLIGHT_PREFIXES = [\n  '/v1/other',`);
   assert.throws(() => endpointsOf(unlisted, `@Controller('v1/records')`), /PREFLIGHT_PREFIXES names \/v1\/other, which is no entry of CACHE_PREFIXES/);
+});
+
+test('names a listed target with a query by its whole target, with its preflight', () => {
+  const withTarget = ALLOWLIST.replace('QUERY_GET_TARGETS = [];', `QUERY_GET_TARGETS = [\n  '/v1/asset?kind=all',\n];`);
+  const plain = endpointsOf(ALLOWLIST, `@Controller('v1/records')`);
+  const names = endpointsOf(withTarget, `@Controller('v1/records')`);
+
+  assert.deepEqual(
+    names.filter((name) => !plain.includes(name)),
+    ['GET /v1/asset?kind=all', 'OPTIONS /v1/asset?kind=all'],
+  );
+  // The other names and their order stay.
+  assert.deepEqual(
+    names.filter((name) => plain.includes(name)),
+    plain,
+  );
 });
 
 test('takes an empty list as one without a path', () => {

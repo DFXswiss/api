@@ -50,6 +50,22 @@ export const PREFLIGHT_PREFIXES = [
   '/v1/setting',
 ];
 
+// The one exception to "a query string is forwarded": a request target that is
+// byte for byte one of these (path, `?` and query string, after the path check
+// of applyCanonicalTarget, which leaves the query string unchanged) is answered
+// here from a copy of its own, fetched with that query and without a token.
+// The app asks for the asset list this way, without a token: the upstream then
+// adds the private assets that can be traded. Any other query string is
+// forwarded: another value or case, another or a further parameter, a repeated
+// one, an escape, a trailing `&`.
+export const QUERY_GET_TARGETS = [
+  '/v1/asset?includePrivate=true',
+];
+
+export function isQueryGetTarget(url: string): boolean {
+  return QUERY_GET_TARGETS.includes(url);
+}
+
 // Scope of the swagger allowlist: exact paths and everything under a listed
 // prefix. Being in scope does not make a nested path answered here; see
 // isLocallyFilledPath.

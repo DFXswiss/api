@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { UpstreamClient } from '../upstream/upstream-client';
-import { CACHE_PREFIXES } from './allowlist';
+import { CACHE_PREFIXES, QUERY_GET_TARGETS } from './allowlist';
 import { ListedRouteCacheService } from './listed-route-cache.service';
 import { SwaggerAllowlistService } from './swagger-allowlist.service';
 
@@ -19,8 +19,11 @@ export class CacheRefreshService {
   cacheRefreshPaths(): string[] {
     const roots = [...CACHE_PREFIXES];
     const paths = this.allowlist.swaggerSpec?.paths;
-    if (!paths) return roots;
-    return [...new Set([...roots, ...Object.keys(paths).filter((path) => this.allowlist.isLocallyFilledPath(path) && path !== '/')])];
+    // A listed target with a query is fetched as it is named, without a token,
+    // into a copy of its own (ListedRouteCacheService.cacheKey).
+    if (!paths) return [...roots, ...QUERY_GET_TARGETS];
+    const listed = Object.keys(paths).filter((path) => this.allowlist.isLocallyFilledPath(path) && path !== '/');
+    return [...new Set([...roots, ...listed]), ...QUERY_GET_TARGETS];
   }
 
   async refreshCache(): Promise<void> {

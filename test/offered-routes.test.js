@@ -17,7 +17,7 @@ if (!Array.isArray(catalog.routes) || catalog.routes.length === 0) fail('catalog
 
 const { GAP_ROWS, liveTestProblems } = require('../scripts/live-tests/check');
 const { dist } = require('./support/front-api');
-const { CACHE_PREFIXES, EXACT_GET_PATHS, PREFLIGHT_PREFIXES, isServedPath } = dist('listed-route/allowlist.js');
+const { CACHE_PREFIXES, EXACT_GET_PATHS, PREFLIGHT_PREFIXES, QUERY_GET_TARGETS, isServedPath } = dist('listed-route/allowlist.js');
 const { WALLET_LOGIN_METRICS_PATH } = dist('wallet-login-metrics/wallet-login-metrics.js');
 
 // The one path this process answers for a POST (feature walletLoginMetrics).
@@ -115,6 +115,11 @@ for (const row of catalog.routes) {
 
   if (row.method === 'POST') {
     if (row.match !== 'exact' || !POST_PATHS.includes(row.path)) fail('POST row is not an answered POST path: ' + row.path);
+  } else if (row.path.includes('?')) {
+    // A listed target with a query (QUERY_GET_TARGETS): the whole target, as
+    // an exact row, for its GET and for its preflight.
+    if (row.match !== 'exact' || !QUERY_GET_TARGETS.includes(row.path)) fail(row.method + ' row with a query is not a listed target with a query: ' + row.path);
+    if (row.aliases !== undefined) fail('a target with a query has no alias: ' + row.path);
   } else if (row.method === 'OPTIONS') {
     // The preflight of a listed GET is answered for the prefixes of
     // PREFLIGHT_PREFIXES only, never for an exact path
@@ -164,6 +169,14 @@ const expectedKeys = new Set();
 for (const p of CACHE_PREFIXES) expectedKeys.add('GET ' + p);
 for (const p of PREFLIGHT_PREFIXES) expectedKeys.add('OPTIONS ' + p);
 for (const p of ['/', '/version']) expectedKeys.add('GET ' + p);
+// Each listed target with a query: its GET and its preflight, written out.
+if (JSON.stringify(QUERY_GET_TARGETS) !== JSON.stringify(['/v1/asset?includePrivate=true'])) fail('QUERY_GET_TARGETS must be the asset list with private assets alone');
+for (const target of QUERY_GET_TARGETS) {
+  for (const method of ['GET', 'OPTIONS']) {
+    expectedKeys.add(method + ' ' + target);
+    if (!rowFor(method, target, 'exact')) fail('a listed target with a query is answered here and missing as exact ' + method + ' row: ' + target);
+  }
+}
 for (const p of POST_PATHS) {
   expectedKeys.add('POST ' + p);
   if (!seen.has('POST ' + p)) fail('answered POST path missing from the catalog: ' + p);

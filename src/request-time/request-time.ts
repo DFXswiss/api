@@ -1,5 +1,5 @@
 import { IncomingMessage, ServerResponse } from 'http';
-import { CACHE_PREFIXES, DERIVED_GET_PATHS, EXACT_GET_PATHS, requestPath } from '../listed-route/allowlist';
+import { CACHE_PREFIXES, DERIVED_GET_PATHS, EXACT_GET_PATHS, isQueryGetTarget, requestPath } from '../listed-route/allowlist';
 import { WALLET_LOGIN_METRICS_PATH } from '../wallet-login-metrics/wallet-login-metrics';
 
 // What this process forwards has one name per upstream: a forwarded route is
@@ -13,6 +13,9 @@ const NAMED_PATHS = [...EXACT_GET_PATHS, ...CACHE_PREFIXES, ...DERIVED_GET_PATHS
 // that only the swagger snapshot lists. `url` is the target checked by
 // applyCanonicalTarget.
 export function listedEndpoint(req: IncomingMessage): string {
+  // A listed target with a query has its own name: the target as the code
+  // lists it, never a query string a client chose.
+  if (isQueryGetTarget(req.url as string)) return `${req.method} ${req.url}`;
   const path = requestPath(req.url as string);
   if (NAMED_PATHS.includes(path)) return `${req.method} ${path}`;
   return `${req.method} ${CACHE_PREFIXES.find((prefix) => path.startsWith(prefix + '/'))}/*`;

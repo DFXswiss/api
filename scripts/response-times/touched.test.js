@@ -28,7 +28,8 @@ export const ENDPOINT_MAX_RESPONSE_MS: Record<string, number> = {};
     export const CACHE_PREFIXES = [];
     export const EXACT_GET_PATHS = ['/', '/version'];
     export const DERIVED_GET_PATHS = ['/v1/status'];
-    export const PREFLIGHT_PREFIXES = [];`,
+    export const PREFLIGHT_PREFIXES = [];
+    export const QUERY_GET_TARGETS = [];`,
   'src/listed-route/listed-route.controller.ts': `
     import { Cache } from './cache';
     import { headers } from './preflight';
@@ -64,7 +65,8 @@ const WITH_PREFLIGHT = {
     export const CACHE_PREFIXES = ['/v1/list'];
     export const EXACT_GET_PATHS = ['/', '/version'];
     export const DERIVED_GET_PATHS = ['/v1/status'];
-    export const PREFLIGHT_PREFIXES = ['/v1/list'];`,
+    export const PREFLIGHT_PREFIXES = ['/v1/list'];
+    export const QUERY_GET_TARGETS = [];`,
   'docs/response-times.csv':
     FILES['docs/response-times.csv'] +
     ['GET /v1/list', 'GET /v1/list/*', 'OPTIONS /v1/list', 'OPTIONS /v1/list/*'].map((endpoint) => `${endpoint},0,0${OWN}\n`).join(''),

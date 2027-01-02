@@ -1,6 +1,6 @@
 {
   "title": "Offered routes: usage and frontend E2E",
-  "rules": "Every path this process answers itself has a row. Exact rows list only their names and aliases; prefix rows cover the prefix itself and the nested paths this process can fill (known from a successfully loaded swagger snapshot, plus /v1/statistic/status); a nested path it cannot fill is otherwise forwarded to the upstream HTTP backend. A request without a non-empty Authorization and without a query string on a listed GET/HEAD path is answered locally (an empty or whitespace-only Authorization counts as absent); a miss is 503 not served, never forwarded. A request with a non-empty Authorization or a query string is not listed and goes to the upstream HTTP backend. An OPTIONS row is the CORS preflight of the GET row of the same prefix: an OPTIONS with Access-Control-Request-Method: GET and without a query string, on the prefix itself or on a nested path this process can fill, is answered locally with 204 and the CORS headers of the upstream HTTP backend, whatever its Authorization. Only the prefixes the app asks for with a GET without a query have such a row (/v1/fiat, /v1/country, /v1/language, /v1/setting), because only their preflight can have a live test; every other OPTIONS goes to the upstream HTTP backend, also that of /v1/asset, /v1/statistic, /v1/coin and /v1/bank. usedIn is a public consumer repo+file, or unidentified:true with a note when no public call site is named. e2e is a frontend-inclusive E2E in a public repo, or unidentified:true when none is named. A pointer is repo+path on the repo's default branch, repo+branch+path on a branch of that repo, or repo+pullRequest+path at the head of that pull request (its head branch may live in a fork); branch and pullRequest exclude each other. liveTest is the live test that checks the use of the endpoint around the clock, with the time since when it has been green on DEV and PRD, or a gap; the rule and the form: CONTRIBUTING.md#live-test-before-an-endpoint-moves-here. This repo's CI checks fields only and does not run foreign suites. Private repositories are not named. Backend routes this process does not serve are not listed.",
+  "rules": "Every path this process answers itself has a row. Exact rows list only their names and aliases; prefix rows cover the prefix itself and the nested paths this process can fill (known from a successfully loaded swagger snapshot, plus /v1/statistic/status); a nested path it cannot fill is otherwise forwarded to the upstream HTTP backend. A request without a non-empty Authorization and without a query string on a listed GET/HEAD path is answered locally (an empty or whitespace-only Authorization counts as absent); a miss is 503 not served, never forwarded. A request with a non-empty Authorization or a query string is not listed and goes to the upstream HTTP backend. The one exception is a row whose path holds a query: a request target that is byte for byte that path (/v1/asset?includePrivate=true), without a non-empty Authorization, is answered from a copy of its own that is fetched with that query and without a token; it never gets the copy of the path without the query, and that path never gets this one; every other query string is forwarded, and its OPTIONS row is its preflight, answered like the ones below. An OPTIONS row is the CORS preflight of the GET row of the same prefix: an OPTIONS with Access-Control-Request-Method: GET and without a query string, on the prefix itself or on a nested path this process can fill, is answered locally with 204 and the CORS headers of the upstream HTTP backend, whatever its Authorization. Only the prefixes the app asks for with a GET without a query have such a row (/v1/fiat, /v1/country, /v1/language, /v1/setting), because only their preflight can have a live test; every other OPTIONS goes to the upstream HTTP backend, also that of /v1/asset, /v1/statistic, /v1/coin and /v1/bank. usedIn is a public consumer repo+file, or unidentified:true with a note when no public call site is named. e2e is a frontend-inclusive E2E in a public repo, or unidentified:true when none is named. A pointer is repo+path on the repo's default branch, repo+branch+path on a branch of that repo, or repo+pullRequest+path at the head of that pull request (its head branch may live in a fork); branch and pullRequest exclude each other. liveTest is the live test that checks the use of the endpoint around the clock, with the time since when it has been green on DEV and PRD, or a gap; the rule and the form: CONTRIBUTING.md#live-test-before-an-endpoint-moves-here. This repo's CI checks fields only and does not run foreign suites. Private repositories are not named. Backend routes this process does not serve are not listed.",
   "routes": [
     {
       "method": "GET",
@@ -45,6 +45,36 @@
       "liveTest": {
         "gap": true,
         "note": "On DEV e2e-stack/specs/shared/front-api-version.spec.ts of DFXswiss/app checks its status, its content and x-front-api. It does not run on PRD."
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/asset?includePrivate=true",
+      "match": "exact",
+      "usedIn": [
+        {
+          "repo": "DFXswiss/packages",
+          "path": "packages/react/src/hooks/asset.hook.ts",
+          "note": "getAssets with includePrivate asks for the list with this query and on purpose without a token; the upstream HTTP backend then adds the private assets that can be traded. A GET/HEAD whose request target is byte for byte /v1/asset?includePrivate=true, without a non-empty Authorization, is answered from a copy of its own, fetched with this query and without a token (miss = 503 not served, never forwarded, and never the copy of /v1/asset). Any other query string and every request with a non-empty Authorization go to the upstream HTTP backend."
+        },
+        {
+          "repo": "DFXswiss/app",
+          "path": "src/App.tsx",
+          "note": "The app asks for the assets at its start with includePrivateAssets: the list buy, sell and swap use."
+        }
+      ],
+      "e2e": [
+        {
+          "repo": "DFXswiss/app",
+          "path": "e2e-stack/specs/shared/master-data.spec.ts",
+          "note": "Opens Sell without a session and checks the answer to the app's own request for the assets with this query."
+        }
+      ],
+      "liveTest": {
+        "repo": "DFXswiss/app",
+        "path": "e2e-stack/specs/shared/master-data.spec.ts",
+        "test": "the API offers the assets when a visitor opens Sell",
+        "note": "The test exists and checks status, content and the query today; it does not demand the header x-front-api yet, because this target was forwarded. greenSince.dev is entered with the proof, after the test demands the header and was green for 24 hours on DEV; until then this row fails the check."
       }
     },
     {
@@ -360,6 +390,30 @@
         "path": "e2e-stack/specs/shared/preflight.spec.ts",
         "test": "the API allows origin, method and headers of the app before it asks for the info banner",
         "note": "The test sends the preflight of GET /v1/setting/infoBanner, the one path below /v1/setting the app asks for. Not merged yet (DFXswiss/app pull request 2815): greenSince.dev is entered with the proof, after 24 green hours on DEV; until then this row fails the check."
+      }
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/v1/asset?includePrivate=true",
+      "match": "exact",
+      "usedIn": [
+        {
+          "repo": "DFXswiss/packages",
+          "path": "packages/react/src/hooks/asset.hook.ts",
+          "note": "The GET of this hook carries Authorization and Content-Type, so a browser sends this preflight before it, to the same address with the query. An OPTIONS with Access-Control-Request-Method: GET whose request target is byte for byte /v1/asset?includePrivate=true is answered locally with 204 and the CORS headers of the upstream HTTP backend; the GET that follows is judged by the row GET /v1/asset?includePrivate=true."
+        }
+      ],
+      "e2e": [
+        {
+          "unidentified": true,
+          "note": "No frontend E2E named that asserts the answer to this preflight. This process's own tests cover it (test/query-target.test.js, test/routing-matrix.test.js)."
+        }
+      ],
+      "liveTest": {
+        "repo": "DFXswiss/app",
+        "path": "e2e-stack/specs/shared/preflight.spec.ts",
+        "test": "the API allows origin, method and headers of the app before it asks for the assets",
+        "note": "Not merged yet (DFXswiss/app pull request 2815): greenSince.dev is entered with the proof, after the test demands the header x-front-api and was green for 24 hours on DEV; until then this row fails the check."
       }
     },
     {

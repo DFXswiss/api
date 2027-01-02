@@ -228,6 +228,17 @@ forwarded instead of answered locally. Fail if a nested path under a listed pref
 process cannot fill (not in the loaded swagger snapshot) is answered `503`
 `not served` instead of being forwarded.
 
+One request target with a query is listed: `/v1/asset?includePrivate=true`
+(`QUERY_GET_TARGETS`), for a GET/HEAD without a non-empty `Authorization` and
+for its preflight. Fail if the comparison is anything but the whole target byte
+for byte (a parsed, decoded or case-folded query string, a further or repeated
+parameter that still matches), if a request with a non-empty `Authorization` is
+answered here, if the copy of this target and the copy of `/v1/asset` share a
+key, if either request can get the copy of the other (also while its own copy
+is cold or expired: that is `503` `not served`), if the background fetch of the
+copy sends a token, or if a target joins the list without a live test of its
+use.
+
 The CORS preflight of a listed GET is listed too: an `OPTIONS` with
 `Access-Control-Request-Method: GET` and without a query string, on a prefix
 of `PREFLIGHT_PREFIXES` (`/v1/fiat`, `/v1/country`, `/v1/language`,
@@ -235,8 +246,8 @@ of `PREFLIGHT_PREFIXES` (`/v1/fiat`, `/v1/country`, `/v1/language`,
 swagger snapshot. Fail if it is forwarded, if its answer is not the `204` with
 the CORS headers the upstream HTTP backend gives the same preflight, if it
 reads `Authorization` or a cache entry, or if any other `OPTIONS` is answered
-here: one that asks for another method or for none, one with a query string,
-or that of any other listed path. Fail if a prefix joins `PREFLIGHT_PREFIXES`
+here: one that asks for another method or for none, one with a query string
+other than the listed target above, or that of any other listed path. Fail if a prefix joins `PREFLIGHT_PREFIXES`
 without a live test of its preflight.
 
 Unknown routes (everything this process does not list) **must**

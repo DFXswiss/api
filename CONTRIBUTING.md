@@ -1144,6 +1144,21 @@ Missing any applicable item = changes requested.
   generic check in `isKnownLocalRequest`; do not add further forwarding
   conditions for listed paths (other headers, methods, or per-route
   forwarding), and do not cite it as precedent for forwarding a listed route.
+- One request target with a query is listed all the same
+  (`QUERY_GET_TARGETS`): a GET/HEAD without a non-empty `Authorization` whose
+  target is byte for byte `/v1/asset?includePrivate=true`, the asset list with
+  the private assets that can be traded, as the app asks for it without a
+  token. The comparison is of the whole target after the path check: the query
+  string is never parsed, decoded or folded, so another value or case, another
+  or a further parameter, a repeated one, an escape or a trailing `&` is
+  forwarded, and so is every request with a non-empty `Authorization`. Its copy
+  is fetched in the background with that query and without a token and kept
+  under the whole target (`cacheKey`), apart from the copy of `/v1/asset`:
+  neither request ever gets the copy of the other, also while its own is cold
+  or expired (then `503` `not served`, never a forward). Its preflight, an
+  `OPTIONS` of the same target with `Access-Control-Request-Method: GET`, is
+  answered like the ones below. A target joins the list only with a live test
+  of its use.
 - HEAD on a listed path is listed. It follows the same local body rules as GET
   and sends an empty response body.
 - The CORS preflight of a listed GET is listed: an `OPTIONS` with
@@ -1156,7 +1171,8 @@ Missing any applicable item = changes requested.
   It is answered `204` with the CORS headers of the upstream HTTP backend and
   `x-front-api: local`, from no state, and `Authorization` is not read. Every
   other `OPTIONS` is unlisted: one that asks for another method or for none,
-  one with a query string, and that of every other listed path (`/`,
+  one with a query string other than the listed target above, and that of
+  every other listed path (`/`,
   `/version`, `/v1/asset`, `/v1/statistic`, `/v1/coin`, `/v1/bank` and the
   paths below them).
 - While the switch `walletLoginMetrics` is on, `POST` and `OPTIONS` of exactly

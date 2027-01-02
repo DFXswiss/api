@@ -5,6 +5,7 @@
  *
  * - the paths of src/listed-route/allowlist.ts it answers itself, and `GET <prefix>/*` for the nested paths below a
  *   listed prefix, which only the swagger snapshot names at run time;
+ * - the listed targets with a query (QUERY_GET_TARGETS), each under its whole target, with its preflight;
  * - the preflight of these GETs on and below a PREFLIGHT_PREFIXES entry (`OPTIONS <path>`); every other OPTIONS of a
  *   listed path is forwarded;
  * - the wallet login records (POST and its preflight);
@@ -53,7 +54,9 @@ function listEndpoints(root) {
   const allowlist = read('listed-route/allowlist.ts');
   const prefixes = listOf(allowlist, 'CACHE_PREFIXES');
   const derived = listOf(allowlist, 'DERIVED_GET_PATHS');
-  const answered = [...listOf(allowlist, 'EXACT_GET_PATHS'), ...prefixes, ...prefixes.map((prefix) => `${prefix}/*`), ...derived];
+  // A listed target with a query has a copy, a name and a preflight of its own.
+  const targets = listOf(allowlist, 'QUERY_GET_TARGETS');
+  const answered = [...listOf(allowlist, 'EXACT_GET_PATHS'), ...prefixes, ...prefixes.map((prefix) => `${prefix}/*`), ...derived, ...targets];
   // The paths whose GET has a preflight that is answered here (src/listed-route/preflight.ts).
   const asked = listOf(allowlist, 'PREFLIGHT_PREFIXES');
   const unlisted = asked.find((prefix) => !prefixes.includes(prefix));
@@ -62,6 +65,7 @@ function listEndpoints(root) {
     ...asked,
     ...asked.map((prefix) => `${prefix}/*`),
     ...derived.filter((route) => asked.some((prefix) => route.startsWith(`${prefix}/`))),
+    ...targets,
   ];
 
   const records = /@Controller\('([^']+)'\)/.exec(read('wallet-login-metrics/wallet-login-metrics.controller.ts'));
