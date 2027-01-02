@@ -39,12 +39,16 @@ function endpointsOf(allowlist, controller, others = []) {
   }
 }
 
-test('names the listed paths, the nested paths of a prefix, the login records and the two forwarded groups', () => {
+test('names the listed paths, the nested paths of a prefix, their preflights, the login records and the two forwarded groups', () => {
+  // An exact path has no preflight here: its OPTIONS is forwarded.
   assert.deepEqual(endpointsOf(ALLOWLIST, `@Controller('v1/records')`), [
     'GET /',
     'GET /v1/asset',
     'GET /v1/asset/*',
     'GET /v1/asset/status',
+    'OPTIONS /v1/asset',
+    'OPTIONS /v1/asset/*',
+    'OPTIONS /v1/asset/status',
     'POST /v1/records',
     'OPTIONS /v1/records',
     'ANY /v1/wallet/*',

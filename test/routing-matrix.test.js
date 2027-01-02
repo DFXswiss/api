@@ -6,7 +6,8 @@
 // path, a swagger template, an unsupported nested path under every prefix row,
 // a prefix boundary and a path outside the allowlist are crossed with method,
 // Authorization (absent, empty, whitespace only, set), query string (none,
-// empty, set) and swagger snapshot (none, loaded). The expected outcome comes
+// empty, set) and swagger snapshot (none, loaded); an OPTIONS also with what
+// it asks for (nothing, a GET, a POST). The expected outcome comes
 // from the rules in CONTRIBUTING.md, written out here independently of the code
 // in src/:
 //
@@ -14,6 +15,10 @@
 //            whitespace only (it counts as absent), no `?` in the URL,
 //            and the exact path can be filled here (exact path, prefix itself,
 //            derived path, or a GET in the loaded swagger snapshot);
+//            or OPTIONS that asks for a GET (`Access-Control-Request-Method:
+//            GET`, the CORS preflight of a browser), no `?` in the URL, with or
+//            without Authorization, on a path that can be filled here and is
+//            no exact path (`/`, `/version`);
 //            or, while the feature walletLoginMetrics is on, POST or OPTIONS of
 //            exactly the wallet login records path, no `?`, with or without
 //            Authorization
@@ -115,6 +120,8 @@ async function main() {
   const exactRows = getRows.filter((row) => row.match === 'exact').map((row) => row.path);
   const prefixRows = getRows.filter((row) => row.match === 'prefix').map((row) => row.path);
   if (prefixRows.length !== CACHE_PREFIXES.length) fail('every CACHE_PREFIXES entry must be a prefix row');
+  const preflightRows = catalog.routes.filter((row) => row.method === 'OPTIONS').map((row) => row.path);
+  if (JSON.stringify(preflightRows) !== JSON.stringify(prefixRows)) fail('the OPTIONS rows must be the preflights of the prefix rows, in their order');
   for (const p of EXACT_GET_PATHS) if (!exactRows.includes(p)) fail('exact path missing from the catalog: ' + p);
 
   const fillable = new Set([...exactRows, ...prefixRows, ...DERIVED_GET_PATHS]);
@@ -153,25 +160,45 @@ async function main() {
     { name: 'no-swagger', spec: null },
     { name: 'swagger', spec: LOADED_SWAGGER },
   ];
+  // What an OPTIONS asks for. A browser sends the second one before a GET of
+  // the app; every other method runs with the first one alone.
+  const NO_ASK = { name: 'no-ask', headers: {} };
+  const asks = [
+    NO_ASK,
+    { name: 'asks-get', headers: { 'access-control-request-method': 'GET', 'access-control-request-headers': 'authorization,content-type' } },
+    { name: 'asks-post', headers: { 'access-control-request-method': 'POST', 'access-control-request-headers': 'authorization,content-type' } },
+  ];
 
   function isMetricsRequest(method, urlPath, query) {
     return IS_METRICS_ON && postRows.includes(urlPath) && query === '' && (method === 'POST' || method === 'OPTIONS');
   }
 
-  function expectLocal(method, urlPath, auth, query, snapshot) {
+  function isFilled(urlPath, snapshot) {
+    if (fillable.has(urlPath)) return true;
+    return snapshot.spec !== null && urlPath === SWAGGER_NESTED;
+  }
+
+  // The preflight of a GET this process fills, whatever its Authorization.
+  function isGetPreflight(method, urlPath, query, snapshot, ask) {
+    if (method !== 'OPTIONS' || ask.headers['access-control-request-method'] !== 'GET' || query !== '') return false;
+    return !exactRows.includes(urlPath) && isFilled(urlPath, snapshot);
+  }
+
+  function expectLocal(method, urlPath, auth, query, snapshot, ask) {
     if (isMetricsRequest(method, urlPath, query)) return true;
+    if (isGetPreflight(method, urlPath, query, snapshot, ask)) return true;
     if (method !== 'GET' && method !== 'HEAD') return false;
     const authorization = auth.headers.authorization;
     if (authorization !== undefined && !/^[ \t]*$/.test(authorization)) return false;
     if (query !== '') return false;
-    if (fillable.has(urlPath)) return true;
-    return snapshot.spec !== null && urlPath === SWAGGER_NESTED;
+    return isFilled(urlPath, snapshot);
   }
 
   const port = await listen(server);
   let rows = 0;
   let localRows = 0;
   let invalidRows = 0;
+  let preflightRowsLocal = 0;
   try {
     for (const snapshot of snapshots) {
       setSwaggerSpec(snapshot.spec);
@@ -179,13 +206,15 @@ async function main() {
         for (const method of methods) {
           for (const auth of auths) {
             for (const query of queries) {
+             for (const ask of method === 'OPTIONS' ? asks : [NO_ASK]) {
               const url = urlPath + query;
-              const label = [snapshot.name, method, url, auth.name].join(' ');
-              const local = expectLocal(method, urlPath, auth, query, snapshot);
+              const label = [snapshot.name, method, url, auth.name, ask.name].join(' ');
+              const headers = { ...auth.headers, ...ask.headers };
+              const local = expectLocal(method, urlPath, auth, query, snapshot, ask);
               rows += 1;
               if (local) localRows += 1;
 
-              const predicate = isKnownLocalRequest({ method, url, headers: { ...auth.headers } });
+              const predicate = isKnownLocalRequest({ method, url, headers: { ...headers } });
               if (predicate !== local) fail(label + ': isKnownLocalRequest ' + predicate + ', expected ' + local);
 
               // A cache entry for the path must never make it local: it is
@@ -195,7 +224,7 @@ async function main() {
                 putCache('GET ' + urlPath, 200, { 'content-type': 'application/json' }, Buffer.from(JSON.stringify({ marker: CACHED_MARKER })));
               }
               const before = seen.length;
-              const got = await send(port, method, url, auth.headers);
+              const got = await send(port, method, url, headers);
               const upstreamCalls = seen.length - before;
               if (INVALID_PATHS.has(urlPath)) {
                 invalidRows += 1;
@@ -212,6 +241,17 @@ async function main() {
                   const expected = method === 'OPTIONS' ? 204 : 400;
                   if (got.status !== expected || got.headers['x-front-api'] !== 'local') {
                     fail(label + ': the wallet login records path must answer ' + expected + ' locally, got ' + got.status);
+                  }
+                  continue;
+                }
+                if (method === 'OPTIONS') {
+                  // the preflight of a listed GET: answered without reading the cache
+                  preflightRowsLocal += 1;
+                  if (got.status !== 204 || got.headers['x-front-api'] !== 'local' || got.body !== '') {
+                    fail(label + ': the preflight of a listed GET must be a local 204, got ' + got.status);
+                  }
+                  if (got.headers['access-control-allow-origin'] !== '*' || got.headers['access-control-allow-headers'] !== 'authorization,content-type') {
+                    fail(label + ': the preflight must allow every origin and the requested headers');
                   }
                   continue;
                 }
@@ -235,6 +275,7 @@ async function main() {
               if (got.headers['x-stub'] !== 'upstream') fail(label + ': must return the backend answer');
               if (got.headers['x-front-api'] !== undefined) fail(label + ': a forwarded answer must not carry x-front-api');
               if (got.body.includes(CACHED_MARKER)) fail(label + ': a forwarded request must not read the local cache');
+             }
             }
           }
         }
@@ -264,6 +305,7 @@ async function main() {
 
   if (localRows === 0 || localRows + invalidRows === rows) fail('the matrix must contain local and forwarded rows');
   if (invalidRows === 0) fail('the matrix must contain invalid-path rows');
+  if (preflightRowsLocal === 0) fail('the matrix must contain local preflight rows');
   console.log('ok routing matrix', IS_METRICS_ON ? 'walletLoginMetrics on' : 'every feature off', rows, 'rows,', localRows, 'local,', invalidRows, 'invalid');
 
   if (!IS_METRICS_ON) {

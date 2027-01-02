@@ -27,13 +27,17 @@ const CENTRAL =
 // The method that answers an endpoint. A listed route has no decorator of its own (routes.js).
 const LISTED = 'src/listed-route/listed-route.controller.ts';
 const LOGIN = 'src/wallet-login-metrics/wallet-login-metrics.controller.ts';
-function handlerOf(endpoint) {
+function handlerOf(endpoint, endpoints) {
   if (endpoint === 'GET /') return [LISTED, 'redirectToSwagger'];
   if (endpoint === 'GET /version') return ['src/version/version.controller.ts', 'answerVersion'];
   if (endpoint === 'ANY /v1/wallet/*') return ['src/wallet/wallet-forward.service.ts', 'proxyWallet'];
   if (endpoint === 'ANY /*') return ['src/forward/backend-forward.service.ts', 'proxy'];
   if (endpoint.startsWith('POST ')) return [LOGIN, 'answerRecord'];
-  if (endpoint.startsWith('OPTIONS ')) return [LOGIN, 'answerPreflight'];
+  // The preflight of the login records stands beside their POST; every other one is that of a listed GET.
+  if (endpoint.startsWith('OPTIONS ')) {
+    const isOfRecords = endpoints.includes(endpoint.replace('OPTIONS ', 'POST '));
+    return [isOfRecords ? LOGIN : LISTED, 'answerPreflight'];
+  }
   return [LISTED, 'answerListed'];
 }
 
@@ -72,7 +76,7 @@ function methodOf(source, name) {
 
 // Per endpoint the code of its handler and of the functions the handler calls itself.
 function codeByEndpoint(root, endpoints = listEndpoints(root)) {
-  const handlers = new Map(endpoints.map((endpoint) => [endpoint, handlerOf(endpoint)]));
+  const handlers = new Map(endpoints.map((endpoint) => [endpoint, handlerOf(endpoint, endpoints)]));
   const files = [...new Set([...handlers.values()].map(([file]) => path.join(root, file)))];
   const program = programOf(root, files.filter((file) => fs.existsSync(file)));
   const checker = program.getTypeChecker();

@@ -1,11 +1,13 @@
-import { Controller, Get, Req, Res } from '@nestjs/common';
+import { Controller, Get, Options, Req, Res } from '@nestjs/common';
 import { IncomingMessage, ServerResponse } from 'http';
 import { DbReadService } from '../db-read/db-read.service';
 import { canWrite, rejectUnserved, sendJson } from '../http/response';
 import { requestPath } from './allowlist';
 import { ListedRouteCacheService } from './listed-route-cache.service';
+import { preflightHeaders } from './preflight';
 
-// The listed GET/HEAD routes other than /version. Reached only for a known
+// The listed GET/HEAD routes other than /version, and the preflight of a
+// listed GET. Reached only for a known
 // request (src/front-server); a listed route never waits on BACKEND_URL or the
 // database: the last database read of a switched-on database route, a fresh
 // cache hit, or 503 `not served`.
@@ -57,5 +59,14 @@ export class ListedRouteController {
     }
 
     rejectUnserved(res);
+  }
+
+  // The preflight of a listed GET (SwaggerAllowlistService.isLocalPreflight).
+  // It reads no state: the GET that follows is the one that may be `not served`.
+  @Options('*')
+  answerPreflight(@Req() req: IncomingMessage, @Res() res: ServerResponse): void {
+    if (!canWrite(res)) return;
+    res.writeHead(204, preflightHeaders(req));
+    res.end();
   }
 }
