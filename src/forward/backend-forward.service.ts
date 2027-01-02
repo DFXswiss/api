@@ -212,9 +212,15 @@ export class BackendForwardService {
         const readBefore = socket.bytesRead;
         answerBytes = () => socket.bytesRead - readBefore;
         isConnected = !socket.connecting;
-        socket.once('connect', () => {
+        // A kept connection is connected already: a listener for its connect
+        // would never run and would stay on it, one more with every request.
+        if (isConnected) return;
+        const onConnect = (): void => {
           isConnected = true;
-        });
+        };
+        socket.once('connect', onConnect);
+        // An attempt that ends before its connect leaves no listener behind.
+        sent.once('close', () => socket.removeListener('connect', onConnect));
       });
       p.on('error', (err: NodeJS.ErrnoException) => {
         // A failed connection of the backend may be the start of an outage. Not

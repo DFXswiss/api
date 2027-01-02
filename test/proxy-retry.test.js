@@ -1616,6 +1616,101 @@ support.loadFrontApi().then(async (s)=>{
     }
   });
 
+  // One kept connection serves one request after the other. Nothing a request
+  // sets on its socket may stay there: after every request the socket has the
+  // same number of listeners for every event. A socket that never connected
+  // keeps none of the forward either, and a new connection still counts as made
+  // once it connects.
+  add('a kept connection of the backend keeps no listener of a request', async () => {
+    const REQUESTS = 40;
+    const warnings = [];
+    const onWarning = (warning) => {
+      if (warning.name === 'MaxListenersExceededWarning') warnings.push(warning.message);
+    };
+    process.on('warning', onWarning);
+    // Every socket this process opens to the backend.
+    const made = [];
+    const createConnection = http.Agent.prototype.createConnection;
+    http.Agent.prototype.createConnection = function create(options, ...rest) {
+      const socket = createConnection.call(this, options, ...rest);
+      if (Number(options.port) === backendPort) made.push(socket);
+      return socket;
+    };
+    const listenersOf = (socket) =>
+      JSON.stringify(
+        socket
+          .eventNames()
+          .map((name) => [String(name), socket.listenerCount(name)])
+          .sort(),
+      );
+    const idle = () => Object.values(http.globalAgent.freeSockets).flat();
+    // The listener of the forward is the one that sets isConnected.
+    const hasListener = (socket) => socket.listeners('connect').some((listener) => String(listener).includes('isConnected'));
+    // A request on the kept connection, which is connected already, sets none
+    // for the time it runs either.
+    let listenedWhileSent = 0;
+    const kept = rawBackend((c, index) => {
+      if (index > 0 && hasListener(made[0])) listenedWhileSent += 1;
+      c.write(KEPT_ANSWER);
+    });
+    const breaking = http.createServer((req) => req.socket.destroy());
+    try {
+      let label = 'unlisted GETs in a row over one kept connection';
+      http.globalAgent.destroy();
+      await listen(kept, backendPort);
+      clearErrors();
+      onRetryTimer = failOnRetry(label);
+      let first = '';
+      for (let sent = 0; sent <= REQUESTS; sent += 1) {
+        const got = await send(port, 'GET');
+        if (got.status !== 200 || got.body !== '"ok"') fail(`${label}: request ${sent}, status ${got.status} ${got.body}`);
+        if (!(await waitFor(() => made.length === 1 && idle().includes(made[0])))) {
+          fail(`${label}: request ${sent} must leave the one connection idle in the pool, connections opened ${made.length}`);
+        }
+        const counted = listenersOf(made[0]);
+        if (sent === 0) first = counted;
+        else if (counted !== first) fail(`${label}: after request ${sent} the socket has other listeners than after the first: ${counted}, first ${first}`);
+      }
+      if (kept.sockets.length !== 1) fail(label + ': the backend must see one connection, saw ' + kept.sockets.length);
+      if (listenedWhileSent !== 0) fail(`${label}: a connection that is connected already gets no listener for its connect, ${listenedWhileSent} requests set one`);
+      // A warning of the process follows in a later turn of the loop.
+      await sleep(20);
+      if (warnings.length !== 0) fail(label + ': no warning about too many listeners: ' + JSON.stringify(warnings));
+      if (warnLines.length !== 0 || errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify([...warnLines, ...errorLines]));
+      await closeRaw(kept);
+      http.globalAgent.destroy();
+
+      label = 'an attempt that fails before its connect';
+      made.length = 0;
+      onRetryTimer = failOnRetry(label);
+      const got = await send(port, 'POST', { 'content-type': 'application/json' }, '{}');
+      assertUnavailable(got, label);
+      if (made.length !== 1) fail(label + ': one socket, opened ' + made.length);
+      if (!(await waitFor(() => !hasListener(made[0])))) fail(label + ': its socket must keep no listener of the forward for the connect');
+      await sleep(20);
+
+      label = 'a listed GET on a new connection that is made and closed';
+      clearErrors();
+      attemptTimes.length = 0;
+      await listen(breaking, backendPort);
+      onRetryTimer = failOnRetry(label);
+      const held = await sendTo(port, ONCE, 'GET');
+      assertUnavailable(held, label);
+      assertAttempts(attemptTimes, 1, label);
+      assertOneErrorLine(label, /^proxy error GET \/v9\/made-up reused=false retry=false after=0ms not-repeated /);
+      if (warnings.length !== 0) fail(label + ': no warning about too many listeners: ' + JSON.stringify(warnings));
+      assertNoneWaiting(label);
+    } finally {
+      onRetryTimer = waitForReal;
+      http.Agent.prototype.createConnection = createConnection;
+      process.removeListener('warning', onWarning);
+      await closeRaw(kept);
+      await close(breaking);
+      http.globalAgent.destroy();
+      endOutage();
+    }
+  });
+
   // The window is counted from the start of the outage. These cases run with
   // the default window and name its parts, never its number: a request that
   // arrives when two thirds of the window are over waits for the last third.

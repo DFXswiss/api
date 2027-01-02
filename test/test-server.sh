@@ -139,7 +139,12 @@ grep -Fq 'const isOwnConnection = isRunOnce && isRetryable;' "$forward_ts" || fa
 grep -Fq 'first = forward(isOwnConnection);' "$forward_ts" || fail "proxy_cancel_retry: the first attempt of a read that must not run twice must not take a kept connection"
 grep -Fq 'retryTimer = setTimeout(() => sendAgain(isOwnConnection), waitMs);' "$forward_ts" || fail "proxy_cancel_retry: no later attempt of a read that must not run twice may take a kept connection"
 grep -Fq 'isConnected = !socket.connecting;' "$forward_ts" || fail "proxy_cancel_retry: a kept connection that is used again counts as made"
-awk '/^        socket.once\(.connect., \(\) => \{$/ { inside = 1; next } inside && /^        \}\);$/ { exit } inside && /^          isConnected = true;$/ { found = 1 } END { exit !found }' "$forward_ts" || fail "proxy_cancel_retry: a new connection counts as made from the connect event of its socket"
+awk '/^        const onConnect = \(\): void => \{$/ { inside = 1; next } inside && /^        \};$/ { exit } inside && /^          isConnected = true;$/ { found = 1 } END { exit !found }' "$forward_ts" || fail "proxy_cancel_retry: a new connection counts as made from the connect event of its socket"
+# The forward leaves nothing on a connection of the backend: its one listener is
+# set only on a socket that still connects, and taken off when the attempt ends.
+awk '/^      p.on\(.socket., \(socket\) => \{$/,/^      \}\);$/' "$forward_ts" | awk '/^        if \(isConnected\) return;$/ { early = NR } /^        socket.once\(.connect., onConnect\);$/ { if (early && NR > early) found = 1 } END { exit !found }' || fail "proxy_cancel_retry: a kept connection, which is connected already, must get no listener for its connect"
+grep -Fq "sent.once('close', () => socket.removeListener('connect', onConnect));" "$forward_ts" || fail "proxy_cancel_retry: an attempt that ends before its connect must leave no listener on its socket"
+[ "$(awk '/^  proxy\(/,/^  }$/' "$forward_ts" | grep -Ec 'socket\.(on|once|addListener|prependListener|prependOnceListener|setTimeout)\(')" = "1" ] || fail "proxy_cancel_retry: the forward sets one listener on a connection of the backend, the one for its connect, and no timer"
 grep -Fxq "export const NO_REPEAT_PATHS_ENV = 'BACKEND_NO_REPEAT_PATHS';" "$no_repeat_ts" || fail "proxy_cancel_retry: the list is the one environment value BACKEND_NO_REPEAT_PATHS"
 [ "$(grep -rhoE 'process\.env\.BACKEND_NO_REPEAT[A-Z_]*' "$src" | sort -u)" = "process.env.BACKEND_NO_REPEAT_PATHS" ] || fail "proxy_cancel_retry: the list is read from BACKEND_NO_REPEAT_PATHS and from no other value"
 grep -Fq 'noRepeatPaths: parseNoRepeatPaths(process.env.BACKEND_NO_REPEAT_PATHS),' "$config_ts" || fail "proxy_cancel_retry: the list must be read with the other settings"
@@ -175,6 +180,7 @@ for pinned in \
   "'a request that must not run twice is asked again while its connect fails'" \
   "'a request that must not run twice takes a connection of its own, never a kept one'" \
   "'without the list no read is sent again once its connection was made'" \
+  "'a kept connection of the backend keeps no listener of a request'" \
   "'outage window: a request that arrives during an outage waits only for what is left'" \
   "'outage window: a request that arrives after the window gets the 503 after one attempt'" \
   "'outage window: after an answer the whole window is back'" \
