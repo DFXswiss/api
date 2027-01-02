@@ -746,12 +746,6 @@ async function main() {
   process.env.PORT = '0';
   process.env.REQUEST_TIMEOUT_MS = '50';
   process.env.CACHE_TTL_MS = '2000';
-  // The window in which a bodyless read is asked again has its own test
-  // (test/proxy-retry.test.js); here a failed forward is answered at once.
-  process.env.BACKEND_RETRY_WINDOW_MS = '0';
-  // No list of the reads that may be repeated: a bodyless read is still sent
-  // again at once after a kept connection closed (stale_socket_retry).
-  delete process.env.BACKEND_REPEATABLE_READS;
   delete process.env.BIND;
   delete process.env.CACHE_MAX;
   delete process.env.SQL_HOST;
