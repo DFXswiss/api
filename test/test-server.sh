@@ -173,6 +173,15 @@ for handler in "res.on('close', () => {" "req.on('aborted', () => {"; do
 done
 grep -Fq 'if (err.code === CONNECT_BOUND_CODE && isAskedAgain && !isWaiting && connectsGivenUp < BACKEND_CONNECT_ATTEMPTS) {' "$forward_ts" || fail "proxy_cancel_retry: only an attempt given up at its connect is sent again at once, not a request that waits and not more than BACKEND_CONNECT_ATTEMPTS in a row"
 grep -Fq 'BACKEND_CONNECT_BOUND_MS' "$repo_root/README.md" || fail "proxy_cancel_retry: README must describe the bound on the connect"
+# The kept connections to the backend are in a pool of the forward alone, which
+# drops an idle one after half of what a Node.js server keeps it by default.
+grep -Fxq 'export const BACKEND_KEPT_IDLE_MS = 2500;' "$forward_ts" || fail "proxy_cancel_retry: an idle kept connection must be dropped after the one constant BACKEND_KEPT_IDLE_MS of 2500 ms"
+grep -Fxq "export const backendAgent = new http.Agent({ keepAlive: true, scheduling: 'lifo', timeout: BACKEND_KEPT_IDLE_MS });" "$forward_ts" || fail "proxy_cancel_retry: the forward must keep its connections in a pool of its own with the idle time BACKEND_KEPT_IDLE_MS"
+grep -Fxq '      agent: backendAgent,' "$forward_ts" || fail "proxy_cancel_retry: every attempt that takes a kept connection must take it from the pool of the forward"
+if grep -rEq 'process\.env\.[A-Z_]*(IDLE|KEPT)' "$src"; then
+  fail "proxy_cancel_retry: the idle time of a kept connection has no environment value"
+fi
+grep -Fq 'BACKEND_KEPT_IDLE_MS' "$repo_root/README.md" || fail "proxy_cancel_retry: README must describe the idle time of a kept connection"
 grep -Fxq "export const REPEATABLE_PATHS_ENV = 'BACKEND_REPEATABLE_READS';" "$repeatable_ts" || fail "proxy_cancel_retry: the list is the one environment value BACKEND_REPEATABLE_READS"
 [ "$(grep -rhoE 'process\.env\.BACKEND_[A-Z_]*(REPEAT|PATHS)[A-Z_]*' "$src" | sort -u)" = "process.env.BACKEND_REPEATABLE_READS" ] || fail "proxy_cancel_retry: the list is read from BACKEND_REPEATABLE_READS and from no other value"
 # The earlier list named the reads that are not repeated. Its name must not
@@ -218,6 +227,7 @@ for pinned in \
   "'an unlisted read is asked again while its connect fails'" \
   "'a kept connection closed while idle: the read is sent once more, listed or not'" \
   "'without the list no read is sent again once its connection was made'" \
+  "'kept connections: an idle one is dropped before a server closes it'" \
   "'a kept connection of the backend keeps no listener of a request'" \
   "'outage window: a request that arrives during an outage waits only for what is left'" \
   "'outage window: a request that arrives after the window gets the 503 after one attempt'" \

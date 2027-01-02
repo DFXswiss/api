@@ -34,7 +34,7 @@ const { spawn, spawnSync } = require('child_process');
 
 const { loadFrontApi, dist, mainJs } = require('./support/front-api');
 const forwardJs = dist('forward/backend-forward.service.js');
-const { retryDelayMs } = forwardJs;
+const { retryDelayMs, backendAgent } = forwardJs;
 const { BackendOutageService } = dist('forward/backend-outage.service.js');
 const repeatable = dist('forward/repeatable-paths.js');
 
@@ -462,7 +462,7 @@ async function main() {
       onRetryTimer = waitForReal;
       global.clearTimeout = clearTimer;
       listener.close();
-      http.globalAgent.destroy();
+      backendAgent.destroy();
       endOutage();
     }
   }
@@ -541,7 +541,7 @@ async function main() {
     const got = await send(port, 'GET');
     onRetryTimer = waitForReal;
     await close(back);
-    http.globalAgent.destroy();
+    backendAgent.destroy();
     if (got.status !== status) fail(label + ': the backend answers with ' + status + ', got ' + got.status);
   }
 
@@ -550,12 +550,12 @@ async function main() {
   // it, before any answer byte. `seen.leaveKept` leaves one such kept connection
   // in the pool of the forward, with a first request that is answered.
   async function withClosedKeptConnection(label, run) {
-    const idle = () => Object.values(http.globalAgent.freeSockets).flat();
+    const idle = () => Object.values(backendAgent.freeSockets).flat();
     const seen = {
       requests: 0,
       connections: () => stale.sockets.length,
       leaveKept: async (why) => {
-        http.globalAgent.destroy();
+        backendAgent.destroy();
         const first = await send(port, 'OPTIONS');
         if (first.status !== 200) fail(why + ': the request that leaves a kept connection, status ' + first.status);
         if (!(await waitFor(() => idle().length === 1))) fail(why + ': one connection must be kept in the pool, kept ' + idle().length);
@@ -573,7 +573,7 @@ async function main() {
       await run(seen);
     } finally {
       await closeRaw(stale);
-      http.globalAgent.destroy();
+      backendAgent.destroy();
     }
   }
 
@@ -594,7 +594,7 @@ async function main() {
     if (method !== 'HEAD' && got.body !== '"ok"') fail(label + ': body ' + got.body);
     // The kept connection, which is closed, and the new one sent at once.
     assertAttempts(attemptTimes, 2, label);
-    if (attemptOptions[0].agent !== undefined) fail(label + ': the first attempt must take the kept connection of the pool');
+    if (attemptOptions[0].agent !== backendAgent) fail(label + ': the first attempt must take the kept connection of the pool');
     if (attemptOptions[1].agent !== false) fail(label + ': the resend must take a new connection');
     if (seen.requests !== before.requests + 2) fail(label + ': it must go out on the kept connection first, the backend got ' + (seen.requests - before.requests));
     if (seen.connections() !== before.connections + 1) fail(label + ': one new connection for the resend, the backend saw ' + (seen.connections() - before.connections));
@@ -1680,12 +1680,12 @@ support.loadFrontApi().then(async (s)=>{
       assertAttempts(attemptTimes, 2, label);
       if (requests !== 2) fail(label + ': the backend must get it twice, got ' + requests);
       // No read takes a connection of its own: both attempts go to the pool.
-      if (attemptOptions.some((options) => options.agent !== undefined)) fail(label + ': no attempt may leave the pool of the kept connections');
+      if (attemptOptions.some((options) => options.agent !== backendAgent)) fail(label + ': no attempt may leave the pool of the kept connections');
       if (errorLines.length !== 0) fail(label + ': must not log an error: ' + JSON.stringify(errorLines));
       const record = await takeRecord(label);
       if (record.row !== '200 WAITED /*') fail(label + ': it waited, its record names ' + record.row);
       assertNoneWaiting(label);
-      http.globalAgent.destroy();
+      backendAgent.destroy();
     }
 
     const label = 'a listed GET whose every connection is closed before an answer byte';
@@ -1803,11 +1803,11 @@ support.loadFrontApi().then(async (s)=>{
       else c.destroy();
     });
     const leaveKeptConnection = async (label) => {
-      http.globalAgent.destroy();
+      backendAgent.destroy();
       requests = 0;
       const first = await send(port, 'OPTIONS');
       if (first.status !== 200) fail(label + ': the request that leaves a kept connection, status ' + first.status);
-      if (!(await waitFor(() => Object.values(http.globalAgent.freeSockets).flat().length === 1))) fail(label + ': one connection must be kept in the pool');
+      if (!(await waitFor(() => Object.values(backendAgent.freeSockets).flat().length === 1))) fail(label + ': one connection must be kept in the pool');
       // Its record follows its answer at once.
       await sleep(20);
       clearErrors();
@@ -1824,7 +1824,7 @@ support.loadFrontApi().then(async (s)=>{
       assertUnavailable(got, label);
       // The kept connection and the one resend; nothing after a made connection.
       assertAttempts(attemptTimes, 2, label);
-      if (attemptOptions[0].agent !== undefined || attemptOptions[1].agent !== false) fail(label + ': the kept connection first, then a new one');
+      if (attemptOptions[0].agent !== backendAgent || attemptOptions[1].agent !== false) fail(label + ': the kept connection first, then a new one');
       if (requests !== 3) fail(label + ': the backend must get it on the kept and on the new connection and no more, got ' + (requests - 1));
       if (warnLines.length !== 1 || !warnLines[0].includes('reused connection closed, sent again GET /v9/made-up')) {
         fail(label + ': one line for the resend: ' + JSON.stringify(warnLines));
@@ -1841,14 +1841,14 @@ support.loadFrontApi().then(async (s)=>{
       if (through.waitedFor !== RETRY_WINDOW_MS) fail(label + ': must be asked again to the end of the window, waited ' + through.waitedFor);
       // The kept connection, the resend at once, and the attempts of the wait.
       assertAttempts(attemptTimes, through.requested.length + 2, label);
-      if (attemptOptions[0].agent !== undefined || attemptOptions[1].agent !== false) fail(label + ': the kept connection first, then a new one');
+      if (attemptOptions[0].agent !== backendAgent || attemptOptions[1].agent !== false) fail(label + ': the kept connection first, then a new one');
       if (!warnLines.some((line) => line.includes('reused connection closed, sent again GET /v1/other'))) fail(label + ': one line for the resend: ' + JSON.stringify(warnLines));
       assertOneErrorLine(label, /^proxy error GET \/v1\/other reused=false retry=true after=1200ms (socket hang up|read ECONNRESET)$/);
       assertNoneWaiting(label);
     } finally {
       onRetryTimer = waitForReal;
       await closeRaw(closing);
-      http.globalAgent.destroy();
+      backendAgent.destroy();
       endOutage();
     }
   });
@@ -1900,6 +1900,77 @@ support.loadFrontApi().then(async (s)=>{
     }
   });
 
+  // The forward keeps its connections to the backend in a pool of its own and
+  // drops an idle one itself, clearly before a Node.js server closes it by
+  // default (5 s, server.keepAliveTimeout): a request is then not written on a
+  // connection the other side is just closing. The idle time is the `timeout`
+  // of the pool; on a connection in use it ends nothing. The case runs with a
+  // short idle time and a backend that never closes a connection itself.
+  add('kept connections: an idle one is dropped before a server closes it', async () => {
+    const { BACKEND_KEPT_IDLE_MS } = forwardJs;
+    const NODE_SERVER_IDLE_MS = 5000;
+    if (BACKEND_KEPT_IDLE_MS !== 2500 || BACKEND_KEPT_IDLE_MS > NODE_SERVER_IDLE_MS / 2) {
+      fail('the idle time of a kept connection must be 2500 ms, half of what a Node.js server keeps one by default: ' + BACKEND_KEPT_IDLE_MS);
+    }
+    if (backendAgent === http.globalAgent) fail('the forward must have a pool of its own');
+    const { keepAlive, timeout, scheduling } = backendAgent.options;
+    if (keepAlive !== true || timeout !== BACKEND_KEPT_IDLE_MS || scheduling !== 'lifo') {
+      fail('the pool keeps connections and drops an idle one after BACKEND_KEPT_IDLE_MS: ' + JSON.stringify(backendAgent.options));
+    }
+    const IDLE = 100;
+    const idle = () => Object.values(backendAgent.freeSockets).flat();
+    let answerAfterMs = 0;
+    const kept = rawBackend((c) => {
+      setTimer(() => c.write(KEPT_ANSWER), answerAfterMs);
+    });
+    backendAgent.options.timeout = IDLE;
+    try {
+      backendAgent.destroy();
+      await listen(kept, backendPort);
+      let label = 'GETs spaced by twice the idle time';
+      for (let sent = 0; sent < 6; sent += 1) {
+        clearErrors();
+        attemptTimes.length = 0;
+        attemptOptions.length = 0;
+        onRetryTimer = failOnRetry(label);
+        const got = await sendTo(port, sent % 2 === 0 ? UNLISTED : LISTED, 'GET');
+        if (got.status !== 200 || got.body !== '"ok"') fail(`${label}: request ${sent}, status ${got.status} ${got.body}`);
+        assertAttempts(attemptTimes, 1, label);
+        if (attemptOptions[0].agent !== backendAgent) fail(label + ': the attempt must take the pool of the forward');
+        // No request met a kept connection: each found the pool empty.
+        if (kept.sockets.length !== sent + 1) fail(`${label}: request ${sent} must take a new connection, the backend saw ${kept.sockets.length}`);
+        if (warnLines.length !== 0 || errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify([...warnLines, ...errorLines]));
+        if (!(await waitFor(() => idle().length === 1))) fail(`${label}: request ${sent} must leave its connection in the pool`);
+        const socket = idle()[0];
+        if (socket.timeout !== IDLE) fail(`${label}: the kept connection must have the idle time of the pool, has ${socket.timeout}`);
+        await sleep(2 * IDLE);
+        if (idle().length !== 0 || !socket.destroyed) fail(`${label}: this process must drop the connection after its idle time`);
+        // The backend did not close it: it sees this process close it.
+        if (!(await waitFor(() => kept.sockets[sent].destroyed))) fail(`${label}: the backend must see connection ${sent} closed by this process`);
+      }
+
+      // The idle time is no deadline: an answer that takes three idle times is
+      // passed on, from the one attempt.
+      label = 'an answer that takes three idle times';
+      answerAfterMs = 3 * IDLE;
+      for (const path of [UNLISTED, LISTED]) {
+        clearErrors();
+        attemptTimes.length = 0;
+        onRetryTimer = failOnRetry(label);
+        const got = await sendTo(port, path, 'GET');
+        if (got.status !== 200 || got.body !== '"ok"') fail(`${label}: GET ${path}, status ${got.status} ${got.body}`);
+        assertAttempts(attemptTimes, 1, label);
+        if (got.ms < 3 * IDLE - 10) fail(`${label}: answered before the backend answered, after ${got.ms}ms`);
+        if (warnLines.length !== 0 || errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify([...warnLines, ...errorLines]));
+      }
+    } finally {
+      onRetryTimer = waitForReal;
+      backendAgent.options.timeout = BACKEND_KEPT_IDLE_MS;
+      await closeRaw(kept);
+      backendAgent.destroy();
+    }
+  });
+
   // One kept connection serves one request after the other. Nothing a request
   // sets on its socket may stay there: after every request the socket has the
   // same number of listeners for every event. A socket that never connected
@@ -1927,7 +1998,7 @@ support.loadFrontApi().then(async (s)=>{
           .map((name) => [String(name), socket.listenerCount(name)])
           .sort(),
       );
-    const idle = () => Object.values(http.globalAgent.freeSockets).flat();
+    const idle = () => Object.values(backendAgent.freeSockets).flat();
     // The listener of the forward is the one that sets isConnected.
     const hasListener = (socket) => socket.listeners('connect').some((listener) => String(listener).includes('isConnected'));
     // A request on the kept connection, which is connected already, sets none
@@ -1940,7 +2011,7 @@ support.loadFrontApi().then(async (s)=>{
     const breaking = http.createServer((req) => req.socket.destroy());
     try {
       let label = 'unlisted GETs in a row over one kept connection';
-      http.globalAgent.destroy();
+      backendAgent.destroy();
       await listen(kept, backendPort);
       clearErrors();
       onRetryTimer = failOnRetry(label);
@@ -1962,7 +2033,7 @@ support.loadFrontApi().then(async (s)=>{
       if (warnings.length !== 0) fail(label + ': no warning about too many listeners: ' + JSON.stringify(warnings));
       if (warnLines.length !== 0 || errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify([...warnLines, ...errorLines]));
       await closeRaw(kept);
-      http.globalAgent.destroy();
+      backendAgent.destroy();
 
       label = 'an attempt that fails before its connect';
       made.length = 0;
@@ -1990,7 +2061,7 @@ support.loadFrontApi().then(async (s)=>{
       process.removeListener('warning', onWarning);
       await closeRaw(kept);
       await close(breaking);
-      http.globalAgent.destroy();
+      backendAgent.destroy();
       endOutage();
     }
   });
@@ -2094,7 +2165,7 @@ support.loadFrontApi().then(async (s)=>{
   add('outage window: a hang up while other requests are answered starts no lasting outage', () =>
     withDefaultWindow(async (windowMs) => {
       const wholeWindowIsLeft = async (label) => {
-        http.globalAgent.destroy();
+        backendAgent.destroy();
         now += Math.floor((windowMs * 4) / 3);
         clearLines();
         const { got, waitedFor } = await sendThroughOutage(label);
@@ -2382,7 +2453,7 @@ support.loadFrontApi().then(async (s)=>{
         if (!wasClearedWhenReached) fail(label + ': the bound must be cleared when the connection is made');
         if (got.ms < 3 * BACKEND_CONNECT_BOUND_MS - 10) fail(label + ': answered before the backend answered, after ' + got.ms + 'ms');
         if (warnLines.length !== 0 || errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify([...warnLines, ...errorLines]));
-        http.globalAgent.destroy();
+        backendAgent.destroy();
       }
       await close(slow);
     }),
@@ -2428,7 +2499,7 @@ support.loadFrontApi().then(async (s)=>{
       await listen(closing, backendPort);
       label = 'an unlisted GET, connection made and closed after the bound';
       // No kept connection: the attempt makes its own connect.
-      http.globalAgent.destroy();
+      backendAgent.destroy();
       clearErrors();
       attemptTimes.length = 0;
       requests = 0;
@@ -2445,7 +2516,7 @@ support.loadFrontApi().then(async (s)=>{
       // closed: sent again once after the connect that was not made, never
       // after the connection that was.
       label = 'an unlisted GET, first connect not made, second connection made and closed';
-      http.globalAgent.destroy();
+      backendAgent.destroy();
       clearErrors();
       attemptTimes.length = 0;
       requests = 0;
@@ -2540,7 +2611,7 @@ support.loadFrontApi().then(async (s)=>{
   add('connect bound: none on a kept connection and none for a request with a body', () =>
     withStall(async (stall) => {
       const bounds = watchBounds();
-      const idle = () => Object.values(http.globalAgent.freeSockets).flat();
+      const idle = () => Object.values(backendAgent.freeSockets).flat();
       const kept = rawBackend((c) => c.write(KEPT_ANSWER));
       await listen(kept, backendPort);
       let label = 'a GET on a new connection, then one on the kept connection';
@@ -2556,7 +2627,7 @@ support.loadFrontApi().then(async (s)=>{
       if (got.status !== 200 || kept.sockets.length !== 1) fail(label + ': the second GET must use the kept connection, status ' + got.status + ', connections ' + kept.sockets.length);
       if (bounds.armed.length !== 1) fail(label + ': a kept connection gets no bound, set ' + (bounds.armed.length - 1));
       await closeRaw(kept);
-      http.globalAgent.destroy();
+      backendAgent.destroy();
 
       label = 'a POST with a body whose connect stalls';
       clearErrors();
@@ -2641,7 +2712,7 @@ support.loadFrontApi().then(async (s)=>{
   if (chosen.length === 0) fail('no case named ' + only);
   for (const [, run] of chosen) {
     // Every case starts without a connection kept from the one before it.
-    http.globalAgent.destroy();
+    backendAgent.destroy();
     clearErrors();
     attemptTimes.length = 0;
     attemptOptions.length = 0;

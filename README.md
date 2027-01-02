@@ -122,6 +122,15 @@ attempt was made:
   cannot tell a connection that closed while idle from one that closed just after it took the request, so this one
   resend is the single case in which an unlisted read can reach the backend twice. After it the list decides again: an
   unlisted read whose new connection is made and closed gets the `503`.
+- That case is made rare instead of being answered with a `503`: the forward keeps its connections to the backend in
+  a pool of its own and drops an idle one itself after `BACKEND_KEPT_IDLE_MS` (2.5 s, a constant of
+  `src/forward/backend-forward.service.ts`; no environment value, no switch). A Node.js HTTP server keeps an idle
+  connection for 5 s by default (`server.keepAliveTimeout`), and the default pool of Node.js drops an idle one after
+  the same 5 s, so without a hint in the answer both sides would close at the same moment. With half of that default
+  this process stops writing on a kept connection 2.5 s before such a server closes it. Where an answer names a
+  time (`Keep-Alive: timeout=N`), Node.js drops the connection one second before it when that is earlier. The idle
+  time is no deadline: on a connection in use it ends nothing. What is left is a server that closes a connection
+  earlier than it says, above all when it stops: then the one resend still answers the read.
 
 **A connect that is not made** (rule of 2027-01-02). When the first packet of a new connection is lost, the operating
 system sends it again only a second later, so an attempt whose connect stalls would hold a read for seconds although

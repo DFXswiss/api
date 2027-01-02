@@ -72,6 +72,24 @@ export const CONNECT_BOUND_CODE = 'ECONNECTBOUND';
 // is an error of this process.
 const CONNECT_TIMEOUT_CODE = 'ERR_SOCKET_CONNECTION_TIMEOUT';
 
+// How long a kept connection to the backend may stay idle before this process
+// drops it. A Node.js HTTP server keeps an idle connection for 5 s by default
+// (`server.keepAliveTimeout`, Node.js documentation), and the default pool of
+// Node.js drops an idle connection after the same 5 s. Without a hint in the
+// answer both sides would close at the same moment, and a request could be
+// written on a connection the other side is just closing: it fails before any
+// answer although nothing is wrong. Half of that default leaves 2.5 s between
+// the last moment this process writes on a kept connection and the moment such
+// a server closes it. Where an answer names a time (`Keep-Alive: timeout=N`),
+// Node.js drops the connection one second before it when that is earlier.
+// No environment value and no switch.
+export const BACKEND_KEPT_IDLE_MS = 2500;
+// The pool of the kept connections to the backend, of this forward alone.
+// `timeout` is the idle time of a socket. Node.js destroys only a socket that
+// is free in the pool when it runs out; on a connection in use it ends
+// nothing, so an answer takes as long as it takes.
+export const backendAgent = new http.Agent({ keepAlive: true, scheduling: 'lifo', timeout: BACKEND_KEPT_IDLE_MS });
+
 function connectBoundError(): NodeJS.ErrnoException {
   return Object.assign(new Error(`connect not made within ${BACKEND_CONNECT_BOUND_MS}ms`), { code: CONNECT_BOUND_CODE });
 }
@@ -145,7 +163,9 @@ export function answerBackendUnavailable(res: http.ServerResponse): void {
 // once, on a new connection, listed or not. This process cannot tell that case
 // from a kept connection that closed after it took the request; the one resend
 // is the behaviour every such read had before the list existed, and after it
-// an unlisted read is never sent again once its connection was made.
+// an unlisted read is never sent again once its connection was made. The case
+// is made rare instead: this process drops an idle kept connection itself
+// after BACKEND_KEPT_IDLE_MS, before a server closes it.
 // An attempt of a bodyless GET, HEAD or OPTIONS whose connection is not made
 // within BACKEND_CONNECT_BOUND_MS is given up: its socket is destroyed, so a
 // connect that comes late is never used, and the request is sent at once on
@@ -197,6 +217,8 @@ export class BackendForwardService {
       path: req.url as string,
       method: req.method,
       headers: forwardHeaders(req, target.host),
+      // The pool whose idle connections are dropped before a server closes them.
+      agent: backendAgent,
       // An attempt with a bound on its connect tries a second address of the
       // backend's name within that bound (BACKEND_CONNECT_ADDRESS_MS).
       ...(isRetryable ? { autoSelectFamilyAttemptTimeout: BACKEND_CONNECT_ADDRESS_MS } : {}),
