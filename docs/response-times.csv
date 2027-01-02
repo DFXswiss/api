@@ -22,3 +22,4 @@ OPTIONS /v1/telemetry/wallet-login,4.3,2026-12-27T12:01:11.927Z,,500,
 POST /v1/telemetry/wallet-login,5.5,2026-12-27T12:01:12.173Z,,500,
 ANY /v1/wallet/*,10.9,2026-12-27T12:01:12.425Z,,500,
 GET /version,7.0,2026-12-27T12:01:12.662Z,,500,
+WAITED /*,0,0,,30500,A GET HEAD or OPTIONS without a body whose connection to the upstream HTTP backend failed before a first answer byte waits for that backend while a rollout restarts it: up to the default of BACKEND_RETRY_WINDOW_MS (30 s: sized for a restart that leaves a gap of at most 25 s and 5 s are reserve) and the default maximum for the answer of the last attempt; only a request that waited this way is recorded under this row

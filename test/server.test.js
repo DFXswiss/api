@@ -746,6 +746,14 @@ async function main() {
   process.env.PORT = '0';
   process.env.REQUEST_TIMEOUT_MS = '50';
   process.env.CACHE_TTL_MS = '2000';
+  // The window in which a bodyless read is asked again has its own test
+  // (test/proxy-retry.test.js); here a failed forward is answered at once.
+  process.env.BACKEND_RETRY_WINDOW_MS = '0';
+  // The list of the reads that may be repeated holds the paths of
+  // stale_socket_retry: only a listed read is sent again after a kept
+  // connection closed. Every other case of the list is in
+  // test/proxy-retry.test.js.
+  process.env.BACKEND_REPEATABLE_READS = '/v1/other/*';
   delete process.env.BIND;
   delete process.env.CACHE_MAX;
   delete process.env.SQL_HOST;
@@ -2007,9 +2015,9 @@ async function main() {
     await close(hang);
 
     // stale_socket_retry: the upstream closes a reused keep-alive connection
-    // without an answer. A GET is sent once more on a new connection (warn),
-    // a PUT with a body is not (503, proxy error with its route), and a retry
-    // that fails as well stays a proxy error.
+    // without an answer. A GET of the list is sent once more on a new
+    // connection (warn), a PUT with a body is not (503, proxy error with its
+    // route), and a retry that fails as well stays a proxy error.
     let dropEveryRequest = false;
     const staleSockets = [];
     const stale = net.createServer((c) => {
