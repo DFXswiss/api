@@ -10,10 +10,7 @@
  *   listed path is forwarded;
  * - the wallet login records (POST and its preflight);
  * - what it forwards, as two groups, because this process neither knows nor names a forwarded route:
- *   `ANY /v1/wallet/*` and `ANY /*`;
- * - `WAITED /*`: a request forwarded to the backend that waited for it, because a connection failed and the request was
- *   asked again (WAITED_BACKEND of src/request-time/request-time.ts). What the request did gives it this row, not its
- *   path; the row holds the maximum that covers the wait.
+ *   `ANY /v1/wallet/*` and `ANY /*`.
  */
 
 const fs = require('node:fs');
@@ -81,7 +78,6 @@ function listEndpoints(root) {
     `OPTIONS /${records[1]}`,
     'ANY /v1/wallet/*',
     'ANY /*',
-    'WAITED /*',
   ];
 }
 
