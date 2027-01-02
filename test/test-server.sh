@@ -244,13 +244,58 @@ grep -Fq 'now: () => number = () => performance.now();' "$outage_ts" || fail "pr
 if grep -Fq 'Date.now' "$outage_ts" || awk '/^  proxy\(/,/^  }$/' "$forward_ts" | grep -Fq 'Date.now'; then
   fail "proxy_cancel_retry: the forward to the backend must not count its window on the wall clock"
 fi
-grep -Fq 'if (this.startedAt === null && answersWhenSent === this.answers) this.startedAt = this.now();' "$outage_ts" || fail "proxy_cancel_retry: only the first failure since the last answer starts an outage, and none of an attempt sent before that answer"
-awk '/^  answered\(\): void \{$/,/^  \}$/' "$outage_ts" | grep -Fxq '    this.startedAt = null;' || fail "proxy_cancel_retry: any answer of the backend must end the outage"
+awk '/^  failed\(answersWhenSent: number, isCanary: boolean\): void \{$/,/^  \}$/' "$outage_ts" | grep -Fxq '    if (answersWhenSent !== this.answers) return;' || fail "proxy_cancel_retry: the failure of an attempt sent before the last answer starts no outage"
+awk '/^  failed\(answersWhenSent: number, isCanary: boolean\): void \{$/,/^  \}$/' "$outage_ts" | awk '/^    if \(this.startedAt === null\) \{$/ { inside = 1; next } inside && /^    \}$/ { exit } inside && /^      this.startedAt = this.now\(\);$/ { found = 1 } END { exit !found }' || fail "proxy_cancel_retry: only the first failure since the last answer starts an outage"
+awk '/^  answered\(status: number\): void \{$/,/^  \}$/' "$outage_ts" | grep -Fxq '    this.startedAt = null;' || fail "proxy_cancel_retry: any answer of the backend must end the outage"
 grep -Fq 'const from = Math.min(arrivedAt, this.startedAt ?? arrivedAt);' "$outage_ts" || fail "proxy_cancel_retry: the window runs from the start of the outage, and never beyond the window from the arrival of the request"
 grep -Fq 'const remainingMs = this.outage.remainingMs(startedAt, this.config.backendRetryWindowMs);' "$forward_ts" || fail "proxy_cancel_retry: the forward must take what is left of the window from the outage"
 grep -Fq 'const isBackendAway = !isClientGone && !sent.reusedSocket && answerBytes() === 0 && isConnectionFailure(err);' "$forward_ts" || fail "proxy_cancel_retry: only a failed connection of the backend starts an outage: not a client that left, an answer that began or a kept connection that closed"
-grep -Fq 'if (isBackendAway) this.outage.failed(answersWhenSent);' "$forward_ts" || fail "proxy_cancel_retry: a failed connection must be reported with the answers its attempt had seen"
-[ "$(grep -Fc 'this.outage.answered();' "$forward_ts")" = "1" ] || fail "proxy_cancel_retry: every answer of the backend must end the outage, at the one place an answer arrives"
+grep -Fq 'if (isBackendAway) this.outage.failed(answersWhenSent, isCanaryAttempt);' "$forward_ts" || fail "proxy_cancel_retry: a failed connection must be reported with the answers its attempt had seen"
+[ "$(grep -Fc 'this.outage.answered(' "$forward_ts")" = "1" ] && grep -Fq 'this.outage.answered(up.statusCode as number);' "$forward_ts" || fail "proxy_cancel_retry: every answer of the backend must end the outage, at the one place an answer arrives"
+# While the backend is known to be away, a bodyless read is held before its
+# first attempt and sent once when the backend answers again. The state begins
+# only with a failed probe after the start of an outage and ends with a good
+# probe or a forwarded answer below 500; it has no switch and no environment
+# value.
+awk '/^  failed\(answersWhenSent: number, isCanary: boolean\): void \{$/,/^  \}$/' "$outage_ts" | awk '/^    if \(this.startedAt === null\) \{$/ { inside = 1; next } inside && /^    \}$/ { exit } inside && /^      this.probe\(\);$/ { found = 1 } END { exit !found }' || fail "proxy_cancel_retry: the start of an outage must be followed by one probe"
+grep -Fxq "export const BACKEND_PROBE_PATH = '/version';" "$outage_ts" || fail "proxy_cancel_retry: the probe asks the path the upstream check reads"
+grep -Fxq 'export const BACKEND_PROBE_INTERVAL_MS = 1000;' "$outage_ts" || fail "proxy_cancel_retry: the probe is repeated once a second"
+grep -Fxq 'export const BACKEND_RELEASE_BATCH = 10;' "$outage_ts" || fail "proxy_cancel_retry: the held reads are sent ten at once"
+grep -Fxq 'export const BACKEND_RELEASE_INTERVAL_MS = 100;' "$outage_ts" || fail "proxy_cancel_retry: the next held reads are sent after 100 ms"
+grep -Fq '.getUpstreamJson(this.config.backendUrl, BACKEND_PROBE_PATH, true)' "$outage_ts" || fail "proxy_cancel_retry: the probe must go through the client of the background requests, on a new connection"
+[ "$(grep -Fc 'getUpstreamJson(' "$outage_ts")" = "1" ] || fail "proxy_cancel_retry: the probe is made at one place"
+grep -Fq "(got) => got.status === 200 && typeof got.json?.startedAt === 'string'," "$outage_ts" || fail "proxy_cancel_retry: only a 200 with a string startedAt says that the backend answers again"
+grep -Fxq '    if (this.isAway && status >= 500) return;' "$outage_ts" || fail "proxy_cancel_retry: a forwarded 5xx must not end the away state"
+grep -Fq 'if (this.held.length === 0 || this.probeTimer !== undefined || this.isProbing || this.isStopped) return;' "$outage_ts" || fail "proxy_cancel_retry: no probe while nobody is held, while one is pending or on its way, and after the shutdown began"
+grep -Fq 'if (this.isProbing || this.isStopped) return;' "$outage_ts" || fail "proxy_cancel_retry: one probe at a time, and none after the shutdown began"
+grep -Fq 'for (const read of this.held.splice(0, BACKEND_RELEASE_BATCH)) read.send(isCanary);' "$outage_ts" || fail "proxy_cancel_retry: the held reads are sent in the order of arrival"
+grep -Fq 'this.probeTimer.unref();' "$outage_ts" && grep -Fq 'this.releaseTimer.unref();' "$outage_ts" && grep -Fq 'holdTimer.unref();' "$forward_ts" || fail "proxy_cancel_retry: no timer of a held read may keep the process alive"
+grep -Fq 'if (!isRetryable || !this.outage.isAway || remainingMs <= 0) return sendFirst();' "$forward_ts" || fail "proxy_cancel_retry: only a bodyless read is held, only while the backend is away and only inside the window"
+[ "$(grep -Fc 'this.outage.hold(' "$forward_ts")" = "1" ] || fail "proxy_cancel_retry: a read is held at one place, before its first attempt"
+grep -Fq "console.error('proxy error', req.method, route, \`reused=false retry=false after=\${Math.round(now() - startedAt)}ms not-sent\`, 'backend away');" "$forward_ts" || fail "proxy_cancel_retry: the line of a read that was never sent must say so"
+if grep -rEq 'process\.env\.[A-Z_]*(PROBE|HOLD|HELD|AWAY|RELEASE|CANARY)' "$src"; then
+  fail "proxy_cancel_retry: the hold of the reads has no switch and no environment value"
+fi
+grep -Fxq '    this.backendOutage.stop();' "$src/shutdown/shutdown.service.ts" || fail "proxy_cancel_retry: the shutdown must stop the probe of a backend that is away"
+grep -Fq 'BACKEND_PROBE_INTERVAL_MS' "$repo_root/README.md" || fail "proxy_cancel_retry: README must describe the hold of the reads while the backend is away"
+for pinned in \
+  "'hold: a read that arrives while the backend is away is sent once after a good probe'" \
+  "'hold: twenty held reads cause one probe a second, not twenty'" \
+  "'hold: a hang up followed by a good probe holds nobody'" \
+  "'hold: the read that started the outage is not held and is sent again only by the one rule'" \
+  "'hold: a probe answered with 502, 503, no JSON or a 200 without startedAt releases nothing'" \
+  "'hold: a forwarded 502, 503 or 504 neither starts nor ends the away state'" \
+  "'hold: a released read that is made and closed gets the 503 and is not held again'" \
+  "'hold: the window ends while a read is held: the 503, and the read was never sent'" \
+  "'hold: a held read waits no longer than the window the row of the wait covers'" \
+  "'hold: a client that leaves while it is held is taken out, and no timer is left'" \
+  "'hold: the read beyond the bound of the waiting requests gets the 503 at once and is not sent'" \
+  "'hold: the held reads are sent in the order of arrival, ten every 100 ms'" \
+  "'hold: the first reads sent are the canary: when one fails the rest stays held'" \
+  "'hold: a request with a body is never held, a HEAD and an OPTIONS are'" \
+  "'hold: the probe stops when nobody waits and at the shutdown'"; do
+  grep -Fq "add($pinned," "$retry_test_js" || fail "proxy_cancel_retry: pin missing ($pinned)"
+done
 for pinned in \
   "'the list of the reads that may be sent again'" \
   "'the start reads and checks the list'" \

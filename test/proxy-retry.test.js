@@ -16,8 +16,11 @@
 // connection, listed or not. An
 // attempt of a bodyless read whose connection is not made within
 // BACKEND_CONNECT_BOUND_MS is given up and sent at once on another new
-// connection; a connection that was made is never cut by that bound. Every
-// path a case asks for is made up.
+// connection; a connection that was made is never cut by that bound. While
+// the backend is known to be away, because the probe that follows the start
+// of an outage failed, a bodyless read is held instead of sent and is sent
+// once, in the order of arrival, when the backend answers again (the cases
+// "hold: "). Every path a case asks for is made up.
 // Runs against the compiled application in dist/ (npm run build). Only local
 // sockets are used.
 //
@@ -358,9 +361,17 @@ async function main() {
   // The failures of the next attempts, in their order: an attempt that finds an
   // entry here fails with it before it reached the backend.
   const failures = [];
+  // The options of every probe a case lets through to the backend. A probe is
+  // no attempt of the forward and takes no entry of `failures`.
+  const probeOptions = [];
+  let isProbeOnItsWay = false;
   const httpRequest = http.request;
   http.request = function request(opts, ...rest) {
     if (opts.port !== backendPort) return httpRequest.call(this, opts, ...rest);
+    if (isProbeOnItsWay) {
+      probeOptions.push(opts);
+      return httpRequest.call(this, opts, ...rest);
+    }
     attemptTimes.push(performance.now());
     attemptOptions.push(opts);
     if (failures.length === 0) return httpRequest.call(this, opts, ...rest);
@@ -387,7 +398,32 @@ async function main() {
   if (Math.abs(outage.now() - performance.now()) > 1000) fail('the clock of the outage must be the monotonic one of the process');
   let now = 1000;
   outage.now = () => now;
-  endOutage = () => outage.answered();
+  endOutage = () => outage.answered(200);
+  // The probe that follows the start of an outage and is repeated while reads
+  // are held goes through the client of the background requests. A case
+  // decides what it answers; unless it does, the probe is good, so the backend
+  // is never known to be away and no read is held: the cases before "hold: "
+  // pin what the forward does then. `probes` are the probes since the last
+  // case began.
+  const upstream = app.get(dist('upstream/upstream-client.js').UpstreamClient);
+  const getUpstreamJson = upstream.getUpstreamJson.bind(upstream);
+  const probes = [];
+  const probeGood = () => Promise.resolve({ status: 200, json: { startedAt: 'made-up' }, empty: false });
+  const probeFailed = () => Promise.reject(new Error('the probe failed'));
+  // The probe as it is: a request of the client to the backend of the case.
+  const probeForReal = (...args) => {
+    isProbeOnItsWay = true;
+    try {
+      return getUpstreamJson(...args);
+    } finally {
+      isProbeOnItsWay = false;
+    }
+  };
+  let onProbe = probeGood;
+  upstream.getUpstreamJson = (baseUrl, path, isNewConnection) => {
+    probes.push({ baseUrl, path, isNewConnection });
+    return onProbe(baseUrl, path, isNewConnection);
+  };
   const setTimer = global.setTimeout;
   const clearTimer = global.clearTimeout;
   const waitForReal = (run, ms) => setTimer(run, ms);
@@ -405,8 +441,16 @@ async function main() {
   // (its callback is giveUpConnect). A case decides what happens to it as well;
   // unless it does, the bound is the real one.
   let onConnectTimer = waitForReal;
+  // The timers of a read that is held: the end of its window (endHold), the
+  // next probe (probeAgain) and the next reads to send (releaseNext). A case
+  // decides what happens to them; they are set only while the backend is known
+  // to be away, which no case before "hold: " lets happen.
+  let onHoldTimer = waitForReal;
+  const heldTimerNames = ['endHold', 'probeAgain', 'releaseNext'];
   global.setTimeout = (run, ms, ...args) => {
-    if (!new Error().stack.includes('backend-forward')) return setTimer(run, ms, ...args);
+    const { stack } = new Error();
+    if (!stack.includes('backend-forward') && !stack.includes('backend-outage')) return setTimer(run, ms, ...args);
+    if (heldTimerNames.includes(run.name)) return onHoldTimer(run, ms);
     return run.name === 'giveUpConnect' ? onConnectTimer(run, ms) : onRetryTimer(run, ms);
   };
   const { BACKEND_CONNECT_BOUND_MS, BACKEND_CONNECT_ATTEMPTS, BACKEND_CONNECT_ADDRESS_MS } = forwardJs;
@@ -1447,7 +1491,7 @@ const http=require('http');
 let attempts=0;
 const httpRequest=http.request;
 http.request=function request(opts,...rest){
-  if(opts.port===${zeroBackendPort}) attempts+=1;
+  if(opts.port===${zeroBackendPort} && opts.path!=='/version') attempts+=1;
   return httpRequest.call(this,opts,...rest);
 };
 const lines=[];
@@ -1492,7 +1536,7 @@ const { Readable } = require('stream');
 let attempts=0;
 const httpRequest=http.request;
 http.request=function request(opts,...rest){
-  if(opts.port===${unrefBackendPort}) attempts+=1;
+  if(opts.port===${unrefBackendPort} && opts.path!=='/version') attempts+=1;
   return httpRequest.call(this,opts,...rest);
 };
 console.error=()=>{};
@@ -2547,7 +2591,7 @@ support.loadFrontApi().then(async (s)=>{
       requested.push(ms);
       if (requested.length > 4) fail(label + ': the retries must end with the window of the request, requested ' + JSON.stringify(requested));
       // Another request is answered, and the backend is away again.
-      outage.answered();
+      outage.answered(200);
       return retryAtOnce(retry, ms);
     };
     const got = await send(port, 'GET');
@@ -2980,6 +3024,808 @@ support.loadFrontApi().then(async (s)=>{
     ),
   );
 
+  // ---- hold: bodyless reads are held while the backend is known to be away ----
+  //
+  // The backend is known to be away once the probe that follows the start of
+  // an outage failed. The cases own every timer of the hold: none fires by
+  // itself, a case fires it, and the clock of the outage moves only when a case
+  // moves it. Every path is made up.
+  const HOLD = dist('forward/backend-outage.service.js');
+  const AWAY_LINE = 'proxy warn: the backend is away, bodyless reads are held';
+  const BACK_LINE = /^proxy warn: the backend answers again, held reads are sent (\d+)$/;
+  const HELD_WAITED_LINE = /^proxy warn: waited for the backend (GET|HEAD|OPTIONS) \/\S+ (\d+)ms$/;
+  const NOT_SENT_LINE = (method, route, afterMs) => new RegExp(`^proxy error ${method} ${route} reused=false retry=false after=${afterMs}ms not-sent backend away$`);
+
+  // Keeps every timer of the hold, and every retry a case hands to `arm`,
+  // instead of letting it run: `pending(name)` are those of one callback that
+  // were neither cleared nor fired, `fire` runs one of them.
+  function manualTimers() {
+    const all = [];
+    const arm = (run, ms) => {
+      const timer = { run, ms, name: run.name, isCleared: false, isFired: false, unref() {} };
+      all.push(timer);
+      return timer;
+    };
+    onHoldTimer = arm;
+    global.clearTimeout = (timer) => {
+      if (!all.includes(timer)) return clearTimer(timer);
+      timer.isCleared = true;
+      return undefined;
+    };
+    return {
+      all,
+      arm,
+      pending: (name) => all.filter((timer) => timer.name === name && !timer.isCleared && !timer.isFired),
+      fire(timer, label) {
+        if (timer === undefined || timer.isCleared || timer.isFired) fail(label + ': no such timer is pending');
+        timer.isFired = true;
+        timer.run();
+      },
+    };
+  }
+
+  // The one pending timer of a callback, or the end of the case by name.
+  function theOne(timers, name, label) {
+    const pending = timers.pending(name);
+    if (pending.length !== 1) fail(`${label}: exactly one timer ${name} must be pending, found ${pending.length}`);
+    return pending[0];
+  }
+
+  // Makes the backend known to be away: a request with a body finds it away,
+  // which starts the outage, and the probe that follows fails.
+  async function goAway(label) {
+    onProbe = probeFailed;
+    await startOutage(label);
+    if (!(await waitFor(() => outage.isAway))) fail(label + ': after the failed probe that follows the start of an outage the backend must be known to be away');
+    if (probes.length !== 1) fail(label + ': the start of an outage is followed by one probe, made ' + probes.length);
+    if (JSON.stringify(warnLines) !== JSON.stringify([AWAY_LINE])) fail(label + ': one line says that the backend is away: ' + JSON.stringify(warnLines));
+    clearLines();
+    probes.length = 0;
+  }
+
+  // Runs a case while the backend is known to be away, with the timers of the
+  // hold in the hand of the case. Nothing is held or waiting when it ends.
+  async function whileAway(label, run) {
+    const timers = manualTimers();
+    try {
+      await goAway(label);
+      await run(timers);
+      // What follows an answer or a client that left shows in a later turn.
+      await sleep(20);
+      if (outage.holding !== 0) fail(label + ': no read may be left held, held ' + outage.holding);
+      assertNoneWaiting(label);
+    } finally {
+      onProbe = probeGood;
+      onHoldTimer = waitForReal;
+      onRetryTimer = waitForReal;
+      global.clearTimeout = clearTimer;
+      endOutage();
+      backendAgent.destroy();
+    }
+  }
+
+  // A read that is held: sent by a real client, and held once the count of the
+  // held reads says so. Returns the answer that is still to come.
+  async function holdOne(label, path, method = 'GET', headers) {
+    const before = outage.holding;
+    const answer = sendTo(port, path, method, headers);
+    if (!(await waitFor(() => outage.holding === before + 1))) fail(`${label}: ${method} ${path} must be held, held ${outage.holding - before}`);
+    return { answer };
+  }
+
+  // A backend that answers every request and keeps their order.
+  function answeringBackend() {
+    const seen = [];
+    const srv = http.createServer((req, res) => {
+      seen.push(req.method + ' ' + req.url);
+      res.writeHead(200, { 'content-type': 'application/json', 'x-backend': 'back' });
+      res.end(req.method === 'HEAD' ? undefined : '{"back":true}');
+    });
+    srv.seen = seen;
+    return srv;
+  }
+
+  // A read that arrives while the backend is away is not sent. After a good
+  // probe the backend gets it exactly once, and its time is judged under the
+  // row of the wait.
+  add('hold: a read that arrives while the backend is away is sent once after a good probe', () =>
+    whileAway('held, then sent', async (timers) => {
+      const label = 'held, then sent';
+      if (HOLD.BACKEND_PROBE_PATH !== '/version' || HOLD.BACKEND_PROBE_INTERVAL_MS !== 1000) {
+        fail(label + ': the probe asks /version once a second: ' + HOLD.BACKEND_PROBE_PATH + ', ' + HOLD.BACKEND_PROBE_INTERVAL_MS);
+      }
+      const held = (await holdOne(label, UNLISTED + '?a=1')).answer;
+      // A request or a line would follow the arrival at once.
+      await sleep(50);
+      assertAttempts(attemptTimes, 0, label);
+      if (forward.waiting !== 1) fail(label + ': a held read takes one place among the waiting requests, counted ' + forward.waiting);
+      if (probes.length !== 0) fail(label + ': the read arrives less than a second after the last probe, so none is made yet: ' + probes.length);
+      const probe = theOne(timers, 'probeAgain', label);
+      if (probe.ms !== HOLD.BACKEND_PROBE_INTERVAL_MS) fail(label + ': the next probe comes a second after the last one, asked for ' + probe.ms);
+      const windowEnd = theOne(timers, 'endHold', label);
+      if (windowEnd.ms !== RETRY_WINDOW_MS) fail(label + ': the read is held for what is left of the window, asked for ' + windowEnd.ms);
+
+      const back = answeringBackend();
+      await listen(back, backendPort);
+      onProbe = probeGood;
+      now += 300;
+      timers.fire(probe, label);
+      const got = await answered(held, label);
+      await close(back);
+      if (got.status !== 200 || got.headers['x-backend'] !== 'back' || got.body !== '{"back":true}') fail(label + ': must be answered by the backend, status ' + got.status + ' ' + got.body);
+      if (JSON.stringify(back.seen) !== JSON.stringify(['GET ' + UNLISTED + '?a=1'])) fail(label + ': the backend must get the read exactly once: ' + JSON.stringify(back.seen));
+      assertAttempts(attemptTimes, 1, label);
+      if (probes.length !== 1 || probes[0].path !== '/version' || probes[0].isNewConnection !== true || probes[0].baseUrl !== config.backendUrl) {
+        fail(label + ': one probe of /version of the backend on a new connection: ' + JSON.stringify(probes));
+      }
+      if (!windowEnd.isCleared) fail(label + ': a read that is sent leaves no timer of its hold');
+      if (timers.pending('probeAgain').length !== 0) fail(label + ': no probe is pending once the backend answers again');
+      if (errorLines.length !== 0) fail(label + ': must not log an error: ' + JSON.stringify(errorLines));
+      const lines = warnLines.map((line) => BACK_LINE.exec(line) ?? HELD_WAITED_LINE.exec(line));
+      if (lines.length !== 2 || lines[0]?.[1] !== '1' || lines[1]?.[2] !== '300') fail(label + ': one line for the backend that answers again and one for the wait of 300 ms: ' + JSON.stringify(warnLines));
+      const record = await takeRecord(label);
+      if (record.row !== '200 WAITED /*') fail(label + ': a held read waited, its record names ' + record.row);
+    }),
+  );
+
+  // However many reads are held, the backend is asked once a second: each
+  // probe starts the next one, and a read that arrives while a probe is on its
+  // way starts none.
+  add('hold: twenty held reads cause one probe a second, not twenty', () =>
+    whileAway('twenty held reads', async (timers) => {
+      const label = 'twenty held reads';
+      const reads = [];
+      const holdFake = () => {
+        const exchange = fakeExchange();
+        exchange.req.url = UNLISTED;
+        reads.push(exchange);
+        proxy(exchange.req, exchange.res);
+      };
+      for (let i = 0; i < 20; i += 1) holdFake();
+      if (outage.holding !== 20 || forward.waiting !== 20) fail(`${label}: twenty reads must be held, held ${outage.holding}, waiting ${forward.waiting}`);
+      if (probes.length !== 0) fail(label + ': holding a read makes no probe of its own: ' + probes.length);
+      for (let second = 1; second <= 3; second += 1) {
+        const probe = theOne(timers, 'probeAgain', `${label}, second ${second}`);
+        if (probe.ms !== HOLD.BACKEND_PROBE_INTERVAL_MS) fail(`${label}: second ${second}, the probe must wait a second, asked for ${probe.ms}`);
+        timers.fire(probe, label);
+        if (probes.length !== second) fail(`${label}: second ${second}, one probe a second, made ${probes.length}`);
+        // The failed probe starts the next one.
+        if (!(await waitFor(() => timers.pending('probeAgain').length === 1))) fail(`${label}: second ${second}, the failed probe must be followed by the next one`);
+      }
+      // A probe is on its way and does not answer yet: a read that arrives now
+      // starts no second one, and no timer either.
+      let failProbe = () => {};
+      onProbe = () =>
+        new Promise((resolve, reject) => {
+          failProbe = () => reject(new Error('the probe failed late'));
+        });
+      timers.fire(theOne(timers, 'probeAgain', label), label);
+      holdFake();
+      await sleep(20);
+      if (probes.length !== 4 || timers.pending('probeAgain').length !== 0) fail(`${label}: one probe at a time, made ${probes.length}, pending ${timers.pending('probeAgain').length}`);
+      failProbe();
+      if (!(await waitFor(() => timers.pending('probeAgain').length === 1))) fail(label + ': the late probe must be followed by the next one');
+      assertAttempts(attemptTimes, 0, label);
+      if (errorLines.length !== 0 || warnLines.length !== 0) fail(label + ': a failed probe logs nothing while the backend stays away: ' + JSON.stringify([...warnLines, ...errorLines]));
+      for (const { res } of reads) res.emit('close');
+    }),
+  );
+
+  // A failed connection followed by a good probe: the outage has started, the
+  // backend is not known to be away, and nobody is held. A read that arrives
+  // is asked again by itself, as before.
+  add('hold: a hang up followed by a good probe holds nobody', async () => {
+    let label = 'a failed connection, then a good probe';
+    const timers = manualTimers();
+    try {
+      await startOutage(label);
+      if (probes.length !== 1 || probes[0].path !== '/version' || probes[0].isNewConnection !== true) fail(label + ': the start of an outage is followed by one probe on a new connection: ' + JSON.stringify(probes));
+      await sleep(20);
+      if (outage.isAway) fail(label + ': a good probe must not make the backend known to be away');
+      const { got, waitedFor, requested } = await sendThroughOutage(label, 'GET', UNLISTED);
+      assertUnavailable(got, label);
+      if (waitedFor !== RETRY_WINDOW_MS) fail(label + ': the read is asked again to the end of the window, waited ' + waitedFor);
+      assertAttempts(attemptTimes, requested.length + 1, label);
+      if (timers.all.length !== 0) fail(label + ': nobody is held, so no timer of a hold: ' + timers.all.length);
+      if (probes.length !== 1) fail(label + ': no further probe while nobody is held: ' + probes.length);
+      if (warnLines.some((line) => line === AWAY_LINE || BACK_LINE.test(line))) fail(label + ': no line about a backend that is away: ' + JSON.stringify(warnLines));
+
+      // The probe is still on its way when a forwarded request is answered,
+      // which ends the outage: its failure then says nothing.
+      label = 'a probe that fails after the outage ended';
+      clearErrors();
+      probes.length = 0;
+      let failProbe = () => {};
+      onProbe = () =>
+        new Promise((resolve, reject) => {
+          failProbe = () => reject(new Error('the probe failed late'));
+        });
+      await startOutage(label);
+      await answerOne(label, 200);
+      // The next outage starts while that probe is on its way: one probe at a
+      // time, so none is added, and its failure now speaks for this outage.
+      await startOutage(label);
+      if (probes.length !== 1) fail(label + ': one probe at a time: ' + probes.length);
+      await answerOne(label, 200);
+      failProbe();
+      await sleep(20);
+      if (outage.isAway) fail(label + ': a probe that fails after a forwarded answer must not make the backend known to be away');
+      clearLines();
+      await startOutage(label);
+      if (probes.length !== 2) fail(label + ': the next outage has a probe of its own: ' + probes.length);
+      failProbe();
+      if (!(await waitFor(() => outage.isAway))) fail(label + ': a probe that fails during an outage makes the backend known to be away');
+    } finally {
+      onProbe = probeGood;
+      onHoldTimer = waitForReal;
+      onRetryTimer = waitForReal;
+      global.clearTimeout = clearTimer;
+      endOutage();
+    }
+    if (outage.isAway) fail(label + ': an answer below 500 ends the state');
+  });
+
+  // The read whose failed connection starts the outage is not held: it gets
+  // what the one rule gives it, also when the probe that follows fails.
+  add('hold: the read that started the outage is not held and is sent again only by the one rule', async () => {
+    const timers = manualTimers();
+    const closing = rawBackend((c) => {
+      closing.requests += 1;
+      c.destroy();
+    });
+    closing.requests = 0;
+    try {
+      // Its connection was made and closed, and it is not on the list: the 503
+      // at once, and the backend got it exactly once.
+      let label = 'an unlisted GET whose connection was made and closed starts the outage';
+      onProbe = probeFailed;
+      await listen(closing, backendPort);
+      onRetryTimer = failOnRetry(label);
+      const got = await sendTo(port, UNLISTED, 'GET');
+      onRetryTimer = waitForReal;
+      await closeRaw(closing);
+      assertUnavailable(got, label);
+      assertAttempts(attemptTimes, 1, label);
+      if (closing.requests !== 1) fail(label + ': the backend must get it exactly once, got ' + closing.requests);
+      if (!(await waitFor(() => outage.isAway))) fail(label + ': the failed probe must make the backend known to be away');
+      if (probes.length !== 1) fail(label + ': one probe: ' + probes.length);
+      assertOneErrorLine(label, /^proxy error GET \/v9\/made-up reused=false retry=false after=0ms not-repeated (socket hang up|read ECONNRESET)$/);
+      let record = await takeRecord(label);
+      if (record.row !== '503 ANY /*') fail(label + ': it did not wait, its record names ' + record.row);
+      if (timers.all.length !== 0) fail(label + ': the read that starts the outage is not held: ' + timers.all.length);
+
+      // Its connect failed, so nothing reached the backend: it is asked again
+      // by itself to the end of the window, although the backend is known to
+      // be away from its first failure on.
+      label = 'a GET whose connect fails starts the outage';
+      clearErrors();
+      attemptTimes.length = 0;
+      probes.length = 0;
+      const through = await sendThroughOutage(label, 'GET', UNLISTED);
+      assertUnavailable(through.got, label);
+      if (!outage.isAway) fail(label + ': the failed probe must make the backend known to be away');
+      if (through.waitedFor !== RETRY_WINDOW_MS) fail(label + ': it is asked again to the end of the window, waited ' + through.waitedFor);
+      assertAttempts(attemptTimes, through.requested.length + 1, label);
+      if (probes.length !== 1) fail(label + ': one probe, and none for the attempts that follow: ' + probes.length);
+      if (timers.all.length !== 0) fail(label + ': the read that starts the outage is not held: ' + timers.all.length);
+      record = await takeRecord(label);
+      if (record.row !== '503 WAITED /*') fail(label + ': it waited, its record names ' + record.row);
+    } finally {
+      onProbe = probeGood;
+      onHoldTimer = waitForReal;
+      onRetryTimer = waitForReal;
+      global.clearTimeout = clearTimer;
+      await closeRaw(closing);
+      endOutage();
+    }
+  });
+
+  // Only a 200 with a JSON body that holds a string startedAt says that the
+  // backend answers again. The probe is the real one here: a GET of /version
+  // on a new connection, ended by the deadline of the background requests.
+  add('hold: a probe answered with 502, 503, no JSON or a 200 without startedAt releases nothing', () =>
+    whileAway('the answers of the probe', async (timers) => {
+      const label = 'the answers of the probe';
+      const forwarded = [];
+      let probed = 0;
+      // What the backend answers to the probe; null: nothing.
+      let answer = null;
+      const back = http.createServer((req, res) => {
+        if (req.url !== '/version') {
+          forwarded.push(req.method + ' ' + req.url);
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end('{"back":true}');
+          return;
+        }
+        probed += 1;
+        if (answer === null) return;
+        res.writeHead(answer[0], { 'content-type': 'application/json' });
+        res.end(answer[1]);
+      });
+      await listen(back, backendPort);
+      const held = (await holdOne(label, UNLISTED)).answer;
+      onProbe = probeForReal;
+      for (const [what, status, body] of [
+        ['a 502', 502, '{"startedAt":"2027-01-01T00:00:00.000Z"}'],
+        ['a 503', 503, '{"startedAt":"2027-01-01T00:00:00.000Z"}'],
+        ['a 504', 504, '{"startedAt":"2027-01-01T00:00:00.000Z"}'],
+        ['a 404', 404, '{"startedAt":"2027-01-01T00:00:00.000Z"}'],
+        ['a 200 that is no JSON', 200, '<html>'],
+        ['a 200 without a body', 200, ''],
+        ['a 200 without startedAt', 200, '{"commit":"made-up"}'],
+        ['a 200 whose startedAt is no string', 200, '{"startedAt":5}'],
+        ['a 200 whose body is null', 200, 'null'],
+        ['a 200 whose body is a string', 200, '"startedAt"'],
+      ]) {
+        answer = [status, body];
+        const before = probed;
+        timers.fire(theOne(timers, 'probeAgain', `${label}, ${what}`), label);
+        if (!(await waitFor(() => timers.pending('probeAgain').length === 1))) fail(`${label}: ${what} is a failed probe, which the next one follows`);
+        if (probed !== before + 1) fail(`${label}: ${what}, the backend must get one probe, got ${probed - before}`);
+        if (!outage.isAway || outage.holding !== 1) fail(`${label}: ${what} must release nothing, away ${outage.isAway}, held ${outage.holding}`);
+      }
+      // No answer at all: the probe ends with the deadline of the background
+      // requests. A lower bound, never a bound on how long the run takes.
+      answer = null;
+      const t0 = performance.now();
+      timers.fire(theOne(timers, 'probeAgain', label + ', no answer'), label);
+      if (!(await waitFor(() => timers.pending('probeAgain').length === 1))) fail(label + ': a probe without an answer must end with the deadline and be followed by the next one');
+      if (performance.now() - t0 < config.requestTimeoutMs - 20) fail(`${label}: the probe must not end before its deadline of ${config.requestTimeoutMs} ms`);
+      if (!outage.isAway || outage.holding !== 1) fail(label + ': a probe without an answer must release nothing');
+      if (forwarded.length !== 0) fail(label + ': nothing may be sent while every probe fails: ' + JSON.stringify(forwarded));
+      assertAttempts(attemptTimes, 0, label);
+      if (probeOptions.length === 0 || probeOptions.some((options) => options.agent !== false || options.path !== '/version' || options.method !== 'GET')) {
+        fail(label + ': every probe is a GET of /version on a connection of its own: ' + JSON.stringify(probeOptions.map((options) => [options.method, options.path, options.agent])));
+      }
+
+      answer = [200, '{"commit":"made-up","startedAt":"2027-01-01T00:00:00.000Z"}'];
+      timers.fire(theOne(timers, 'probeAgain', label + ', a good answer'), label);
+      const got = await answered(held, label);
+      await close(back);
+      if (got.status !== 200 || got.body !== '{"back":true}') fail(label + ': after a good probe the read is answered, status ' + got.status);
+      if (JSON.stringify(forwarded) !== JSON.stringify(['GET ' + UNLISTED])) fail(label + ': the backend must get the read exactly once: ' + JSON.stringify(forwarded));
+    }),
+  );
+
+  // An answer of the backend to a forwarded request says nothing about a
+  // backend that is away when it is a 502, 503 or 504: it starts no hold, and
+  // it ends none. An answer below 500 ends it.
+  add('hold: a forwarded 502, 503 or 504 neither starts nor ends the away state', async () => {
+    let status = 502;
+    const back = http.createServer((req, res) => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end('{}');
+    });
+    await listen(back, backendPort);
+    for (status of [502, 503, 504]) {
+      const label = 'a forwarded ' + status + ' while the backend is not away';
+      onRetryTimer = failOnRetry(label);
+      const got = await send(port, 'GET');
+      onRetryTimer = waitForReal;
+      if (got.status !== status) fail(label + ': the answer is passed on, got ' + got.status);
+      if (outage.isAway || probes.length !== 0) fail(`${label}: it starts nothing, away ${outage.isAway}, probes ${probes.length}`);
+    }
+    await close(back);
+    backendAgent.destroy();
+    clearErrors();
+    attemptTimes.length = 0;
+
+    await whileAway('a forwarded 5xx while the backend is away', async (timers) => {
+      let label = 'a forwarded 5xx while the backend is away';
+      const held = (await holdOne(label, UNLISTED)).answer;
+      await listen(back, backendPort);
+      // 300 ms of the window are over.
+      now += 300;
+      for (status of [500, 502, 503, 504]) {
+        // A request with a body is sent while the backend is away.
+        const got = await send(port, 'POST', { 'content-type': 'application/json' }, '{}');
+        if (got.status !== status) fail(`${label}: the ${status} is passed on, got ${got.status}`);
+        if (!outage.isAway || outage.holding !== 1) fail(`${label}: a forwarded ${status} must not end the state, away ${outage.isAway}, held ${outage.holding}`);
+      }
+      if (timers.pending('probeAgain').length !== 1 || timers.pending('endHold').length !== 1) fail(label + ': the probe and the window of the held read go on');
+      // The window of the outage goes on as well: it was not started again.
+      if (outage.remainingMs(now, RETRY_WINDOW_MS) !== RETRY_WINDOW_MS - 300) fail(label + ': a forwarded 5xx leaves the start of the outage where it is');
+
+      label = 'a forwarded answer below 500 while the backend is away';
+      status = 404;
+      const got = await send(port, 'POST', { 'content-type': 'application/json' }, '{}');
+      if (got.status !== 404) fail(label + ': the 404 is passed on, got ' + got.status);
+      if (outage.isAway) fail(label + ': it ends the state');
+      const sent = await answered(held, label);
+      if (sent.status !== 404) fail(label + ': the held read is sent and answered, got ' + sent.status);
+      if (timers.pending('probeAgain').length !== 0) fail(label + ': no probe is pending once the state ended');
+      if (probes.length !== 0) fail(label + ': no probe was needed: ' + probes.length);
+      await close(back);
+    });
+  });
+
+  // A read that was held and sent is decided like every other attempt, by the
+  // one rule, and is never held a second time: made and closed, an unlisted
+  // one gets the 503 at once, and a listed one is asked again by itself.
+  add('hold: a released read that is made and closed gets the 503 and is not held again', async () => {
+    const closing = rawBackend((c) => {
+      closing.requests += 1;
+      c.destroy();
+    });
+    closing.requests = 0;
+    await whileAway('an unlisted read, held and sent', async (timers) => {
+      const label = 'an unlisted read, held and sent';
+      const held = (await holdOne(label, UNLISTED)).answer;
+      await listen(closing, backendPort);
+      onProbe = probeGood;
+      onRetryTimer = failOnRetry(label);
+      now += 300;
+      timers.fire(theOne(timers, 'probeAgain', label), label);
+      const got = await answered(held, label);
+      await closeRaw(closing);
+      assertUnavailable(got, label);
+      assertAttempts(attemptTimes, 1, label);
+      if (closing.requests !== 1) fail(label + ': the backend must get it exactly once, got ' + closing.requests);
+      assertOneErrorLine(label, /^proxy error GET \/v9\/made-up reused=false retry=false after=300ms not-repeated (socket hang up|read ECONNRESET)$/);
+      if (outage.holding !== 0) fail(label + ': it is not held again');
+      // One of the first reads sent failed at its connection: away again.
+      if (!outage.isAway) fail(label + ': a first read whose connection fails makes the backend known to be away again');
+      const record = await takeRecord(label);
+      if (record.row !== '503 WAITED /*') fail(label + ': it waited, its record names ' + record.row);
+    });
+
+    closing.requests = 0;
+    clearErrors();
+    attemptTimes.length = 0;
+    await whileAway('a listed read, held and sent', async (timers) => {
+      const label = 'a listed read, held and sent';
+      const held = (await holdOne(label, LISTED)).answer;
+      await listen(closing, backendPort);
+      onProbe = probeGood;
+      const requested = [];
+      onRetryTimer = (retry, ms) => {
+        requested.push(ms);
+        if (requested.length > 100) fail(label + ': the retries must end with the window, requested ' + requested.length);
+        if (outage.holding !== 0) fail(label + ': a read that was sent is not held again');
+        return retryAtOnce(retry, ms);
+      };
+      now += 300;
+      timers.fire(theOne(timers, 'probeAgain', label), label);
+      const got = await answered(held, label);
+      onRetryTimer = waitForReal;
+      await closeRaw(closing);
+      assertUnavailable(got, label);
+      // The window runs from the start of the outage: 300 ms of it were over
+      // when the read was sent.
+      const waitedFor = requested.reduce((sum, ms) => sum + ms, 0);
+      if (waitedFor !== RETRY_WINDOW_MS - 300) fail(`${label}: it is asked again for the ${RETRY_WINDOW_MS - 300} ms that are left of the window, waited ${waitedFor}`);
+      assertAttempts(attemptTimes, requested.length + 1, label);
+      if (closing.requests !== requested.length + 1) fail(label + ': every attempt reaches the backend, got ' + closing.requests);
+      assertOneErrorLine(label, new RegExp(`^proxy error GET /v1/other reused=false retry=true after=${RETRY_WINDOW_MS}ms (socket hang up|read ECONNRESET)$`));
+    });
+  });
+
+  // The window ends while a read is held: the unchanged 503, the read was
+  // never sent, and its line says so.
+  add('hold: the window ends while a read is held: the 503, and the read was never sent', () =>
+    whileAway('the window ends', async (timers) => {
+      const label = 'the window ends';
+      // 300 ms of the window are over when the read arrives.
+      now += 300;
+      const held = (await holdOne(label, LISTED)).answer;
+      const windowEnd = theOne(timers, 'endHold', label);
+      if (windowEnd.ms !== RETRY_WINDOW_MS - 300) fail(`${label}: it is held for the ${RETRY_WINDOW_MS - 300} ms that are left of the window, asked for ${windowEnd.ms}`);
+      const probe = theOne(timers, 'probeAgain', label);
+      now += windowEnd.ms;
+      timers.fire(windowEnd, label);
+      const got = await answered(held, label);
+      assertUnavailable(got, label);
+      assertAttempts(attemptTimes, 0, label);
+      assertOneErrorLine(label, NOT_SENT_LINE('GET', '/v1/other', RETRY_WINDOW_MS - 300));
+      if (JSON.stringify(waitedMs()) !== JSON.stringify([RETRY_WINDOW_MS - 300])) fail(label + ': one line with its wait: ' + JSON.stringify(warnLines));
+      const record = await takeRecord(label);
+      if (record.row !== '503 WAITED /*') fail(label + ': it waited, its record names ' + record.row);
+      if (outage.holding !== 0 || forward.waiting !== 0) fail(`${label}: its place is free, held ${outage.holding}, waiting ${forward.waiting}`);
+      if (!probe.isCleared) fail(label + ': nobody is held any more, so no probe stays pending');
+
+      // A read that arrives after the window is not held: it makes its one
+      // attempt, as before.
+      const after = 'a read that arrives after the window';
+      clearLines();
+      onRetryTimer = failOnRetry(after);
+      const late = await send(port, 'GET');
+      onRetryTimer = waitForReal;
+      assertUnavailable(late, after);
+      assertAttempts(attemptTimes, 1, after);
+      assertOneErrorLine(after, /^proxy error GET \/v1\/other reused=false retry=false after=0ms connect ECONNREFUSED /);
+      if (timers.pending('endHold').length !== 0) fail(after + ': it is not held');
+    }),
+  );
+
+  // A held read waits for what is left of the window at most, with the window
+  // of a deployment as with any other: the maximum of the row of the wait, the
+  // window and the default maximum, covers it.
+  add('hold: a held read waits no longer than the window the row of the wait covers', () =>
+    withDefaultWindow((windowMs) =>
+      whileAway('the default window', async (timers) => {
+        const label = 'the default window';
+        const { DEFAULT_MAX_RESPONSE_MS } = dist('config/response-time.js');
+        const { FILE, readRows } = require('../scripts/response-times/update');
+        const third = Math.floor(windowMs / 3);
+        now += third;
+        const { req, res } = fakeExchange();
+        let isCalled = 0;
+        proxy(req, res, () => {
+          isCalled += 1;
+        });
+        if (outage.holding !== 1) fail(label + ': the read must be held');
+        if (isCalled !== 1) fail(label + ': a held read is one that waited, told ' + isCalled + ' times');
+        const windowEnd = theOne(timers, 'endHold', label);
+        if (windowEnd.ms !== windowMs - third) fail(`${label}: it is held for the ${windowMs - third} ms that are left, asked for ${windowEnd.ms}`);
+        if (String(windowMs + DEFAULT_MAX_RESPONSE_MS) !== readRows(FILE).get('WAITED /*')?.max) {
+          fail(label + ': the row WAITED /* must have the maximum of the window and the default maximum: ' + readRows(FILE).get('WAITED /*')?.max);
+        }
+        res.emit('close');
+      }),
+    ),
+  );
+
+  // A client that leaves while its read is held: the read is taken out,
+  // nothing is sent, no timer is left and nothing is logged.
+  add('hold: a client that leaves while it is held is taken out, and no timer is left', () =>
+    whileAway('a client that leaves', async (timers) => {
+      for (const [event, emit] of [
+        ['close', (q, r) => r.emit('close')],
+        ['aborted', (q) => q.emit('aborted')],
+      ]) {
+        const label = 'client gone (' + event + ') while its read is held';
+        const { req, res } = fakeExchange();
+        proxy(req, res);
+        if (outage.holding !== 1 || forward.waiting !== 1) fail(`${label}: the read must be held, held ${outage.holding}, waiting ${forward.waiting}`);
+        const windowEnd = theOne(timers, 'endHold', label);
+        const probe = theOne(timers, 'probeAgain', label);
+        emit(req, res);
+        if (outage.holding !== 0 || forward.waiting !== 0) fail(`${label}: its place is free at once, held ${outage.holding}, waiting ${forward.waiting}`);
+        if (!windowEnd.isCleared || !probe.isCleared) fail(label + ': no timer may be left');
+        if (timers.pending('endHold').length + timers.pending('probeAgain').length + timers.pending('releaseNext').length !== 0) fail(label + ': no timer may be pending');
+      }
+      // A real client that closes its connection.
+      const label = 'a client that closes its connection while its read is held';
+      await sendAndLeave(port, waitFor(() => outage.holding === 1));
+      if (!(await waitFor(() => outage.holding === 0))) fail(label + ': the read must be taken out');
+      const record = await takeRecord(label);
+      if (record.row !== '200 WAITED /* aborted') fail(label + ': it waited, its record names ' + record.row);
+      // The backend is there again: nothing is sent for a client that left.
+      const back = answeringBackend();
+      await listen(back, backendPort);
+      await sleep(50);
+      await close(back);
+      if (back.seen.length !== 0) fail(label + ': nothing may be sent for a client that left: ' + JSON.stringify(back.seen));
+      assertAttempts(attemptTimes, 0, label);
+      if (errorLines.length !== 0) fail(label + ': must not log an error: ' + JSON.stringify(errorLines));
+    }),
+  );
+
+  // The held reads take the places of the waiting requests: the read beyond
+  // the bound gets the 503 at once and is not sent.
+  add('hold: the read beyond the bound of the waiting requests gets the 503 at once and is not sent', () =>
+    whileAway('beyond the bound', async () => {
+      const label = 'beyond the bound';
+      const max = forwardJs.BACKEND_RETRY_MAX_WAITING;
+      const reads = [];
+      for (let i = 0; i < max; i += 1) {
+        const exchange = fakeExchange();
+        reads.push(exchange);
+        proxy(exchange.req, exchange.res);
+      }
+      if (outage.holding !== max || forward.waiting !== max) fail(`${label}: ${max} reads must be held, held ${outage.holding}, waiting ${forward.waiting}`);
+      const got = await send(port, 'GET');
+      assertUnavailable(got, label);
+      assertAttempts(attemptTimes, 0, label);
+      if (outage.holding !== max || forward.waiting !== max) fail(`${label}: the read beyond the bound is not held, held ${outage.holding}`);
+      if (warnLines.length !== 1 || !warnLines[0].includes('too many requests wait for the backend, not sent again GET /v1/other')) fail(label + ': one line for the read beyond the bound: ' + JSON.stringify(warnLines));
+      assertOneErrorLine(label, NOT_SENT_LINE('GET', '/v1/other', 0));
+      const record = await takeRecord(label);
+      if (record.row !== '503 ANY /*') fail(label + ': it did not wait, its record names ' + record.row);
+      // A place that becomes free is taken again.
+      reads[0].res.emit('close');
+      const next = fakeExchange();
+      reads.push(next);
+      proxy(next.req, next.res);
+      if (outage.holding !== max) fail(label + ': a free place must be taken again, held ' + outage.holding);
+      for (const { res } of reads) res.emit('close');
+    }),
+  );
+
+  // The held reads are sent in the order they arrived, ten at once and the
+  // next ten after 100 ms.
+  add('hold: the held reads are sent in the order of arrival, ten every 100 ms', () =>
+    whileAway('the order of the held reads', async (timers) => {
+      const label = 'the order of the held reads';
+      if (HOLD.BACKEND_RELEASE_BATCH !== 10 || HOLD.BACKEND_RELEASE_INTERVAL_MS !== 100) {
+        fail(`${label}: ten reads every 100 ms: ${HOLD.BACKEND_RELEASE_BATCH}, ${HOLD.BACKEND_RELEASE_INTERVAL_MS}`);
+      }
+      const COUNT = 25;
+      const pathOf = (i) => UNLISTED + '?n=' + i;
+      const held = [];
+      for (let i = 0; i < COUNT; i += 1) held.push((await holdOne(label, pathOf(i), i % 3 === 0 ? 'HEAD' : 'GET')).answer);
+      const back = answeringBackend();
+      await listen(back, backendPort);
+      onProbe = probeGood;
+      timers.fire(theOne(timers, 'probeAgain', label), label);
+      for (const sent of [10, 20, COUNT]) {
+        if (!(await waitFor(() => back.seen.length === sent))) fail(`${label}: ${sent} reads must have reached the backend, got ${back.seen.length}`);
+        // A further read would follow at once; the pause lets it show.
+        await sleep(30);
+        if (attemptOptions.length !== sent || back.seen.length !== sent) fail(`${label}: at most ten reads at once, sent ${attemptOptions.length} where ${sent} are due`);
+        if (outage.holding !== COUNT - sent) fail(`${label}: ${COUNT - sent} reads must still be held, held ${outage.holding}`);
+        if (sent === COUNT) break;
+        const next = theOne(timers, 'releaseNext', label);
+        if (next.ms !== HOLD.BACKEND_RELEASE_INTERVAL_MS) fail(`${label}: the next reads follow after ${HOLD.BACKEND_RELEASE_INTERVAL_MS} ms, asked for ${next.ms}`);
+        timers.fire(next, label);
+      }
+      if (timers.pending('releaseNext').length !== 0) fail(label + ': nothing is left to send');
+      const order = attemptOptions.map((options) => options.path);
+      if (JSON.stringify(order) !== JSON.stringify(Array.from({ length: COUNT }, (unused, i) => pathOf(i)))) fail(label + ': the reads must be sent in the order they arrived: ' + JSON.stringify(order));
+      for (const pending of held) {
+        const got = await answered(pending, label);
+        if (got.status !== 200) fail(label + ': every read is answered, got ' + got.status);
+      }
+      await close(back);
+      if ([...back.seen].sort().join() !== Array.from({ length: COUNT }, (unused, i) => (i % 3 === 0 ? 'HEAD ' : 'GET ') + pathOf(i)).sort().join()) {
+        fail(label + ': the backend must get every read exactly once: ' + JSON.stringify(back.seen));
+      }
+      if (errorLines.length !== 0) fail(label + ': must not log an error: ' + JSON.stringify(errorLines));
+    }),
+  );
+
+  // The first reads sent are the canary. When the connection of one of them
+  // fails, the backend is away again and what is still held was never sent.
+  add('hold: the first reads sent are the canary: when one fails the rest stays held', () =>
+    whileAway('the canary', async (timers) => {
+      const label = 'the canary';
+      const COUNT = 15;
+      const pathOf = (i) => UNLISTED + '?n=' + i;
+      const held = [];
+      for (let i = 0; i < COUNT; i += 1) held.push((await holdOne(label, pathOf(i))).answer);
+      // The probe is good, but no connection to the backend is made: the first
+      // ten find it refused. Their retries are kept, not run.
+      onProbe = probeGood;
+      onRetryTimer = timers.arm;
+      timers.fire(theOne(timers, 'probeAgain', label), label);
+      if (!(await waitFor(() => outage.isAway))) fail(label + ': a first read whose connection fails makes the backend known to be away again');
+      if (!(await waitFor(() => timers.pending('').length === 10))) fail(label + ': each of the first ten is asked again by itself, pending ' + timers.pending('').length);
+      assertAttempts(attemptTimes, 10, label);
+      if (outage.holding !== COUNT - 10) fail(`${label}: the other ${COUNT - 10} stay held, held ${outage.holding}`);
+      if (timers.pending('releaseNext').length !== 0) fail(label + ': nothing more is sent while the backend is away again');
+      if (JSON.stringify(attemptOptions.map((options) => options.path)) !== JSON.stringify(Array.from({ length: 10 }, (unused, i) => pathOf(i)))) fail(label + ': the first ten in their order');
+      const lines = warnLines.filter((line) => line === AWAY_LINE || BACK_LINE.test(line));
+      if (lines.length !== 2 || BACK_LINE.exec(lines[0])?.[1] !== String(COUNT) || lines[1] !== AWAY_LINE) fail(label + ': one line for the backend that answers again, one for the backend that is away again: ' + JSON.stringify(warnLines));
+
+      // The backend is there: the next probe sends the five that were held,
+      // and the ten that were sent before are answered by their own retries.
+      const back = answeringBackend();
+      await listen(back, backendPort);
+      timers.fire(theOne(timers, 'probeAgain', label), label);
+      if (!(await waitFor(() => back.seen.length === COUNT - 10))) fail(label + ': the held reads are sent after the next good probe, got ' + back.seen.length);
+      for (const retry of timers.pending('')) timers.fire(retry, label);
+      for (const pending of held) {
+        const got = await answered(pending, label);
+        if (got.status !== 200) fail(label + ': every read is answered, got ' + got.status);
+      }
+      await close(back);
+      if ([...back.seen].sort().join() !== Array.from({ length: COUNT }, (unused, i) => 'GET ' + pathOf(i)).sort().join()) {
+        fail(label + ': the backend must get every read exactly once: ' + JSON.stringify(back.seen));
+      }
+      if (errorLines.length !== 0) fail(label + ': must not log an error: ' + JSON.stringify(errorLines));
+    }),
+  );
+
+  // A request with a body is never held, also one whose body has not arrived:
+  // its headers decide. A HEAD, an OPTIONS and a GET without a body are held.
+  add('hold: a request with a body is never held, a HEAD and an OPTIONS are', () =>
+    whileAway('what is held', async (timers) => {
+      let label = 'a request with a body while the backend is away';
+      for (const [method, headers, body] of [
+        ['POST', { 'content-type': 'application/json' }, '{}'],
+        ['PUT', { 'content-length': '0' }, undefined],
+        ['DELETE', {}, undefined],
+        ['GET', { 'content-length': '3' }, 'abc'],
+        ['OPTIONS', { 'transfer-encoding': 'chunked' }, 'abc'],
+      ]) {
+        attemptTimes.length = 0;
+        onRetryTimer = failOnRetry(label);
+        const got = await sendTo(port, UNLISTED, method, headers, body);
+        onRetryTimer = waitForReal;
+        assertUnavailable(got, `${label}, ${method} ${JSON.stringify(headers)}`);
+        assertAttempts(attemptTimes, 1, `${label}, ${method} ${JSON.stringify(headers)}`);
+        if (outage.holding !== 0) fail(`${label}: ${method} ${JSON.stringify(headers)} must not be held`);
+      }
+      // The head of a POST says that a body follows; the body never arrives.
+      label = 'a POST whose body has not arrived';
+      attemptTimes.length = 0;
+      const client = net.connect(port, '127.0.0.1');
+      client.on('error', () => {});
+      let answer = '';
+      client.on('data', (chunk) => {
+        answer += chunk;
+      });
+      client.write(`POST ${UNLISTED} HTTP/1.1\r\nhost: made-up.test\r\ncontent-type: application/json\r\ncontent-length: 5\r\n\r\n`);
+      if (!(await waitFor(() => answer.includes('\r\n\r\n')))) fail(label + ': it must be sent at once and answered');
+      client.destroy();
+      if (!answer.startsWith('HTTP/1.1 503 ')) fail(label + ': the backend is away, so the 503: ' + answer.split('\r\n')[0]);
+      assertAttempts(attemptTimes, 1, label);
+      if (outage.holding !== 0 || timers.pending('endHold').length !== 0) fail(label + ': it must not be held');
+
+      label = 'a bodyless read while the backend is away';
+      attemptTimes.length = 0;
+      const held = [];
+      for (const [method, headers] of [
+        ['HEAD', {}],
+        ['OPTIONS', {}],
+        ['GET', { 'content-length': '0' }],
+        ['HEAD', { 'content-length': '0' }],
+      ]) {
+        held.push([method, (await holdOne(`${label}, ${method} ${JSON.stringify(headers)}`, UNLISTED, method, headers)).answer]);
+      }
+      assertAttempts(attemptTimes, 0, label);
+      attemptOptions.length = 0;
+      const back = answeringBackend();
+      await listen(back, backendPort);
+      onProbe = probeGood;
+      timers.fire(theOne(timers, 'probeAgain', label), label);
+      for (const [method, pending] of held) {
+        const got = await answered(pending, label);
+        if (got.status !== 200) fail(`${label}: the ${method} is sent and answered, got ${got.status}`);
+      }
+      await close(back);
+      if (JSON.stringify(attemptOptions.map((options) => options.method)) !== JSON.stringify(held.map(([method]) => method))) fail(label + ': each is sent in its order: ' + JSON.stringify(attemptOptions.map((options) => options.method)));
+      if ([...back.seen].sort().join() !== held.map(([method]) => method + ' ' + UNLISTED).sort().join()) fail(label + ': the backend must get each exactly once: ' + JSON.stringify(back.seen));
+    }),
+  );
+
+  // The probe is made only while a read is held, and never after the shutdown
+  // began.
+  add('hold: the probe stops when nobody waits and at the shutdown', () =>
+    whileAway('the end of the probe', async (timers) => {
+      let label = 'nobody waits';
+      const holdFake = () => {
+        const exchange = fakeExchange();
+        proxy(exchange.req, exchange.res);
+        return exchange;
+      };
+      let read = holdFake();
+      const probe = theOne(timers, 'probeAgain', label);
+      read.res.emit('close');
+      if (!probe.isCleared) fail(label + ': the pending probe must be cleared when the last read leaves');
+      if (probes.length !== 0) fail(label + ': no probe without a read: ' + probes.length);
+
+      // More than a second after the last probe: the read that arrives is
+      // followed by a probe at once, and that one by the next.
+      label = 'a read that arrives more than a second after the last probe';
+      now += HOLD.BACKEND_PROBE_INTERVAL_MS + 100;
+      read = holdFake();
+      if (probes.length !== 1) fail(label + ': one probe at once: ' + probes.length);
+      if (!(await waitFor(() => timers.pending('probeAgain').length === 1))) fail(label + ': the failed probe must be followed by the next one');
+
+      // The shutdown: the pending probe is cleared, and no further one starts,
+      // not for the read that is held, not for one that arrives, and not for
+      // the start of an outage.
+      label = 'the shutdown';
+      const pending = theOne(timers, 'probeAgain', label);
+      outage.stop();
+      try {
+        if (!pending.isCleared) fail(label + ': the pending probe must be cleared');
+        const second = holdFake();
+        await sleep(20);
+        if (probes.length !== 1 || timers.pending('probeAgain').length !== 0) fail(`${label}: no probe after the shutdown began, made ${probes.length - 1}, pending ${timers.pending('probeAgain').length}`);
+        read.res.emit('close');
+        second.res.emit('close');
+        endOutage();
+        await startOutage(label);
+        if (probes.length !== 1) fail(label + ': the start of an outage makes no probe after the shutdown began: ' + (probes.length - 1));
+      } finally {
+        // The application of this test goes on after the case.
+        outage.isStopped = false;
+      }
+    }),
+  );
+
   if (process.argv[2] === '--cases') {
     process.stdout.write(cases.map(([name]) => name).join('\n') + '\n');
     process.exit(0);
@@ -2994,8 +3840,12 @@ support.loadFrontApi().then(async (s)=>{
     attemptTimes.length = 0;
     attemptOptions.length = 0;
     failures.length = 0;
+    probes.length = 0;
+    probeOptions.length = 0;
+    onProbe = probeGood;
     onRetryTimer = waitForReal;
     onConnectTimer = waitForReal;
+    onHoldTimer = waitForReal;
     await run();
   }
 

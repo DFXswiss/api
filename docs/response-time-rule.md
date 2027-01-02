@@ -51,7 +51,11 @@ Until 2026-12-30 the bound was 100 ms for every call and statement; the owner's 
    closed, also a kept one, is asked again only when it is an OPTIONS or a GET or HEAD whose path is on the list
    `BACKEND_REPEATABLE_READS`; every other one is not asked again and does not wait either. What the request did gives it that row, never its path: the forward names it when the
    request gets its first pending retry, and logs every such wait with the time it took
-   (`proxy warn: waited for the backend <method> <area> <ms>ms`). The maximum of `WAITED /*` is the default of the window
+   (`proxy warn: waited for the backend <method> <area> <ms>ms`). A read that is held while the backend is known to be
+   away (rule of 2027-01-02; README, "Retry during an outage of the backend") waits in the same way and has the same
+   row: it is named when it is held, it is held for what is left of the same window at most, and once it is sent it
+   waits no longer than a read that was asked again, so the row and its maximum cover it unchanged. A read that finds
+   no place to wait is not held, gets the `503` at once and stays under `ANY /*`. The maximum of `WAITED /*` is the default of the window
    and, for the answer of the last attempt, the default maximum; a deployment that sets a longer window lets a request
    wait beyond that maximum, and the row then names it. `ANY /*` keeps the default maximum: a forwarded request that did
    not wait this way, also one sent again at once on a new connection or refused for want of a place to wait, is judged

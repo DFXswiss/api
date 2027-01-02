@@ -97,13 +97,48 @@ not made, below).
 - A request that arrives during the outage waits only for what is left of the window: with the default of 30 s, a
   request that arrives 20 s into the outage waits at most 10 s. A request that arrives after the window makes its one
   attempt and gets the `503` at once.
-- Any answer of the backend to a forwarded request, also a 5xx, ends the outage; after it the whole window is back.
+- Any answer of the backend to a forwarded request, also a 5xx, ends the outage; after it the whole window is back
+  (while the backend is known to be away, below, only an answer below 500 does).
 - A restart of the backend is covered as before, because its gap is shorter than the window. What no longer happens
   is that every request of a longer outage holds its client for a window of its own.
 - One connection that hangs up while other requests are answered starts no outage that outlives them: the failure of
   an attempt that was sent before the last answer starts nothing, and neither does a kept connection that closed while
   it was idle or a client that left. A request never waits longer than the window from its own arrival.
 - The window is counted on a monotonic clock, so a step of the wall clock neither shortens nor stretches it.
+
+**Reads are held while the backend is known to be away** (rule of 2027-01-02). Without this, every read that arrives
+during an outage asks the backend again by itself. Instead this process asks once for all of them:
+
+- The failed connection that starts an outage is followed at once by one probe: a `GET /version` of `BACKEND_URL` on a
+  new connection, through the client of the background requests with its deadline (`REQUEST_TIMEOUT_MS`, 500 ms by
+  default). **Only when that probe fails is the backend known to be away.** A probe is good when it is answered with
+  `200` and a JSON body that holds a string `startedAt`. Everything else is a failed probe: a `502`, `503` or `504`,
+  any other status, a `200` without that body, a failed connection and the deadline. A failed connection that is
+  followed by a good probe holds nobody.
+- While the backend is away, every GET, HEAD and OPTIONS without a body is **held before its first attempt instead of
+  sent**, on the list `BACKEND_REPEATABLE_READS` or not, and the probe is repeated once a second
+  (`BACKEND_PROBE_INTERVAL_MS`, a constant of `src/forward/backend-outage.service.ts`) while a read is held, however
+  many are held. Nobody held: no probe.
+- The state ends with the first good probe, and with an answer below 500 to a forwarded request. **A forwarded `502`,
+  `503` or `504` neither starts nor ends it**; while the backend is away a forwarded 5xx also leaves the start of the
+  outage where it is.
+- The held reads are then sent in the order they arrived, ten at once and the next ten every 100 ms
+  (`BACKEND_RELEASE_BATCH`, `BACKEND_RELEASE_INTERVAL_MS`), each exactly once. The first ones are the canary: when the
+  connection of one of them fails before the backend answered a forwarded request, the backend is away again, and what
+  is still held stays held and was never sent.
+- A read that was held and sent is decided like every other attempt, by the one rule of Reads that may be repeated,
+  below, and is never held a second time.
+- A read is held for what is left of the window at most. When the window ends first, it gets the usual `503` with
+  `retry-after` and was never sent; its `proxy error` line carries `not-sent`. A read that arrives after the window is
+  not held and makes its one attempt, as before, so the state also ends when nobody is held.
+- Unchanged: the read whose failed connection starts the outage is not held and is asked again as described here; a
+  request with a body is never held, also one whose body has not arrived (its headers decide); a held read takes one
+  of the 100 places of the waiting requests, and the read beyond them gets the `503` at once and is not sent; a client
+  that leaves while its read is held gives the place back, and nothing is sent for it.
+- The check of the upstream status in `/version` (Local answers) reads the same path with the same client on its own
+  schedule; it starts no hold and ends none. The probe stops when nobody is held and when the shutdown begins.
+- No switch and no environment value. Lines: `proxy warn: the backend is away, bodyless reads are held` and
+  `proxy warn: the backend answers again, held reads are sent <n>`.
 
 **Reads that may be repeated** (rule of 2027-01-02). Two failures are told apart by whether the connection of the
 attempt was made:
