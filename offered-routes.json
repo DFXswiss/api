@@ -287,7 +287,7 @@
         "repo": "DFXswiss/app",
         "path": "e2e-stack/specs/shared/preflight.spec.ts",
         "test": "the API allows origin, method and headers of the app before it asks for the currencies",
-        "note": "Not merged yet (DFXswiss/app pull request 2815): greenSince.dev is entered with the proof, after 24 green hours on DEV; until then this row fails the check."
+        "note": "Merged into develop of DFXswiss/app with pull request 2815: greenSince.dev is entered with the proof, after 24 green hours on DEV; until then this row fails the check."
       }
     },
     {
@@ -311,7 +311,7 @@
         "repo": "DFXswiss/app",
         "path": "e2e-stack/specs/shared/preflight.spec.ts",
         "test": "the API allows origin, method and headers of the app before it asks for the countries",
-        "note": "Not merged yet (DFXswiss/app pull request 2815): greenSince.dev is entered with the proof, after 24 green hours on DEV; until then this row fails the check."
+        "note": "Merged into develop of DFXswiss/app with pull request 2815: greenSince.dev is entered with the proof, after 24 green hours on DEV; until then this row fails the check."
       }
     },
     {
@@ -335,7 +335,7 @@
         "repo": "DFXswiss/app",
         "path": "e2e-stack/specs/shared/preflight.spec.ts",
         "test": "the API allows origin, method and headers of the app before it asks for the languages",
-        "note": "Not merged yet (DFXswiss/app pull request 2815): greenSince.dev is entered with the proof, after 24 green hours on DEV; until then this row fails the check."
+        "note": "Merged into develop of DFXswiss/app with pull request 2815: greenSince.dev is entered with the proof, after 24 green hours on DEV; until then this row fails the check."
       }
     },
     {
@@ -359,7 +359,7 @@
         "repo": "DFXswiss/app",
         "path": "e2e-stack/specs/shared/preflight.spec.ts",
         "test": "the API allows origin, method and headers of the app before it asks for the info banner",
-        "note": "The test sends the preflight of GET /v1/setting/infoBanner, the one path below /v1/setting the app asks for. Not merged yet (DFXswiss/app pull request 2815): greenSince.dev is entered with the proof, after 24 green hours on DEV; until then this row fails the check."
+        "note": "The test sends the preflight of GET /v1/setting/infoBanner, the one path below /v1/setting the app asks for. Merged into develop of DFXswiss/app with pull request 2815: greenSince.dev is entered with the proof, after 24 green hours on DEV; until then this row fails the check."
       }
     },
     {
