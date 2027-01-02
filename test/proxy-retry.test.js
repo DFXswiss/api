@@ -1693,8 +1693,8 @@ support.loadFrontApi().then(async (s)=>{
       ['/a, /b, /a', 3, '/a', 'is entry 1 once more'],
       ['/a/*,/b,\n/a/*', 3, '/a/*', 'is entry 1 once more'],
       ['/a,/a', 2, '/a', 'is entry 1 once more'],
-      ['/A', 1, '/A', 'is not written in lower case'],
-      ['/a/ b', 1, '/a/ b', 'has a segment that is not *, ** at the end, or of a-z 0-9 . _ ~ -'],
+      ['/A, /a, /A', 3, '/A', 'is entry 1 once more'],
+      ['/a/ b', 1, '/a/ b', 'has a segment that is not *, ** at the end, or of A-Z a-z 0-9 . _ ~ -'],
       ['/a, !/a/b', 2, '!/a/b', 'is an exception, which this list does not have'],
       ['!/a', 1, '!/a', 'is an exception, which this list does not have'],
       ['/a/**, !', 2, '!', 'is an exception, which this list does not have'],
@@ -1709,13 +1709,13 @@ support.loadFrontApi().then(async (s)=>{
       ['/', 1, '/', 'has an empty segment'],
       ['/a/../b', 1, '/a/../b', 'has a dot segment'],
       ['/a/.', 1, '/a/.', 'has a dot segment'],
-      ['/ok,\n /Upper/case', 2, '/Upper/case', 'is not written in lower case'],
       ['/a/**/b', 1, '/a/**/b', 'has ** before its last segment'],
-      ['/a/b*', 1, '/a/b*', 'has a segment that is not *, ** at the end, or of a-z 0-9 . _ ~ -'],
-      ['/a/***', 1, '/a/***', 'has a segment that is not *, ** at the end, or of a-z 0-9 . _ ~ -'],
-      ['/a b', 1, '/a b', 'has a segment that is not *, ** at the end, or of a-z 0-9 . _ ~ -'],
-      ['/a/b!', 1, '/a/b!', 'has a segment that is not *, ** at the end, or of a-z 0-9 . _ ~ -'],
-      ['/a/b, /c/d;e', 2, '/c/d;e', 'has a segment that is not *, ** at the end, or of a-z 0-9 . _ ~ -'],
+      ['/a/b*', 1, '/a/b*', 'has a segment that is not *, ** at the end, or of A-Z a-z 0-9 . _ ~ -'],
+      ['/a/***', 1, '/a/***', 'has a segment that is not *, ** at the end, or of A-Z a-z 0-9 . _ ~ -'],
+      ['/a b', 1, '/a b', 'has a segment that is not *, ** at the end, or of A-Z a-z 0-9 . _ ~ -'],
+      ['/a/b!', 1, '/a/b!', 'has a segment that is not *, ** at the end, or of A-Z a-z 0-9 . _ ~ -'],
+      ['/a/b, /c/d;e', 2, '/c/d;e', 'has a segment that is not *, ** at the end, or of A-Z a-z 0-9 . _ ~ -'],
+      ['/ok,\n /Upper/Cäse', 2, '/Upper/Cäse', 'has a segment that is not *, ** at the end, or of A-Z a-z 0-9 . _ ~ -'],
     ]) {
       let message = null;
       try {
@@ -1726,9 +1726,32 @@ support.loadFrontApi().then(async (s)=>{
       const expected = `entry ${position} ${JSON.stringify(entry)} ${reason}`;
       if (message !== expected) fail(`${label}: ${JSON.stringify(value)} must be refused with "${expected}", got ${JSON.stringify(message)}`);
     }
+    // An entry is written exactly as the clients send the path: upper-case
+    // letters are allowed, the comparison is letter for letter, nothing is
+    // folded, and two entries that differ only in case are two entries.
+    const CASED = '/v9/Made-Up/camelCase';
+    const cased = parseRepeatablePaths(CASED + ', /v9/made-up/camelcase, /v9/Cased/*/fixedPart, /V9/Below/**');
+    if (cased.entries.length !== 4) fail(label + ': entries with upper-case letters are accepted, also two that differ only in case: ' + JSON.stringify(cased));
+    if (describeRepeatablePaths(cased) !== 'BACKEND_REPEATABLE_READS: entries accepted: 4') fail(label + ': the line counts every entry: ' + describeRepeatablePaths(cased));
+    expect(cased, 'GET', CASED, true, 'an entry with upper-case letters, as it is written');
+    expect(cased, 'HEAD', CASED + '?x=1', true, 'an entry with upper-case letters, as it is written');
+    expect(cased, 'GET', '/v9/made-up/camelcase', true, 'the entry in lower case is an entry of its own');
+    expect(cased, 'GET', '/v9/Made-Up/camelcase', false, 'another spelling of the last segment');
+    expect(cased, 'GET', '/v9/made-up/camelCase', false, 'another spelling of a middle segment');
+    expect(cased, 'GET', '/V9/MADE-UP/CAMELCASE', false, 'all in upper case');
+    expect(cased, 'GET', '/V9/Made-Up/camelCase', false, 'another spelling of the first segment');
+    expect(cased, 'GET', '/v9/Cased/anyThing/fixedPart', true, '* between fixed segments with upper-case letters');
+    expect(cased, 'GET', '/v9/Cased/anyThing/fixedpart', false, 'a fixed segment after * in another spelling');
+    expect(cased, 'GET', '/V9/Below/a/B', true, '/** below fixed segments with upper-case letters');
+    expect(cased, 'GET', '/v9/below/a/B', false, '/** below fixed segments in another spelling');
+    const onlyCased = parseRepeatablePaths(CASED);
+    expect(onlyCased, 'GET', CASED, true, 'the one entry');
+    expect(onlyCased, 'GET', CASED.toLowerCase(), false, 'lower case of an entry with upper-case letters');
+    expect(onlyCased, 'GET', CASED.toUpperCase(), false, 'upper case of an entry with upper-case letters');
+
     // Nothing of the value but the entry itself.
     try {
-      parseRepeatablePaths('/first/kept, /Second, /third/kept');
+      parseRepeatablePaths('/first/kept, /Second?, /third/kept');
       fail(label + ': a malformed entry must be refused');
     } catch (err) {
       if (/first|third|kept/.test(err.message)) fail(label + ': the message must name the malformed entry only: ' + err.message);
@@ -1770,8 +1793,21 @@ support.loadFrontApi().then(async (s)=>{
     }
     if (!set.stdout.includes('ENTRIES=3\n')) fail(label + ': with the value its entries are listed');
 
+    // Upper-case letters in an entry, and two entries that differ only in
+    // case: accepted and counted.
+    const mixed = boot('/first/kept, /First/Kept, /v9/Made-Up/camelCase');
+    if (mixed.status !== 0) fail(label + ': must start with upper-case letters in an entry: ' + (mixed.stderr || mixed.status));
+    if (JSON.stringify(lineOf(mixed)) !== JSON.stringify(['BACKEND_REPEATABLE_READS: entries accepted: 3'])) {
+      fail(label + ': entries with upper-case letters are counted: ' + JSON.stringify(lineOf(mixed)));
+    }
+    // Ten entries, as a deployment checks them.
+    const ten = boot(Array.from({ length: 10 }, (unused, index) => '/v9/made-up/entry' + index).join(','));
+    if (JSON.stringify(lineOf(ten)) !== JSON.stringify(['BACKEND_REPEATABLE_READS: entries accepted: 10'])) {
+      fail(label + ': the line for ten entries: ' + JSON.stringify(lineOf(ten)));
+    }
+
     for (const [value, message] of [
-      ['/first/kept, /Second, /third/kept', 'BACKEND_REPEATABLE_READS: entry 2 "/Second" is not written in lower case\n'],
+      ['/first/kept, /Second;, /third/kept', 'BACKEND_REPEATABLE_READS: entry 2 "/Second;" has a segment that is not *, ** at the end, or of A-Z a-z 0-9 . _ ~ -\n'],
       ['/first/kept, !/first/kept/not, /third/kept', 'BACKEND_REPEATABLE_READS: entry 2 "!/first/kept/not" is an exception, which this list does not have\n'],
       ['/first/kept,,/third/kept', 'BACKEND_REPEATABLE_READS: entry 2 "" is empty\n'],
       ['/first/kept,', 'BACKEND_REPEATABLE_READS: entry 2 "" is empty\n'],
@@ -1910,6 +1946,75 @@ support.loadFrontApi().then(async (s)=>{
       assertNoneWaiting(label);
     }
     await close(breaking);
+  });
+
+  // An entry with an upper-case letter, written as the clients send the path:
+  // that path is on the list and is sent again after its connection was made
+  // and closed. The same path in another spelling is not on the list and
+  // reaches the backend exactly once.
+  add('an entry with an upper-case letter: the path as written is sent again, another spelling is not', async () => {
+    const CASED = '/v9/Made-Up/camelCase';
+    const listed = config.repeatablePaths;
+    config.repeatablePaths = repeatable.parseRepeatablePaths(CASED);
+    let requests = 0;
+    let closed = 0;
+    const back = http.createServer((req, res) => {
+      requests += 1;
+      if (requests <= closed) {
+        req.socket.destroy();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json', 'x-backend': 'again' });
+      res.end(req.method === 'HEAD' ? undefined : '{"again":true}');
+    });
+    await listen(back, backendPort);
+    try {
+      for (const [method, path] of [
+        ['GET', CASED],
+        ['HEAD', CASED],
+        ['GET', CASED + '?x=1'],
+      ]) {
+        const label = method + ' ' + path + ', listed with its upper-case letters, closed once before an answer byte';
+        clearErrors();
+        attemptTimes.length = 0;
+        requests = 0;
+        closed = 1;
+        onRetryTimer = retryAtOnce;
+        const got = await sendTo(port, path, method);
+        onRetryTimer = waitForReal;
+        if (got.status !== 200 || got.headers['x-backend'] !== 'again') fail(label + ': must be answered by the second attempt, status ' + got.status);
+        assertAttempts(attemptTimes, 2, label);
+        if (requests !== 2) fail(label + ': the backend must get it twice, got ' + requests);
+        if (errorLines.length !== 0) fail(label + ': must not log an error: ' + JSON.stringify(errorLines));
+        const record = await takeRecord(label);
+        if (record.row !== '200 WAITED /*') fail(label + ': it waited, its record names ' + record.row);
+        assertNoneWaiting(label);
+        backendAgent.destroy();
+      }
+      for (const path of ['/v9/made-up/camelcase', '/v9/Made-Up/camelcase', '/v9/made-up/camelCase', '/V9/MADE-UP/CAMELCASE']) {
+        const label = 'GET ' + path + ', another spelling of the entry, closed before an answer byte';
+        clearErrors();
+        attemptTimes.length = 0;
+        requests = 0;
+        closed = 1;
+        onRetryTimer = failOnRetry(label);
+        const got = await sendTo(port, path, 'GET');
+        onRetryTimer = waitForReal;
+        assertUnavailable(got, label);
+        assertAttempts(attemptTimes, 1, label);
+        if (requests !== 1) fail(label + ': the backend must get it exactly once, got ' + requests);
+        assertOneErrorLine(label, /^proxy error GET \/[vV]9\/[A-Za-z-]+ reused=false retry=false after=0ms not-repeated (socket hang up|read ECONNRESET)$/);
+        const record = await takeRecord(label);
+        if (record.row !== '503 ANY /*') fail(label + ': its record names ' + record.row);
+        assertNoneWaiting(label);
+        backendAgent.destroy();
+      }
+    } finally {
+      onRetryTimer = waitForReal;
+      config.repeatablePaths = listed;
+      await close(back);
+      backendAgent.destroy();
+    }
   });
 
   // While the connect itself fails no connection was made and the backend got

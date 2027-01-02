@@ -116,8 +116,8 @@ attempt was made:
   what may be repeated, so a path that was forgotten and a path that is new are never repeated. The list decides for
   a GET and a HEAD; a HEAD counts as the GET of its path.
 - **An OPTIONS without a body has a rule of its own:** it is not on the list and is sent again like a listed read,
-  whatever its path and whatever the list holds, also while the value is missing. An OPTIONS with a body is a
-  request with a body and is never sent again.
+  on every path and whatever the list holds, also while the value is missing: the backend's answer to a preflight is
+  known to write nothing. An OPTIONS with a body is a request with a body and is never sent again.
 - **An unlisted GET or HEAD is never sent a second time once its connection was made, also not on a kept connection.**
   Every read takes a kept connection to the backend when there is one, listed or not; none opens a connection of its
   own. A kept connection that the backend closed while it was idle fails the next request on it before any answer,
@@ -170,8 +170,9 @@ The list is deployment configuration, not code: this repository names no route o
 
 - The name is `BACKEND_REPEATABLE_READS`, exactly; there is no second name and no older name that is still read.
 - Entries are separated by commas; white space and line breaks around an entry are ignored (accepted).
-- An entry is a path that starts with `/`, written in lower case, of segments made of `a`–`z`, `0`–`9`, `.`, `_`, `~`
-  and `-`.
+- An entry is a path that starts with `/`, **written exactly as the clients send it**, of segments made of `A`–`Z`,
+  `a`–`z`, `0`–`9`, `.`, `_`, `~` and `-`. Upper-case letters are allowed, and upper and lower case are different:
+  two entries that differ only in case are two entries, both accepted.
 - A segment `*` stands for exactly one segment.
 - `/**` as the last segment stands for one or more segments below (`/x/one/**` is `/x/one/a` and `/x/one/a/b`, not
   `/x/one`).
@@ -179,19 +180,20 @@ The list is deployment configuration, not code: this repository names no route o
 - Not allowed either: a query, `?`, `#`, `%`, an empty segment (so no `//` and no slash at the end), a `.` or `..`
   segment, `**` anywhere but at the end, a space inside an entry.
 - Each of these ends the start: an empty entry (two commas in a row, or a comma at the start), a comma at the end,
-  an upper-case letter, the same entry twice.
+  the same entry twice (letter for letter).
 - Two different entries that cover the same path are both accepted.
 - The value lists paths only, never a method: a listed path is repeated for GET and HEAD. An OPTIONS without a body needs no
   entry: it is sent again like a listed read.
 
-Example: `BACKEND_REPEATABLE_READS=/x/one/*/two, /x/three/**`.
+Example: `BACKEND_REPEATABLE_READS=/x/one/*/two, /x/three/**, /x/camelCase`.
 
 The list allows something, so only a request whose path is plainly a listed one is on it. The path is compared as
 this process forwards it (after the check of the request target, which decodes an escaped letter, digit, `.`, `_`, `~`
 or `-` and refuses a dot segment), without its query string, and then exactly:
 
 - A fixed segment of an entry must be the segment of the request letter for letter. **Upper and lower case are
-  different:** entries are written in lower case, so `/X/One/a/two` is not on the list of the example.
+  different** and nothing is folded: `/x/camelCase` is on the list of the example, `/x/camelcase`, `/X/camelCase` and
+  `/X/One/a/two` are not.
 - A segment that stands for `*` or lies below `/**` may hold letters in upper or lower case, digits, `.`, `_`, `~` and
   `-`, and nothing else.
 - A slash at the end, a repeated slash, a percent escape that is left, and any other character put a path off the

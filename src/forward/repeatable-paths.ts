@@ -11,8 +11,10 @@
 //
 // - entries separated by commas; white space and line breaks around an entry
 //   are ignored;
-// - an entry is a path that starts with `/`, written in lower case, of the
-//   segments `a-z`, `0-9`, `.`, `_`, `~` and `-`;
+// - an entry is a path that starts with `/`, written exactly as the clients
+//   send it, of segments of `A-Z`, `a-z`, `0-9`, `.`, `_`, `~` and `-`; upper
+//   and lower case are different, and two entries that differ only in case are
+//   two entries;
 // - a segment `*` stands for exactly one segment;
 // - `/**` as the last segment stands for one or more segments below;
 // - no exception: an entry that starts with `!` is malformed;
@@ -23,8 +25,9 @@
 // A malformed entry ends the start. While the value is missing or empty the
 // list is empty: no GET or HEAD is sent again once its connection was made. The list
 // allows a GET and a HEAD (LISTABLE_METHODS). An OPTIONS without a body is not
-// on it: it is sent again like a listed read, whatever the list holds
-// (SENT_LIKE_LISTED_METHODS).
+// on it: it is sent again like a listed read on every path, whatever the list
+// holds (SENT_LIKE_LISTED_METHODS); the backend's answer to a preflight is
+// known to write nothing.
 //
 // A request is compared as it was sent, and only a path that is plainly the
 // listed one is on the list: the list allows something, so a spelling that
@@ -36,9 +39,9 @@ export interface RepeatablePaths {
   entries: string[][];
 }
 
-const SEGMENT = /^[a-z0-9._~-]+$/;
-// What a segment of a request may hold to stand for `*` or below `/**`.
-const SENT_SEGMENT = /^[A-Za-z0-9._~-]+$/;
+// What a fixed segment of an entry may hold, and what a segment of a request
+// may hold to be compared with one or to stand for `*` or below `/**`.
+const SEGMENT = /^[A-Za-z0-9._~-]+$/;
 // The methods whose path the list can allow. This is the one place that says
 // so.
 export const LISTABLE_METHODS = ['GET', 'HEAD'];
@@ -57,10 +60,9 @@ function problemOf(entry: string): string | null {
   const segments = entry.slice(1).split('/');
   if (segments.includes('')) return 'has an empty segment';
   if (segments.some((segment) => segment === '.' || segment === '..')) return 'has a dot segment';
-  if (/[A-Z]/.test(entry)) return 'is not written in lower case';
   if (segments.slice(0, -1).includes('**')) return 'has ** before its last segment';
   if (segments.some((segment) => segment !== '*' && segment !== '**' && !SEGMENT.test(segment))) {
-    return 'has a segment that is not *, ** at the end, or of a-z 0-9 . _ ~ -';
+    return 'has a segment that is not *, ** at the end, or of A-Z a-z 0-9 . _ ~ -';
   }
   return null;
 }
@@ -99,14 +101,15 @@ function sentSegments(target: string): string[] | null {
   const path = target.split(/[?#]/)[0];
   if (!path.startsWith('/')) return null;
   const segments = path.slice(1).split('/');
-  const isPlain = segments.every((segment) => SENT_SEGMENT.test(segment) && segment !== '.' && segment !== '..');
+  const isPlain = segments.every((segment) => SEGMENT.test(segment) && segment !== '.' && segment !== '..');
   return isPlain ? segments : null;
 }
 
 // A fixed segment of an entry must be the segment of the request, letter for
-// letter. Entries are written in lower case, so a request with an upper-case
-// letter in such a segment is not on the list. `*` and what is below `/**`
-// stand for any plain segment, in upper or lower case.
+// letter: an entry is written as the clients send the path, with its
+// upper-case letters, and a request in another spelling is not on the list.
+// Nothing is folded. `*` and what is below `/**` stand for any plain segment,
+// in upper or lower case.
 function matchesEntry(entry: string[], segments: string[]): boolean {
   const isBelow = entry[entry.length - 1] === '**';
   const fixed = isBelow ? entry.slice(0, -1) : entry;

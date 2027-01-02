@@ -228,6 +228,10 @@ grep -Fq "if (raw === undefined || raw.trim() === '') return list;" "$repeatable
 grep -Fq "if (entry.startsWith('!')) return 'is an exception, which this list does not have';" "$repeatable_ts" || fail "proxy_cancel_retry: the list has no exception, an entry with ! is malformed"
 grep -Fq 'if (segments === null) return false;' "$repeatable_ts" || fail "proxy_cancel_retry: a path that is not plainly a listed one is not on the list"
 grep -Fq "fixed.every((part, index) => part === '*' || part === segments[index]);" "$repeatable_ts" || fail "proxy_cancel_retry: a fixed segment of an entry is compared exactly, also in upper and lower case"
+grep -Fxq 'const SEGMENT = /^[A-Za-z0-9._~-]+$/;' "$repeatable_ts" || fail "proxy_cancel_retry: an entry is written as the clients send the path, upper-case letters included"
+if grep -Fq 'lower case' "$repeatable_ts" && grep -Eq "return '[^']*lower case" "$repeatable_ts"; then
+  fail "proxy_cancel_retry: an upper-case letter in an entry is no fault"
+fi
 if grep -Eq 'toLowerCase|toUpperCase|decodeURI|unescape|normalize' "$repeatable_ts"; then
   fail "proxy_cancel_retry: the list compares a path as it was sent: nothing is folded or decoded"
 fi
@@ -252,6 +256,7 @@ for pinned in \
   "'the start reads and checks the list'" \
   "'a listed read is sent again after its connection was made and closed'" \
   "'an unlisted read is not sent again once its connection was made'" \
+  "'an entry with an upper-case letter: the path as written is sent again, another spelling is not'" \
   "'an unlisted read is asked again while its connect fails'" \
   "'a kept connection closed while idle: only a listed read is sent once more'" \
   "'without the list no read is sent again once its connection was made'" \
