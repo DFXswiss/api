@@ -29,7 +29,7 @@ const PUBLIC_REPOS = new Set([
   'DFXswiss/dfx-wallet',
   'RealUnitCH/app',
 ]);
-const METHODS = new Set(['GET', 'POST']);
+const METHODS = new Set(['GET', 'POST', 'OPTIONS']);
 
 // A pointer names a file in a listed public repository: repo + path on the
 // repository's default branch, repo + branch + path on a branch of that
@@ -115,6 +115,10 @@ for (const row of catalog.routes) {
 
   if (row.method === 'POST') {
     if (row.match !== 'exact' || !POST_PATHS.includes(row.path)) fail('POST row is not an answered POST path: ' + row.path);
+  } else if (row.method === 'OPTIONS') {
+    // The preflight of a listed GET is answered for the prefixes only, never
+    // for an exact path (src/listed-route/preflight.ts).
+    if (row.match !== 'prefix' || !CACHE_PREFIXES.includes(row.path)) fail('OPTIONS row is not the preflight of a listed prefix: ' + row.path);
   } else if (!isServedPath(row.path)) fail('catalog path is not served: ' + row.path);
   if (row.match === 'prefix' && !isServedPath(row.path + '/x')) {
     fail('catalog prefix subpath is not served: ' + row.path + '/x');
@@ -145,10 +149,15 @@ for (const p of CACHE_PREFIXES) {
   const row = rowFor('GET', p, 'prefix');
   if (!row) fail('CACHE_PREFIX missing as prefix row: ' + p);
   if (!catalogCovers('GET', p + '/x')) fail('CACHE_PREFIX subpath must be catalogued as served: ' + p + '/x');
+  if (!rowFor('OPTIONS', p, 'prefix')) fail('the preflight of a CACHE_PREFIX is answered here and missing as OPTIONS prefix row: ' + p);
+}
+for (const p of EXACT_GET_PATHS) {
+  if (catalogCovers('OPTIONS', p)) fail('the OPTIONS of an exact path is forwarded and must not be in the catalog: ' + p);
 }
 
 const expectedKeys = new Set();
 for (const p of CACHE_PREFIXES) expectedKeys.add('GET ' + p);
+for (const p of CACHE_PREFIXES) expectedKeys.add('OPTIONS ' + p);
 for (const p of ['/', '/version']) expectedKeys.add('GET ' + p);
 for (const p of POST_PATHS) {
   expectedKeys.add('POST ' + p);

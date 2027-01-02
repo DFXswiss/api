@@ -1,6 +1,6 @@
 {
   "title": "Offered routes: usage and frontend E2E",
-  "rules": "Every path this process answers itself has a row. Exact rows list only their names and aliases; prefix rows cover the prefix itself and the nested paths this process can fill (known from a successfully loaded swagger snapshot, plus /v1/statistic/status); a nested path it cannot fill is otherwise forwarded to the upstream HTTP backend. A request without a non-empty Authorization and without a query string on a listed GET/HEAD path is answered locally (an empty or whitespace-only Authorization counts as absent); a miss is 503 not served, never forwarded. A request with a non-empty Authorization or a query string is not listed and goes to the upstream HTTP backend. usedIn is a public consumer repo+file, or unidentified:true with a note when no public call site is named. e2e is a frontend-inclusive E2E in a public repo, or unidentified:true when none is named. A pointer is repo+path on the repo's default branch, repo+branch+path on a branch of that repo, or repo+pullRequest+path at the head of that pull request (its head branch may live in a fork); branch and pullRequest exclude each other. liveTest is the live test that checks the use of the endpoint around the clock, with the time since when it has been green on DEV and PRD, or a gap; the rule and the form: CONTRIBUTING.md#live-test-before-an-endpoint-moves-here. This repo's CI checks fields only and does not run foreign suites. Private repositories are not named. Backend routes this process does not serve are not listed.",
+  "rules": "Every path this process answers itself has a row. Exact rows list only their names and aliases; prefix rows cover the prefix itself and the nested paths this process can fill (known from a successfully loaded swagger snapshot, plus /v1/statistic/status); a nested path it cannot fill is otherwise forwarded to the upstream HTTP backend. A request without a non-empty Authorization and without a query string on a listed GET/HEAD path is answered locally (an empty or whitespace-only Authorization counts as absent); a miss is 503 not served, never forwarded. A request with a non-empty Authorization or a query string is not listed and goes to the upstream HTTP backend. An OPTIONS row is the CORS preflight of the GET row of the same prefix: an OPTIONS with Access-Control-Request-Method: GET and without a query string, on the prefix itself or on a nested path this process can fill, is answered locally with 204 and the CORS headers of the upstream HTTP backend, whatever its Authorization; every other OPTIONS goes to the upstream HTTP backend. usedIn is a public consumer repo+file, or unidentified:true with a note when no public call site is named. e2e is a frontend-inclusive E2E in a public repo, or unidentified:true when none is named. A pointer is repo+path on the repo's default branch, repo+branch+path on a branch of that repo, or repo+pullRequest+path at the head of that pull request (its head branch may live in a fork); branch and pullRequest exclude each other. liveTest is the live test that checks the use of the endpoint around the clock, with the time since when it has been green on DEV and PRD, or a gap; the rule and the form: CONTRIBUTING.md#live-test-before-an-endpoint-moves-here. This repo's CI checks fields only and does not run foreign suites. Private repositories are not named. Backend routes this process does not serve are not listed.",
   "routes": [
     {
       "method": "GET",
@@ -264,6 +264,180 @@
       "liveTest": {
         "gap": true,
         "note": "No shared test of DFXswiss/app requests it, on DEV or on PRD."
+      }
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/v1/asset",
+      "match": "prefix",
+      "usedIn": [
+        {
+          "repo": "DFXswiss/packages",
+          "path": "packages/react/src/hooks/asset.hook.ts",
+          "note": "The GET of this hook carries Authorization and Content-Type, so a browser sends this preflight before it, with or without a session. Answered locally with 204 and the CORS headers of the upstream HTTP backend; the GET that follows is judged by the row GET /v1/asset."
+        }
+      ],
+      "e2e": [
+        {
+          "unidentified": true,
+          "note": "No frontend E2E named that asserts the answer to the preflight of GET /v1/asset. This process's own tests cover it (test/preflight.test.js, test/routing-matrix.test.js)."
+        }
+      ],
+      "liveTest": {
+        "repo": "DFXswiss/app",
+        "note": "Not merged yet: the shared test of DFXswiss/app that sends the preflight of GET /v1/asset as a browser sends it. Its file (path), its title (test) and the time since when it has been green on DEV (greenSince.dev) are entered with the proof, after 24 green hours; until then this row fails the check."
+      }
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/v1/fiat",
+      "match": "prefix",
+      "usedIn": [
+        {
+          "repo": "DFXswiss/packages",
+          "path": "packages/react/src/hooks/fiat.hook.ts",
+          "note": "The GET of this hook carries Authorization and Content-Type, so a browser sends this preflight before it, with or without a session. Answered locally with 204 and the CORS headers of the upstream HTTP backend; the GET that follows is judged by the row GET /v1/fiat."
+        }
+      ],
+      "e2e": [
+        {
+          "unidentified": true,
+          "note": "No frontend E2E named that asserts the answer to the preflight of GET /v1/fiat. This process's own tests cover it (test/preflight.test.js, test/routing-matrix.test.js)."
+        }
+      ],
+      "liveTest": {
+        "repo": "DFXswiss/app",
+        "note": "Not merged yet: the shared test of DFXswiss/app that sends the preflight of GET /v1/fiat as a browser sends it. Its file (path), its title (test) and the time since when it has been green on DEV (greenSince.dev) are entered with the proof, after 24 green hours; until then this row fails the check."
+      }
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/v1/country",
+      "match": "prefix",
+      "usedIn": [
+        {
+          "repo": "DFXswiss/packages",
+          "path": "packages/react/src/hooks/country.hook.ts",
+          "note": "The GET of this hook carries Authorization and Content-Type, so a browser sends this preflight before it, with or without a session. Answered locally with 204 and the CORS headers of the upstream HTTP backend; the GET that follows is judged by the row GET /v1/country."
+        }
+      ],
+      "e2e": [
+        {
+          "unidentified": true,
+          "note": "No frontend E2E named that asserts the answer to the preflight of GET /v1/country. This process's own tests cover it (test/preflight.test.js, test/routing-matrix.test.js)."
+        }
+      ],
+      "liveTest": {
+        "repo": "DFXswiss/app",
+        "note": "Not merged yet: the shared test of DFXswiss/app that sends the preflight of GET /v1/country as a browser sends it. Its file (path), its title (test) and the time since when it has been green on DEV (greenSince.dev) are entered with the proof, after 24 green hours; until then this row fails the check."
+      }
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/v1/language",
+      "match": "prefix",
+      "usedIn": [
+        {
+          "repo": "DFXswiss/packages",
+          "path": "packages/react/src/hooks/language.hook.ts",
+          "note": "The GET of this hook carries Authorization and Content-Type, so a browser sends this preflight before it, with or without a session. Answered locally with 204 and the CORS headers of the upstream HTTP backend; the GET that follows is judged by the row GET /v1/language."
+        }
+      ],
+      "e2e": [
+        {
+          "unidentified": true,
+          "note": "No frontend E2E named that asserts the answer to the preflight of GET /v1/language. This process's own tests cover it (test/preflight.test.js, test/routing-matrix.test.js)."
+        }
+      ],
+      "liveTest": {
+        "repo": "DFXswiss/app",
+        "note": "Not merged yet: the shared test of DFXswiss/app that sends the preflight of GET /v1/language as a browser sends it. Its file (path), its title (test) and the time since when it has been green on DEV (greenSince.dev) are entered with the proof, after 24 green hours; until then this row fails the check."
+      }
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/v1/statistic",
+      "match": "prefix",
+      "usedIn": [
+        {
+          "unidentified": true,
+          "note": "The preflight a browser sends before a GET of /v1/statistic that carries Authorization or Content-Type. No named call site in DFXswiss/packages or DFXswiss/app."
+        }
+      ],
+      "e2e": [
+        {
+          "unidentified": true,
+          "note": "No frontend E2E named that asserts the answer to the preflight of GET /v1/statistic. This process's own tests cover it (test/preflight.test.js, test/routing-matrix.test.js)."
+        }
+      ],
+      "liveTest": {
+        "repo": "DFXswiss/app",
+        "note": "Not merged yet: the shared test of DFXswiss/app that sends the preflight of GET /v1/statistic as a browser sends it. Its file (path), its title (test) and the time since when it has been green on DEV (greenSince.dev) are entered with the proof, after 24 green hours; until then this row fails the check."
+      }
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/v1/coin",
+      "match": "prefix",
+      "usedIn": [
+        {
+          "unidentified": true,
+          "note": "The preflight a browser sends before a GET of /v1/coin that carries Authorization or Content-Type. No named call site in DFXswiss/packages or DFXswiss/app."
+        }
+      ],
+      "e2e": [
+        {
+          "unidentified": true,
+          "note": "No frontend E2E named that asserts the answer to the preflight of GET /v1/coin. This process's own tests cover it (test/preflight.test.js, test/routing-matrix.test.js)."
+        }
+      ],
+      "liveTest": {
+        "repo": "DFXswiss/app",
+        "note": "Not merged yet: the shared test of DFXswiss/app that sends the preflight of GET /v1/coin as a browser sends it. Its file (path), its title (test) and the time since when it has been green on DEV (greenSince.dev) are entered with the proof, after 24 green hours; until then this row fails the check."
+      }
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/v1/setting",
+      "match": "prefix",
+      "usedIn": [
+        {
+          "repo": "DFXswiss/packages",
+          "path": "packages/react/src/hooks/settings.hook.ts",
+          "note": "The GET of this hook carries Authorization and Content-Type, so a browser sends this preflight before it, with or without a session. Answered locally with 204 and the CORS headers of the upstream HTTP backend; the GET that follows is judged by the row GET /v1/setting."
+        }
+      ],
+      "e2e": [
+        {
+          "unidentified": true,
+          "note": "No frontend E2E named that asserts the answer to the preflight of GET /v1/setting. This process's own tests cover it (test/preflight.test.js, test/routing-matrix.test.js)."
+        }
+      ],
+      "liveTest": {
+        "repo": "DFXswiss/app",
+        "note": "Not merged yet: the shared test of DFXswiss/app that sends the preflight of GET /v1/setting as a browser sends it. Its file (path), its title (test) and the time since when it has been green on DEV (greenSince.dev) are entered with the proof, after 24 green hours; until then this row fails the check."
+      }
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/v1/bank",
+      "match": "prefix",
+      "usedIn": [
+        {
+          "repo": "DFXswiss/packages",
+          "path": "packages/react/src/hooks/bank.hook.ts",
+          "note": "The GET of this hook carries Authorization and Content-Type, so a browser sends this preflight before it, with or without a session. Answered locally with 204 and the CORS headers of the upstream HTTP backend; the GET that follows is judged by the row GET /v1/bank."
+        }
+      ],
+      "e2e": [
+        {
+          "unidentified": true,
+          "note": "No frontend E2E named that asserts the answer to the preflight of GET /v1/bank. This process's own tests cover it (test/preflight.test.js, test/routing-matrix.test.js)."
+        }
+      ],
+      "liveTest": {
+        "repo": "DFXswiss/app",
+        "note": "Not merged yet: the shared test of DFXswiss/app that sends the preflight of GET /v1/bank as a browser sends it. Its file (path), its title (test) and the time since when it has been green on DEV (greenSince.dev) are entered with the proof, after 24 green hours; until then this row fails the check."
       }
     },
     {
