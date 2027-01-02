@@ -252,7 +252,7 @@ export class BackendForwardService {
         if (isAskedAgain && isConnectionFailure(err) && remainingMs > 0 && !isLastAttempt && canWait()) {
           const waitMs = Math.min(retryDelayMs(attempt), remainingMs);
           isLastAttempt = waitMs === remainingMs;
-          retryTimer = setTimeout(() => sendAgain(false), waitMs);
+          retryTimer = setTimeout(() => sendAgain(isOwnConnection), waitMs);
           retryTimer.unref();
           attempt += 1;
           isRetry = true;
@@ -270,7 +270,7 @@ export class BackendForwardService {
     };
     const sendAgain = (isNewSocket: boolean): void => {
       try {
-        forward(isNewSocket || isOwnConnection).end();
+        forward(isNewSocket).end();
       } catch (err) {
         failed(err);
       }

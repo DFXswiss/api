@@ -137,7 +137,7 @@ grep -Fq 'const isRunOnce = isNotRepeated(this.config.noRepeatPaths, req.method,
 grep -Fq 'const isHeldBack = isRunOnce && isConnected;' "$forward_ts" || fail "proxy_cancel_retry: a request that must not run twice is held back only once its connection was made"
 grep -Fq 'const isOwnConnection = isRunOnce && isRetryable;' "$forward_ts" || fail "proxy_cancel_retry: a bodyless read that must not run twice takes a connection of its own"
 grep -Fq 'first = forward(isOwnConnection);' "$forward_ts" || fail "proxy_cancel_retry: the first attempt of a read that must not run twice must not take a kept connection"
-grep -Fq 'forward(isNewSocket || isOwnConnection).end();' "$forward_ts" || fail "proxy_cancel_retry: no later attempt of a read that must not run twice may take a kept connection"
+grep -Fq 'retryTimer = setTimeout(() => sendAgain(isOwnConnection), waitMs);' "$forward_ts" || fail "proxy_cancel_retry: no later attempt of a read that must not run twice may take a kept connection"
 grep -Fq 'isConnected = !socket.connecting;' "$forward_ts" || fail "proxy_cancel_retry: a kept connection that is used again counts as made"
 awk '/^        socket.once\(.connect., \(\) => \{$/ { inside = 1; next } inside && /^        \}\);$/ { exit } inside && /^          isConnected = true;$/ { found = 1 } END { exit !found }' "$forward_ts" || fail "proxy_cancel_retry: a new connection counts as made from the connect event of its socket"
 grep -Fxq "export const NO_REPEAT_PATHS_ENV = 'BACKEND_NO_REPEAT_PATHS';" "$no_repeat_ts" || fail "proxy_cancel_retry: the list is the one environment value BACKEND_NO_REPEAT_PATHS"
