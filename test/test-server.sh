@@ -135,6 +135,9 @@ no_repeat_ts="$src/forward/no-repeat-paths.ts"
 [ -f "$no_repeat_ts" ] || fail "proxy_cancel_retry: missing $no_repeat_ts"
 grep -Fq 'const isRunOnce = isNotRepeated(this.config.noRepeatPaths, req.method, opts.path);' "$forward_ts" || fail "proxy_cancel_retry: the forward must ask the list with the method and the target it sends"
 grep -Fq 'const isHeldBack = isRunOnce && isConnected;' "$forward_ts" || fail "proxy_cancel_retry: a request that must not run twice is held back only once its connection was made"
+grep -Fq 'const isOwnConnection = isRunOnce && isRetryable;' "$forward_ts" || fail "proxy_cancel_retry: a bodyless read that must not run twice takes a connection of its own"
+grep -Fq 'first = forward(isOwnConnection);' "$forward_ts" || fail "proxy_cancel_retry: the first attempt of a read that must not run twice must not take a kept connection"
+grep -Fq 'forward(isNewSocket || isOwnConnection).end();' "$forward_ts" || fail "proxy_cancel_retry: no later attempt of a read that must not run twice may take a kept connection"
 grep -Fq 'isConnected = !socket.connecting;' "$forward_ts" || fail "proxy_cancel_retry: a kept connection that is used again counts as made"
 awk '/^        socket.once\(.connect., \(\) => \{$/ { inside = 1; next } inside && /^        \}\);$/ { exit } inside && /^          isConnected = true;$/ { found = 1 } END { exit !found }' "$forward_ts" || fail "proxy_cancel_retry: a new connection counts as made from the connect event of its socket"
 grep -Fxq "export const NO_REPEAT_PATHS_ENV = 'BACKEND_NO_REPEAT_PATHS';" "$no_repeat_ts" || fail "proxy_cancel_retry: the list is the one environment value BACKEND_NO_REPEAT_PATHS"
@@ -170,7 +173,7 @@ for pinned in \
   "'the start reads and checks the list'" \
   "'a request that must not run twice is sent once: connection made and closed'" \
   "'a request that must not run twice is asked again while its connect fails'" \
-  "'a request that must not run twice is not sent again over a reused connection'" \
+  "'a request that must not run twice takes a connection of its own, never a kept one'" \
   "'without the list no read is sent again once its connection was made'" \
   "'outage window: a request that arrives during an outage waits only for what is left'" \
   "'outage window: a request that arrives after the window gets the 503 after one attempt'" \

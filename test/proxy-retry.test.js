@@ -11,7 +11,8 @@
 // connection since the backend last answered anything, not from the arrival of
 // each request. A read of the list BACKEND_NO_REPEAT_PATHS is never sent a
 // second time once its connection was made, and without the list no GET or
-// HEAD is. Every path a case asks for is made up.
+// HEAD is. Such a read takes a connection of its own, never a kept one. Every
+// path a case asks for is made up.
 // Runs against the compiled application in dist/ (npm run build). Only local
 // sockets are used.
 //
@@ -413,6 +414,44 @@ async function main() {
     await close(back);
     http.globalAgent.destroy();
     if (got.status !== status) fail(label + ': the backend answers with ' + status + ', got ' + got.status);
+  }
+
+  // A backend whose kept connection is closed: it answers the first request of
+  // a connection and keeps it, and closes the connection at the next request on
+  // it, before any answer byte. `run` starts with one such kept connection in
+  // the pool of the forward; an OPTIONS is never listed, so it leaves one.
+  async function withClosedKeptConnection(label, run) {
+    const seen = { requests: 0, connections: () => stale.sockets.length };
+    const stale = rawBackend((c, index) => {
+      seen.requests += 1;
+      if (index > 0) c.destroy();
+      else c.write(KEPT_ANSWER);
+    });
+    await listen(stale, backendPort);
+    try {
+      const first = await send(port, 'OPTIONS');
+      if (first.status !== 200) fail(label + ': the request that leaves a kept connection, status ' + first.status);
+      await run(seen);
+    } finally {
+      await closeRaw(stale);
+    }
+  }
+
+  // A read that counts as listed is answered on a new connection, and the
+  // backend gets it exactly once.
+  async function assertOwnConnection(label, seen, path) {
+    clearErrors();
+    attemptTimes.length = 0;
+    const before = { requests: seen.requests, connections: seen.connections() };
+    onRetryTimer = failOnRetry(label);
+    const got = await sendTo(port, path, 'GET');
+    onRetryTimer = waitForReal;
+    if (got.status !== 200 || got.body !== '"ok"') fail(label + ': must be answered, status ' + got.status + ' ' + got.body);
+    assertAttempts(attemptTimes, 1, label);
+    if (seen.requests !== before.requests + 1) fail(label + ': the backend must get it exactly once, got ' + (seen.requests - before.requests));
+    if (seen.connections() !== before.connections + 1) fail(label + ': it must take a new connection, the backend saw ' + (seen.connections() - before.connections));
+    if (warnLines.length !== 0 || errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify([...warnLines, ...errorLines]));
+    assertNoneWaiting(label);
   }
 
   // Runs a case with the default window of the deployment.
@@ -1497,37 +1536,38 @@ support.loadFrontApi().then(async (s)=>{
     assertNoneWaiting(label);
   });
 
-  // A kept connection that is used again was made before: a listed read that
-  // fails on it is not sent again at once on a new connection either.
-  add('a request that must not run twice is not sent again over a reused connection', async () => {
-    const label = 'listed path on a reused connection';
-    let requests = 0;
-    const stale = rawBackend((c, index) => {
-      requests += 1;
-      if (index > 0) c.destroy();
-      else c.write(KEPT_ANSWER);
+  // A kept connection the backend closed while it was idle fails the next
+  // request on it, without any outage. A listed read could not be sent again
+  // after that, so it never goes out on a kept connection: it takes one of its
+  // own, is answered, and reaches the backend exactly once. Every other read
+  // still uses the kept connection and is sent again at once when it is closed.
+  add('a request that must not run twice takes a connection of its own, never a kept one', async () => {
+    await withClosedKeptConnection('with the list', async (seen) => {
+      await assertOwnConnection('a listed GET after the kept connection closed', seen, ONCE);
+      await assertOwnConnection('a second listed GET', seen, '/x/one/any/two');
+
+      const label = 'an unlisted GET after the kept connection closed';
+      clearErrors();
+      attemptTimes.length = 0;
+      const before = seen.requests;
+      onRetryTimer = failOnRetry(label);
+      const got = await send(port, 'GET');
+      onRetryTimer = waitForReal;
+      if (got.status !== 200 || got.body !== '"ok"') fail(label + ': status ' + got.status + ' ' + got.body);
+      // The kept connection, which is closed, and the new one sent at once.
+      assertAttempts(attemptTimes, 2, label);
+      if (seen.requests !== before + 2) fail(label + ': it must go out on the kept connection first, the backend got ' + (seen.requests - before));
+      if (warnLines.length !== 1 || !warnLines[0].includes('reused connection closed, sent again GET /v1/other')) {
+        fail(label + ': it must still use the kept connection and be sent again at once: ' + JSON.stringify(warnLines));
+      }
+      if (errorLines.length !== 0) fail(label + ': must not log: ' + JSON.stringify(errorLines));
     });
-    await listen(stale, backendPort);
-    let got = await sendTo(port, ONCE, 'GET');
-    if (got.status !== 200 || got.body !== '"ok"') fail(label + ': first answer ' + got.status);
-    clearErrors();
-    attemptTimes.length = 0;
-    onRetryTimer = failOnRetry(label);
-    got = await sendTo(port, ONCE, 'GET');
-    onRetryTimer = waitForReal;
-    await closeRaw(stale);
-    assertUnavailable(got, label);
-    assertAttempts(attemptTimes, 1, label);
-    if (requests !== 2) fail(label + ': the backend must get no further request, got ' + requests);
-    if (warnLines.length !== 0) fail(label + ': must not be sent again: ' + JSON.stringify(warnLines));
-    assertOneErrorLine(label, /^proxy error GET \/v9\/made-up reused=true retry=false after=0ms not-repeated /);
-    assertNoneWaiting(label);
   });
 
   // Without the list the safe side holds: no GET and no HEAD is sent again once
-  // its connection was made, neither in the window nor at once after a kept
-  // connection closed. A failed connect is still asked again, and so is an
-  // OPTIONS.
+  // its connection was made. A failed connect is still asked again, and so is
+  // an OPTIONS. Every GET takes a connection of its own then, so a kept
+  // connection the backend closed fails none.
   add('without the list no read is sent again once its connection was made', async () => {
     const listed = config.noRepeatPaths;
     config.noRepeatPaths = noRepeat.parseNoRepeatPaths(undefined);
@@ -1565,26 +1605,12 @@ support.loadFrontApi().then(async (s)=>{
       if (through.waitedFor !== RETRY_WINDOW_MS) fail(label + ': a failed connect must be asked again to the end of the window, waited ' + through.waitedFor);
       assertOneRefusedLine(label);
 
-      label = 'GET without the list on a reused connection';
-      requests = 0;
-      const stale = rawBackend((c, index) => {
-        requests += 1;
-        if (index > 0) c.destroy();
-        else c.write(KEPT_ANSWER);
+      // Without the list every GET is listed, so every GET takes a connection
+      // of its own: a kept connection the backend closed fails none of them.
+      await withClosedKeptConnection('without the list', async (seen) => {
+        await assertOwnConnection('a GET without the list after the kept connection closed', seen, '/v1/other');
+        await assertOwnConnection('a second GET without the list', seen, '/v1/other');
       });
-      await listen(stale, backendPort);
-      let got = await send(port, 'GET');
-      if (got.status !== 200) fail(label + ': first answer ' + got.status);
-      clearErrors();
-      attemptTimes.length = 0;
-      onRetryTimer = failOnRetry(label);
-      got = await send(port, 'GET');
-      onRetryTimer = waitForReal;
-      await closeRaw(stale);
-      assertUnavailable(got, label);
-      assertAttempts(attemptTimes, 1, label);
-      if (requests !== 2) fail(label + ': the backend must get no further request, got ' + requests);
-      assertOneErrorLine(label, /^proxy error GET \/v1\/other reused=true retry=false after=0ms not-repeated /);
     } finally {
       config.noRepeatPaths = listed;
     }

@@ -108,9 +108,13 @@ with a body, an answer of the backend (also a 5xx) and an answer that began are 
 - The connect failed (no connection was made, the backend got nothing): every GET, HEAD and OPTIONS without a body is
   sent again.
 - The connection was made and closed without an answer byte: the request may have run. It is sent again too, except a
-  GET or HEAD of the list `BACKEND_NO_REPEAT_PATHS`, which gets the `503` at once and is never sent a second time,
-  neither in the window nor at once on a new connection after a kept one closed. Its `proxy error` line carries
-  `not-repeated`. An OPTIONS runs no handler and is never on the list; a HEAD counts as a GET.
+  GET or HEAD of the list `BACKEND_NO_REPEAT_PATHS`, which gets the `503` at once and is never sent a second time. Its
+  `proxy error` line carries `not-repeated`. An OPTIONS runs no handler and is never on the list; a HEAD counts as a
+  GET.
+- A listed GET or HEAD without a body takes a new connection to the backend from its first attempt and never a kept
+  one. A kept connection that the backend closed while it was idle fails the next request on it, without any outage;
+  every other read is then sent again at once on a new connection, which a listed one must not be. On a connection of
+  its own it is answered as before. The price is one connect per listed request, measured under Response times.
 
 The list is deployment configuration, not code: this repository names no route of the upstream HTTP backend.
 `BACKEND_NO_REPEAT_PATHS` is one environment value, read and checked at the start:
@@ -137,7 +141,10 @@ holds nothing of the value but that entry. With a value the start logs `BACKEND_
 them exceptions`. **While the value is missing or empty the safe side holds:** every GET and HEAD counts as listed, so
 no read is sent again once its connection was made (a failed connect and an OPTIONS still are), and the start logs
 `BACKEND_NO_REPEAT_PATHS: not set, no GET or HEAD is sent again once its connection to the backend was made`. There is
-no feature switch, and nothing depends on whether the code or the value is deployed first.
+no feature switch. Which is deployed first, the code or the value, changes no answer while the backend is up: without
+the value every GET and HEAD without a body takes a connection of its own, so no closed kept connection fails it.
+What the order changes is the cost and the cover: until the value is set, each of these requests pays one connect,
+and a read whose connection was made and closed during a restart gets the `503` instead of a retry.
 
 ## Response times
 

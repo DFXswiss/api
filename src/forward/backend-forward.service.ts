@@ -87,8 +87,12 @@ export function answerBackendUnavailable(res: http.ServerResponse): void {
 // - The connection was made and closed without an answer byte: the request may
 //   have run. It is asked again too, except a request that must not run twice
 //   (src/forward/no-repeat-paths.ts, the list of the deployment configuration),
-//   which gets the 503 at once and is never sent a second time, neither in the
-//   window nor at once on a new connection after a kept one closed.
+//   which gets the 503 at once and is never sent a second time.
+// Such a request takes a new connection from its first attempt and never a
+// kept one: a kept connection the backend closed while it was idle fails the
+// next request on it without any outage, and that request could not be sent
+// again. On a connection of its own it is answered like before, at the cost of
+// one connect per request.
 // A request waits once it has a retry pending. Only such a request is judged
 // under the row of the wait (WAITED_BACKEND of src/request-time/request-time.ts);
 // the resend at once on a new connection is no wait.
@@ -125,6 +129,9 @@ export class BackendForwardService {
     };
     const isRetryable = isRetryableForward(req);
     const isRunOnce = isNotRepeated(this.config.noRepeatPaths, req.method, opts.path);
+    // A read that must not run twice never goes out on a kept connection, which
+    // may be closed already: it could not be sent again after that.
+    const isOwnConnection = isRunOnce && isRetryable;
     const route = logRoute(opts.path);
     const now = (): number => this.outage.now();
     const startedAt = now();
@@ -164,9 +171,10 @@ export class BackendForwardService {
       console.error('proxy error', req.method, route, (err as Error).message);
       endFailedForward(res, () => answerBackendUnavailable(res));
     };
-    // isNewSocket: the stale-socket retry takes a new connection (agent: false),
-    // never another idle one of the pool.
-    const forward = (isNewSocket = false): http.ClientRequest => {
+    // isNewSocket: the attempt takes a new connection (agent: false), never an
+    // idle one of the pool: the stale-socket retry, and every attempt of a read
+    // that must not run twice.
+    const forward = (isNewSocket: boolean): http.ClientRequest => {
       // The bytes the backend sent on this attempt's connection since the
       // attempt got it: a reused connection has read those of earlier answers.
       let answerBytes = (): number => 0;
@@ -262,14 +270,14 @@ export class BackendForwardService {
     };
     const sendAgain = (isNewSocket: boolean): void => {
       try {
-        forward(isNewSocket).end();
+        forward(isNewSocket || isOwnConnection).end();
       } catch (err) {
         failed(err);
       }
     };
     let first: http.ClientRequest;
     try {
-      first = forward();
+      first = forward(isOwnConnection);
     } catch (err) {
       failed(err);
       return;
