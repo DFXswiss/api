@@ -1,7 +1,6 @@
 endpoint,duration_ms,measured_at,ignored_until,max_ms,max_reason
 GET /,6.2,2026-12-27T12:01:07.227Z,,500,
 ANY /*,10.4,2026-12-27T12:01:07.485Z,,500,
-WAITED /*,0,0,,30500,A GET HEAD or OPTIONS without a body whose connection to the upstream HTTP backend failed before a first answer byte waits for that backend while a rollout restarts it: up to the default of BACKEND_RETRY_WINDOW_MS (30 s: the longest restart measured on DEV from 2026-12-24 to 2027-01-02 took at most 25.0 s and 5 s are reserve; Production is not measured) and the default maximum for the answer of the last attempt; only a request that waited this way is recorded under this row
 GET /v1/asset,5.4,2026-12-27T12:01:07.726Z,,500,
 GET /v1/asset/*,7.7,2026-12-27T12:01:07.976Z,,500,
 GET /v1/bank,6.3,2026-12-27T12:01:08.212Z,,500,
