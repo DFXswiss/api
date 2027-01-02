@@ -12,7 +12,7 @@ import { BackendForwardService } from '../forward/backend-forward.service';
 import { applyCanonicalTarget, rejectInvalidPath } from '../http/request-target';
 import { CacheRefreshService } from '../listed-route/cache-refresh.service';
 import { SwaggerAllowlistService } from '../listed-route/swagger-allowlist.service';
-import { FORWARDED_BACKEND, FORWARDED_WALLET, WAITED_BACKEND, listedEndpoint, recordRequestTime } from '../request-time/request-time';
+import { FORWARDED_BACKEND, FORWARDED_WALLET, WAITED_BACKEND, WAITED_WALLET, listedEndpoint, recordRequestTime } from '../request-time/request-time';
 import { UpstreamStatusService } from '../version/upstream-status.service';
 import { isWalletPath, WalletForwardService } from '../wallet/wallet-forward.service';
 
@@ -112,7 +112,11 @@ export class FrontServerService {
     }
     if (isWalletPath(req.url as string)) {
       requestTime.endpoint = FORWARDED_WALLET;
-      this.walletForward.proxyWallet(req, res);
+      // Only a request that really waits for the wallet upstream is judged
+      // under the row of its wait.
+      this.walletForward.proxyWallet(req, res, () => {
+        requestTime.endpoint = WAITED_WALLET;
+      });
       return;
     }
     if (!this.allowlist.isKnownLocalRequest(req)) {

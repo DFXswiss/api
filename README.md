@@ -44,7 +44,7 @@ BACKEND_URL=http://127.0.0.1:4000 node dist/main.js
 
 Direct `node dist/main.js` continues to default `BIND` to `0.0.0.0`; the loopback bind default applies only to `npm start`.
 
-Optional: `PORT` (3000), `BIND` (`0.0.0.0`), `CACHE_TTL_MS` (default 300000), `CACHE_MAX`, `REQUEST_TIMEOUT_MS` (the wait of a background read for the upstream; default 500, the default maximum response time, which it can only lower), `UPSTREAM_CHECK_INTERVAL_MS` (default 10000), `UPSTREAM_STALE_MS` (default 30000), `BACKEND_RETRY_WINDOW_MS` (default: the constant `DEFAULT_BACKEND_RETRY_WINDOW_MS` of `src/config/config.ts`, where its value and derivation stand; how long a forwarded GET/HEAD/OPTIONS without a body is retried with a short backoff while the connection to `BACKEND_URL` fails before a first answer byte, whatever the failure of the connection is, before the usual `503` `backend-api unavailable`; the window is counted from the start of the outage, not from the arrival of each request, see Retry during an outage of the backend; an answer of the upstream HTTP backend, a request with a body and an answer that began are never sent again, at most 100 requests wait at the same time and one more gets the `503` at once; a request that waited this way logs its wait and is recorded under the row `WAITED /*`, see Response times; `0` turns the retry off), `BACKEND_NO_REPEAT_PATHS` (default none; the forwarded reads that must not be sent a second time once their connection was made; while it is not set, no GET or HEAD is; see Retry during an outage of the backend), `SHUTDOWN_GRACE_MS` (default 5000; see Shutdown), `SQL_HOST` / `SQL_PORT` / `SQL_DB` / `SQL_USERNAME` / `SQL_PASSWORD` / `SQL_SSL`, `FRONT_API_DB_ROUTES` (default none), `FRONT_API_DB_REFRESH_MS` (default 30000); see Database routes. `GIT_COMMIT` is set by the image build (build argument from the image workflows, the built commit); `/version` reports it as `commit` (`null` unless it is a full 40-hex commit), and the image carries it as the label `org.opencontainers.image.revision`. `FRONT_API_EXIT_AFTER_BOOT=1` is for the coverage collection run only: the process exits shortly after listen.
+Optional: `PORT` (3000), `BIND` (`0.0.0.0`), `CACHE_TTL_MS` (default 300000), `CACHE_MAX`, `REQUEST_TIMEOUT_MS` (the wait of a background read for the upstream; default 500, the default maximum response time, which it can only lower), `UPSTREAM_CHECK_INTERVAL_MS` (default 10000), `UPSTREAM_STALE_MS` (default 30000), `BACKEND_RETRY_WINDOW_MS` (default: the constant `DEFAULT_BACKEND_RETRY_WINDOW_MS` of `src/config/config.ts`, where its value and derivation stand; how long a forwarded GET/HEAD/OPTIONS without a body is retried with a short backoff while the connection to `BACKEND_URL` fails before a first answer byte, whatever the failure of the connection is, before the usual `503` `backend-api unavailable`; the window is counted from the start of the outage, not from the arrival of each request, see Retry during an outage of the backend; an answer of the upstream HTTP backend, a request with a body and an answer that began are never sent again, at most 100 requests wait at the same time and one more gets the `503` at once; a request that waited this way logs its wait and is recorded under the row `WAITED /*`, see Response times; the same value is the window of the wait for `WALLET_API_URL`, which has no value of its own; `0` turns the retry off for both), `BACKEND_NO_REPEAT_PATHS` (default none; the forwarded reads that must not be sent a second time once their connection was made; while it is not set, no GET or HEAD is; see Retry during an outage of the backend), `SHUTDOWN_GRACE_MS` (default 5000; see Shutdown), `SQL_HOST` / `SQL_PORT` / `SQL_DB` / `SQL_USERNAME` / `SQL_PASSWORD` / `SQL_SSL`, `FRONT_API_DB_ROUTES` (default none), `FRONT_API_DB_REFRESH_MS` (default 30000); see Database routes. `GIT_COMMIT` is set by the image build (build argument from the image workflows, the built commit); `/version` reports it as `commit` (`null` unless it is a full 40-hex commit), and the image carries it as the label `org.opencontainers.image.revision`. `FRONT_API_EXIT_AFTER_BOOT=1` is for the coverage collection run only: the process exits shortly after listen.
 
 `FEATURE_ENV` (`loc`, `dev`, `stg`, `prd` or `test`) selects the versioned feature configuration in `config/features/` once at boot; any other set value stops the boot. While it is unset or empty, every feature is off and the boot logs one line saying so. Feature switches live only in those files; connection settings and secrets such as `BACKEND_URL`, `WALLET_API_URL` and `SQL_*` stay environment variables. The features are `dbMasterData` (Database routes) and `walletLoginMetrics` (Local answers); they are listed in `src/feature/features.ts` and their values per environment are in `config/features/`. `test` (`config/features/test.json`, every feature on) is the switch set for test harnesses such as E2E stacks only; it is never deployed, and the rule that Staging equals Production is unaffected. See [CONTRIBUTING.md](CONTRIBUTING.md), Development and release workflow.
 
@@ -73,7 +73,7 @@ Everything this process does not list is forwarded to `BACKEND_URL` with
 no deadline of this process: a forwarded request is never cut. It is still measured end to end here, against the
 maximum of its row ([docs/response-time-rule.md](docs/response-time-rule.md)). Those routes belong to the upstream HTTP backend, not to this process.
 This repository does not name them.
-`/v1/wallet` and paths under `/v1/wallet/` are forwarded to `WALLET_API_URL`, or answered 503 when that URL is missing and not forwarded to `BACKEND_URL`. An answer of `WALLET_API_URL` with the type `text/event-stream` is passed on event by event as it arrives, not after its end, and logged with its duration when it closes; a client that leaves stops the request to `WALLET_API_URL`. The `/v1/wallet` prefix is matched without regard to case.
+`/v1/wallet` and paths under `/v1/wallet/` are forwarded to `WALLET_API_URL`, or answered 503 when that URL is missing and not forwarded to `BACKEND_URL`. An answer of `WALLET_API_URL` with the type `text/event-stream` is passed on event by event as it arrives, not after its end, and logged with its duration when it closes; a client that leaves stops the request to `WALLET_API_URL`. A GET, HEAD or OPTIONS without a body whose connection to `WALLET_API_URL` was never made waits for it (Retry during an outage of the backend, "The wait for `WALLET_API_URL`"). The `/v1/wallet` prefix is matched without regard to case.
 
 Every **known** HTTP response must finish within the maximum response time of
 its endpoint. Forwarding a known route is forbidden because that cannot
@@ -146,6 +146,27 @@ the value every GET and HEAD without a body takes a connection of its own, so no
 What the order changes is the cost and the cover: until the value is set, each of these requests pays one connect,
 and a read whose connection was made and closed during a restart gets the `503` instead of a retry.
 
+**The wait for `WALLET_API_URL`** (rule of 2027-01-02). A request forwarded to `WALLET_API_URL` waits with the same
+code (`src/forward/upstream-wait.ts`): the same backoff, the same window counted from the start of the outage, the same
+bound of 100 waiting requests. What differs:
+
+- **Its own outage.** The outage of `WALLET_API_URL` starts with its own first failed connection and ends with its own
+  next answer. An outage of one upstream neither starts, shortens nor ends the window of the other, and each upstream
+  has its own 100 places to wait.
+- **The same window value.** The window is `BACKEND_RETRY_WINDOW_MS` for both; there is no second environment value,
+  and `0` turns both waits off.
+- **Only a connection that was never made is repeated.** A GET, HEAD or OPTIONS without a body is sent again only when
+  its connection to `WALLET_API_URL` was never made: it was refused, or the name does not resolve. A connection that
+  was made and then closed is never repeated, whatever the path is, and the client gets the usual `503` `wallet-api
+  unavailable` at once. There is no list of paths for this upstream, and no resend on a new connection.
+- **A request with a body** keeps its `503` at once.
+- **An event stream** that breaks still breaks for its client at once; nothing holds or hides it. Only the request that
+  opens it again waits, as a GET whose connection was never made.
+- A client that leaves ends its wait and frees its place. Every wait logs `wallet warn: waited for the wallet upstream
+  <method> <route> <ms>ms` when it ends, and a request beyond the bound logs `wallet warn: too many requests wait for
+  the wallet upstream, not sent again`.
+- A request that waited is recorded under its own row, `WAITED /v1/wallet/*` (Response times).
+
 ## Response times
 
 The last measured time of every endpoint is in [docs/response-times.csv](docs/response-times.csv) with its
@@ -157,7 +178,9 @@ here. Measured by the script, these two hold only the route and the forwarding, 
 forwarded to `BACKEND_URL` that waited for the backend (a connection failed before a first answer byte and the request was
 asked again, `BACKEND_RETRY_WINDOW_MS`) is recorded under a third row, `WAITED /*`, whose maximum covers the default of
 that window; what the request did gives it that row, not its path, and `ANY /*` keeps the default for every other
-forwarded request. A GET or HEAD that counts as listed in `BACKEND_NO_REPEAT_PATHS` takes a connection of its own to the
+forwarded request. The same holds for a request forwarded to `WALLET_API_URL` that waited for that upstream: it is
+recorded under a fourth row, `WAITED /v1/wallet/*`, whose maximum is the default of the same window plus the maximum of
+`ANY /v1/wallet/*`, the one documented maximum of an answer of this upstream. A GET or HEAD that counts as listed in `BACKEND_NO_REPEAT_PATHS` takes a connection of its own to the
 backend (Retry during an outage of the backend). Measured on 2027-01-02 against a local upstream that answers at once,
 1200 requests each way in turns, that added 0.02 ms to the median of a forwarded GET (0.034 ms on a kept connection,
 0.056 ms on a new one) and at most 0.15 ms to its 95th percentile; over a network it is one TCP connect to the backend

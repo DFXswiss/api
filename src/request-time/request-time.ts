@@ -13,6 +13,11 @@ export const FORWARDED_BACKEND = 'ANY /*';
 // covers the window; every other forwarded request keeps FORWARDED_BACKEND
 // (docs/response-time-rule.md, item 3).
 export const WAITED_BACKEND = 'WAITED /*';
+// The same for a request forwarded to WALLET_API_URL that waited for that
+// upstream: its connection was never made and it was asked again inside the
+// retry window (src/wallet/wallet-forward.service.ts). Every other request
+// forwarded there keeps FORWARDED_WALLET.
+export const WAITED_WALLET = 'WAITED /v1/wallet/*';
 
 const NAMED_PATHS = [...EXACT_GET_PATHS, ...CACHE_PREFIXES, ...DERIVED_GET_PATHS, WALLET_LOGIN_METRICS_PATH];
 

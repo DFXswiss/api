@@ -331,9 +331,9 @@ test('reads the file and the routes below --root, and says so when it cannot', (
     write(SOURCE, sourceOf());
     const missing = run('--root', root);
     assert.equal(missing.code, 1);
-    assert.match(missing.text, /^9 of 9 endpoints due \(9 without a row\); 0 over maximum; 0 ignored\n/);
+    assert.match(missing.text, /^10 of 10 endpoints due \(10 without a row\); 0 over maximum; 0 ignored\n/);
     const names = run('--root', root, '--due').text.split('\n');
-    assert.equal(names.length, 9);
+    assert.equal(names.length, 10);
 
     const value = `18.0,${ago(0)}`;
     write('docs/response-times.csv', csv(...names.map((name) => `${name},${value}`)));
@@ -345,7 +345,7 @@ test('reads the file and the routes below --root, and says so when it cannot', (
     write('docs/response-times.csv', csv(...names.map((name) => `${name},${value}`)).replace(`,,${MAX},`, ',,,'));
     const wrong = run('--root', root);
     assert.equal(wrong.code, 1);
-    assert.match(wrong.text, /^0 of 9 endpoints due; 0 over maximum; 1 with a wrong maximum; 0 ignored\n/);
+    assert.match(wrong.text, /^0 of 10 endpoints due; 0 over maximum; 1 with a wrong maximum; 0 ignored\n/);
 
     // A higher maximum passes with its reason while the table of the code has the same one, and only then.
     const higher = csv(...names.map((name) => `${name},${value}`)).replace(
